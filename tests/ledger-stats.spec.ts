@@ -1,0 +1,231 @@
+/**
+ * Tests for the credit-ledger reductions.
+ *
+ * 每个断言都咬住一个具体口径，避免「测试全绿但数字算错」：
+ *   - earned 是**流量**：当天新出现的包里的分，不是「当前持有几个包 × 100」；
+ *   - expired 与 spent 分开：包到期消失算过期，包还在但余额少了算消耗；
+ *   - 汇总取最后一天的余额，不是所有天的和；
+ *   - 导入按本地日去重，较旧的行不能覆盖插件自己采的较新样本。
+ */
+import { describe, expect, it } from 'vitest'
+import { buildRows, earnedOn, expiredOn, mergeDays, spentOn, summarize } from '../src/ledger-stats.ts'
+import type { LedgerDay } from '../src/ledger-store.ts'
+import { roundCredits, normalized } from '../src/ledger-store.ts'
+
+/** A sample instant (2027) that every test's day sits around. */
+const AT = 1_800_000_000_000
+/** An expiry that has already passed relative to {@link AT}. */
+const EXPIRED = 1_000_000_000_000
+/** An expiry that is still in the future relative to {@link AT}. */
+const FUTURE = 4_000_000_000_000
+
+function day(partial: Partial<LedgerDay> & { day: string }): LedgerDay {
+  return {
+    day: partial.day,
+    atMs: partial.atMs ?? AT,
+    total: partial.total ?? 0,
+    dailyPkgCount: partial.dailyPkgCount ?? 0,
+    dailyPkgSum: partial.dailyPkgSum ?? 0,
+    ...partial.mainRemain === undefined ? {} : { mainRemain: partial.mainRemain },
+    ...partial.streakDays === undefined ? {} : { streakDays: partial.streakDays },
+    ...partial.expiries === undefined ? {} : { expiries: partial.expiries },
+  }
+}
+
+describe('earnedOn', () => {
+  it('counts only the packages that did not exist yesterday', () => {
+    // The bug this pins: yesterday 6 packages of 100, today 7 (one new check-in
+    // package). Only the NEW package is income — the other six are older stock.
+    // The old implementation counted all seven and reported 700 earned.
+    const prev = day({
+      day: '2026-11-24', total: 2036.28, dailyPkgCount: 6,
+      expiries: [
+        { remain: 1436.28, expiresAtMs: FUTURE },
+        { remain: 100, expiresAtMs: FUTURE + 1 },
+        { remain: 100, expiresAtMs: FUTURE + 2 },
+        { remain: 100, expiresAtMs: FUTURE + 3 },
+        { remain: 100, expiresAtMs: FUTURE + 4 },
+        { remain: 100, expiresAtMs: FUTURE + 5 },
+        { remain: 100, expiresAtMs: FUTURE + 6 },
+      ],
+    })
+    const curr = day({
+      day: '2026-11-25', total: 2136.28, dailyPkgCount: 7,
+      expiries: [
+        ...prev.expiries!,
+        { remain: 100, expiresAtMs: FUTURE + 7 },
+      ],
+    })
+    expect(earnedOn(curr, prev)).toBe(100)
+  })
+
+  it('reports nothing earned when a package was merely topped up', () => {
+    // Same package, same expiry instant, smaller balance: this is consumption,
+    // not income. The expiry instant is the package's identity.
+    const prev = day({ day: '2026-11-24', total: 100, expiries: [{ remain: 100, expiresAtMs: FUTURE }] })
+    const curr = day({ day: '2026-11-25', total: 60, expiries: [{ remain: 60, expiresAtMs: FUTURE }] })
+    expect(earnedOn(curr, prev)).toBe(0)
+  })
+
+  it('falls back to the package-count difference for days recorded before the package list existed', () => {
+    const prev = day({ day: '2026-11-23', total: 2000, dailyPkgCount: 5 })
+    const curr = day({ day: '2026-11-24', total: 2100, dailyPkgCount: 6 })
+    expect(earnedOn(curr, prev)).toBe(100)
+  })
+
+  it('reports nothing for the first sampled day', () => {
+    expect(earnedOn(day({ day: '2026-11-24', total: 2000 }), undefined)).toBe(0)
+  })
+})
+
+describe('expiredOn', () => {
+  it('counts a package that vanished after its expiry passed', () => {
+    const prev = day({
+      day: '2026-11-24', total: 100,
+      expiries: [{ remain: 100, expiresAtMs: EXPIRED }],
+    })
+    const curr = day({ day: '2026-11-25', total: 0, expiries: [] })
+    expect(expiredOn(curr, prev)).toBe(100)
+  })
+
+  it('does NOT count a vanished package whose expiry is still in the future', () => {
+    // The package disappeared but still had time left: the credits were spent,
+    // not expired. This is the distinction the panel's two columns exist for.
+    const prev = day({
+      day: '2026-11-24', total: 100,
+      expiries: [{ remain: 100, expiresAtMs: FUTURE }],
+    })
+    const curr = day({ day: '2026-11-25', total: 0, expiries: [] })
+    expect(expiredOn(curr, prev)).toBe(0)
+  })
+
+  it('counts a package that is still listed but emptied after its expiry passed', () => {
+    // The upstream keeps exhausted packages around (the monthly package appears
+    // with `remain: 0`), so "still listed" does not mean "still alive".
+    const prev = day({
+      day: '2026-11-24', total: 100,
+      expiries: [{ remain: 100, expiresAtMs: EXPIRED }],
+    })
+    const curr = day({
+      day: '2026-11-25', total: 0,
+      expiries: [{ remain: 0, expiresAtMs: EXPIRED }],
+    })
+    expect(expiredOn(curr, prev)).toBe(100)
+  })
+})
+
+describe('spentOn', () => {
+  it('reports the credits that actually left the account', () => {
+    // 100 arrived (a new package), 60 were spent out of it: 100 + 100 - 40.
+    const prev = day({
+      day: '2026-11-24', total: 100,
+      expiries: [{ remain: 100, expiresAtMs: FUTURE }],
+    })
+    const curr = day({
+      day: '2026-11-25', total: 140,
+      expiries: [
+        { remain: 100, expiresAtMs: FUTURE + 1 },
+        { remain: 40, expiresAtMs: FUTURE },
+      ],
+    })
+    expect(earnedOn(curr, prev)).toBe(100)
+    expect(spentOn(curr, prev)).toBe(60)
+  })
+
+  it('reports nothing spent when a package expired rather than being used', () => {
+    // The balance fell by 100, but the credits went with the package.
+    const prev = day({
+      day: '2026-11-24', total: 100,
+      expiries: [{ remain: 100, expiresAtMs: EXPIRED }],
+    })
+    const curr = day({ day: '2026-11-25', total: 0, expiries: [] })
+    expect(spentOn(curr, prev)).toBe(0)
+    expect(expiredOn(curr, prev)).toBe(100)
+  })
+
+  it('reports nothing spent for the first sampled day', () => {
+    expect(spentOn(day({ day: '2026-11-24', total: 2000 }), undefined)).toBe(0)
+  })
+})
+
+describe('buildRows + summarize', () => {
+  it('computes per-day earn/spend/expire and a summary from the last day', () => {
+    const days = [
+      day({ day: '2026-11-23', total: 2000, dailyPkgCount: 1, streakDays: 5 }),
+      day({ day: '2026-11-24', total: 1980, dailyPkgCount: 1, streakDays: 6 }),
+    ]
+    const rows = buildRows(days)
+    expect(rows).toHaveLength(2)
+    // day 1: no prior sample, so nothing can be attributed to it yet.
+    expect(rows[0]!.earned).toBe(0)
+    expect(rows[0]!.spent).toBe(0)
+    // day 2: the package count did not change, so nothing was earned; the
+    // balance fell by 20, so 20 was spent.
+    expect(rows[1]!.earned).toBe(0)
+    expect(rows[1]!.spent).toBe(20)
+    expect(rows[1]!.expired).toBe(0)
+    expect(rows[1]!.delta).toBe(-20)
+
+    const summary = summarize(rows)
+    expect(summary.days).toBe(2)
+    expect(summary.earnedTotal).toBe(0)
+    expect(summary.spentTotal).toBe(20)
+    expect(summary.expiredTotal).toBe(0)
+    expect(summary.latestTotal).toBe(1980)
+    expect(summary.maxDailySpend).toBe(20)
+    expect(summary.firstDay).toBe('2026-11-23')
+    expect(summary.lastDay).toBe('2026-11-24')
+  })
+
+  it('returns a zeroed summary for an empty ledger', () => {
+    expect(summarize([])).toEqual({
+      days: 0, earnedTotal: 0, spentTotal: 0, expiredTotal: 0, latestTotal: 0, maxDailySpend: 0,
+    })
+  })
+})
+
+describe('mergeDays', () => {
+  it('does not let an older imported row overwrite the host\'s newer sample', () => {
+    const existing = [day({ day: '2026-11-24', atMs: 2000, total: 2100, dailyPkgCount: 6 })]
+    const imported = [day({ day: '2026-11-24', atMs: 1000, total: 2000, dailyPkgCount: 5 })]
+    const merged = mergeDays(existing, imported)
+    expect(merged).toHaveLength(1)
+    expect(merged[0]!.total).toBe(2100)
+    expect(merged[0]!.dailyPkgCount).toBe(6)
+  })
+
+  it('adds days that the host has not sampled yet', () => {
+    const existing = [day({ day: '2026-11-24', total: 2100 })]
+    const imported = [day({ day: '2026-11-23', total: 2000 })]
+    const merged = mergeDays(existing, imported)
+    expect(merged.map(d => d.day)).toEqual(['2026-11-23', '2026-11-24'])
+  })
+})
+
+describe('expiries', () => {
+  it('sorts the expiry list by expiry time', () => {
+    // The panel renders "the soonest expiry first", and it does not re-sort on
+    // the browser side — the store guarantees the order.
+    const withExpiry = day({
+      day: '2026-11-25',
+      total: 2136.28,
+      expiries: [
+        { remain: 100, expiresAtMs: 1798041858000 },
+        { remain: 1436.28, expiresAtMs: 1797413289000 },
+      ],
+    })
+    const result = normalized(withExpiry)
+    expect(result.expiries!.map(e => e.expiresAtMs)).toEqual([1797413289000, 1798041858000])
+    expect(result.expiries!.map(e => e.remain)).toEqual([1436.28, 100])
+  })
+
+  it('rounds credit figures to two decimals, so the panel never shows float noise', () => {
+    // The upstream answers `2069.6200001400002` for what is really 2069.62
+    // credits; the store normalizes at its boundary so every reader sees the
+    // same number the composer readout shows.
+    expect(roundCredits(2069.6200001400002)).toBe(2069.62)
+    expect(roundCredits(1436.28000015)).toBe(1436.28)
+    expect(roundCredits(100)).toBe(100)
+    expect(roundCredits(Number.NaN)).toBe(0)
+  })
+})
