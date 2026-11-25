@@ -1,0 +1,191 @@
+/**
+ * On-disk memory for the credit ledger (daily earn / spend snapshots).
+ *
+ * 参考：本仓库 `src/auto-checkin-store.ts` 与 `src/account-pool-store.ts`
+ *   —— 同样的 `$DSH_HOME` + `withFileLock` + `writeFileAtomic` + `mode: 0o600`
+ *   写入方式，同样「读写从不抛异常」的增强功能定位。
+ * 改动：这里存的是**每个本地日的一条积分快照**，字段全部是从上游已读到的
+ *   数字（余额、各积分包剩余），不写账号名、uid、token 或任何可反查身份的值。
+ *
+ * ## 为什么单独落盘，而不是塞进 settings
+ *
+ * 与 `auto-checkin-store.ts` 同理：这是插件高频写的运行状态，不是用户偏好。
+ * 用户点一次卡片的「保存」不应该把运行记录覆盖掉。
+ *
+ * ## 数据形状
+ *
+ * 一个文件 `.workbuddy-ledger.<region>.json`，版本化，按 `day` 去重（同一天
+ * 多次采样只保留最后一条）。这样「每天赚了多少」永远是一天一行，不会被
+ * 卡片 1 小时的刷新或多次读取放大。
+ *
+ * @module dsh-connect-workbuddy/ledger-store
+ */
+
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+// Host-first with a local fallback; see `src/host-peers.ts` and issue #47.
+import { resolveDshHome, withFileLock, writeFileAtomic } from './host-peers.ts'
+import type { WorkBuddyRegion } from './upstream.ts'
+
+/** On-disk format version; readers reject anything else. */
+const STORE_FORMAT_VERSION = 1
+
+/** Filename prefix for one region's ledger. */
+const LEDGER_PREFIX = '.workbuddy-ledger'
+
+/** One day's credit snapshot. All numbers are credits, no identity fields. */
+export interface LedgerDay {
+  /** Local calendar day, `YYYY-MM-DD`. */
+  day: string
+  /** Epoch ms of the last sample on that day. */
+  atMs: number
+  /** Total remaining credits across all packages. */
+  total: number
+  /** Number of daily check-in packages (裂变包) currently held. */
+  dailyPkgCount: number
+  /** Sum of the daily check-in packages' remaining credits. */
+  dailyPkgSum: number
+  /** The main one-off package's remaining credits, when identifiable. */
+  mainRemain?: number
+  /** The monthly experience package's remaining credits, when identifiable. */
+  freeRemain?: number
+  /** Consecutive check-in days, when the upstream reported it. */
+  streakDays?: number
+  /** Whether today's check-in was done, when known. */
+  checkedIn?: boolean
+  /** Compensation / gift kinds claimed today, when the runner claimed them. */
+  benefitsClaimed?: readonly string[]
+  /** Days until the nearest expiring package with a positive balance. */
+  nearestExpiryDays?: number
+  /**
+   * Positive-balance packages with a known one-off expiry, sorted by expiry.
+   *
+   * Stored so the statistics panel can show "N credits expire on DATE" instead
+   * of a single "nearest expiry in N days". Only one-off (non-monthly) packages
+   * have an `expiresAtMs`; the monthly package has `cycleRefreshMs` instead and
+   * is deliberately excluded — "refresh" is not "expire".
+   */
+  expiries?: readonly LedgerExpiry[]
+}
+
+/** One expiring package as the statistics panel renders it. */
+export interface LedgerExpiry {
+  /** Credits still available in this package. */
+  remain: number
+  /** One-off expiry, epoch ms. */
+  expiresAtMs: number
+}
+
+/** The document actually written to disk. */
+interface LedgerDocument {
+  version: typeof STORE_FORMAT_VERSION
+  days: readonly LedgerDay[]
+}
+
+/** Local calendar day, `YYYY-MM-DD`, from local getters (not UTC). */
+export function localDay(nowMs: number): string {
+  const date = new Date(nowMs)
+  const year = date.getFullYear()
+  const month = `${date.getMonth() + 1}`.padStart(2, '0')
+  const day = `${date.getDate()}`.padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+/** One region's ledger path. */
+export function ledgerStorePath(region: WorkBuddyRegion): string {
+  return join(resolveDshHome(), `${LEDGER_PREFIX}.${region}.json`)
+}
+
+/** Whether a parsed value looks like one well-formed day. */
+function isDay(value: unknown): value is LedgerDay {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  return typeof v['day'] === 'string'
+    && /^\d{4}-\d{2}-\d{2}$/.test(v['day'])
+    && typeof v['atMs'] === 'number'
+    && Number.isFinite(v['atMs'])
+    && typeof v['total'] === 'number'
+    && Number.isFinite(v['total'])
+    && typeof v['dailyPkgCount'] === 'number'
+    && Number.isFinite(v['dailyPkgCount'])
+    && typeof v['dailyPkgSum'] === 'number'
+    && Number.isFinite(v['dailyPkgSum'])
+}
+
+/**
+ * Round a credit figure to two decimals.
+ *
+ * The upstream answers with float noise (`2069.6200001400002` for what is really
+ * 2069.62 credits), and storing that verbatim makes every consumer — the panel,
+ * the JSON, a diff — disagree with the rounded readout the composer shows. Two
+ * decimals is the precision the upstream itself means; normalizing at the store
+ * boundary keeps every reader honest about the same number.
+ */
+export function roundCredits(value: number): number {
+  return Number.isFinite(value) ? Number(value.toFixed(2)) : 0
+}
+
+/**
+ * Normalize every credit figure in one day, and sort its expiry list.
+ *
+ * Exported for the test that pins the two invariants: figures carry at most
+ * two decimals, and the expiry list is ordered by expiry time so the panel can
+ * render "the soonest expiry first" without re-sorting on the browser side.
+ */
+export function normalized(day: LedgerDay): LedgerDay {
+  return {
+    ...day,
+    total: roundCredits(day.total),
+    dailyPkgSum: roundCredits(day.dailyPkgSum),
+    ...day.mainRemain === undefined ? {} : { mainRemain: roundCredits(day.mainRemain) },
+    ...day.freeRemain === undefined ? {} : { freeRemain: roundCredits(day.freeRemain) },
+    // Keep only well-formed expiries and normalize their credit figures too.
+    ...day.expiries === undefined ? {} : {
+      expiries: day.expiries
+        .filter(e => e && typeof e.expiresAtMs === 'number' && Number.isFinite(e.expiresAtMs))
+        .map(e => ({ remain: roundCredits(e.remain), expiresAtMs: e.expiresAtMs }))
+        .sort((a, b) => a.expiresAtMs - b.expiresAtMs),
+    },
+  }
+}
+
+/** Read every day's ledger, oldest first. Never throws. */
+export async function readLedger(region: WorkBuddyRegion): Promise<readonly LedgerDay[]> {
+  try {
+    const raw = await readFile(ledgerStorePath(region), 'utf8')
+    const parsed = JSON.parse(raw) as Partial<LedgerDocument>
+    if (parsed?.version !== STORE_FORMAT_VERSION || !Array.isArray(parsed.days)) return []
+    // Normalize on READ as well: a file written by an earlier build may still
+    // carry the raw float noise, and the panel must not show it.
+    return parsed.days.filter(isDay).map(normalized).sort((a, b) => a.day.localeCompare(b.day))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Merge ONE day's snapshot, replacing the same day if present. Never throws.
+ *
+ * A snapshot is a point-in-time reading, so a later sample supersedes an earlier
+ * one on the same day — keeping both would double-count a day's check-in.
+ */
+export async function writeLedgerDay(region: WorkBuddyRegion, day: LedgerDay): Promise<void> {
+  const path = ledgerStorePath(region)
+  try {
+    await withFileLock(path, async () => {
+      const existing = await readLedger(region)
+      const merged: LedgerDay[] = [
+        ...existing.filter(entry => entry.day !== day.day),
+        normalized(day),
+      ].sort((a, b) => a.day.localeCompare(b.day))
+      const document: LedgerDocument = { version: STORE_FORMAT_VERSION, days: merged }
+      await writeFileAtomic(path, `${JSON.stringify(document, null, 2)}\n`, {
+        mode: 0o600,
+        dirMode: 0o700,
+      })
+    })
+  } catch {
+    // Deliberately swallowed; see the module note. A ledger write must never
+    // take down a chat request or a card refresh.
+  }
+}

@@ -257,6 +257,75 @@ export const WORKBUDDY_TRANSFER_PATH = '/plugins/dsh-connect-workbuddy/transfer'
  */
 export const WORKBUDDY_CLI_LIVE_PATH = '/plugins/dsh-connect-workbuddy/cli-live'
 
+/**
+ * Plugin-owned read-only endpoint for the local credit ledger.
+ *
+ * The ledger is written by the Host itself whenever the usage document is read
+ * (one snapshot per local day; see `src/ledger-store.ts`). This route never
+ * touches the upstream and never writes — a panel poll must not cost a request
+ * or grow the ledger.
+ */
+export const WORKBUDDY_LEDGER_PATH = '/plugins/dsh-connect-workbuddy/ledger'
+
+/**
+ * One day's credit snapshot as the browser half renders it.
+ *
+ * Mirrors `LedgerDay` from `src/ledger-store.ts` as a structural type, so this
+ * Node-free module can define the wire shape without importing Node code.
+ */
+export interface WorkBuddyLedgerDay {
+  day: string
+  atMs: number
+  total: number
+  dailyPkgCount: number
+  dailyPkgSum: number
+  mainRemain?: number
+  freeRemain?: number
+  streakDays?: number
+  checkedIn?: boolean
+  benefitsClaimed?: readonly string[]
+  nearestExpiryDays?: number
+  expiries?: readonly WorkBuddyLedgerExpiry[]
+}
+
+/** One expiring package: credits still held and its one-off expiry (epoch ms). */
+export interface WorkBuddyLedgerExpiry {
+  remain: number
+  expiresAtMs: number
+}
+
+/** One row the statistics panel renders. */
+export interface WorkBuddyLedgerStatRow {
+  day: string
+  total: number
+  earned: number
+  spent: number
+  expired: number
+  delta: number
+  streakDays?: number
+  checkedIn?: boolean
+  nearestExpiryDays?: number
+}
+
+/** The statistics panel's summary line. */
+export interface WorkBuddyLedgerSummary {
+  days: number
+  firstDay?: string
+  lastDay?: string
+  earnedTotal: number
+  spentTotal: number
+  expiredTotal: number
+  latestTotal: number
+  maxDailySpend: number
+}
+
+/** The ledger endpoint's answer. */
+export interface WorkBuddyLedgerAnswer {
+  days: readonly WorkBuddyLedgerDay[]
+  rows: readonly WorkBuddyLedgerStatRow[]
+  summary: WorkBuddyLedgerSummary
+}
+
 /** The transfer endpoint's steps. */
 export type WorkBuddyTransferAction = 'export' | 'preview' | 'import'
 
@@ -2495,6 +2564,14 @@ export interface WorkBuddyWebPool {
    * runner happens to be doing with the previous value.
    */
   autoCheckin?: boolean
+  /**
+   * The saved idle heartbeat for the automatic check-in, in ms.
+   *
+   * Carried so the card can render the saved cadence rather than a local guess,
+   * and so a verification can confirm the runner will use the value the user
+   * chose. Absent reads as the 30-minute default (an older profile).
+   */
+  checkinIntervalMs?: number
   /** Auto-redeem claimable growth-tiers (issue #286). Absent means OFF. */
   growthRedeem?: boolean
   /** Auto-light "active today" via ACP (issue #286). Absent means OFF. */

@@ -58,6 +58,8 @@ import type { WorkBuddyCreditPosition } from './status-paths.ts'
 import { toWebCatalogDegradation } from './status-paths.ts'
 import type { RosterSeenReadout } from './roster-seen-store.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
+import { buildRows, summarize } from './ledger-stats.ts'
+import { localDay } from './ledger-store.ts'
 import {
   oauthActionOf,
   poolAccountIdOf,
@@ -80,6 +82,7 @@ import {
   WORKBUDDY_TRANSFER_PATH,
   WORKBUDDY_ACCOUNT_CREDITS_PATH,
   WORKBUDDY_USAGE_PATH,
+  WORKBUDDY_LEDGER_PATH,
   WORKBUDDY_POLL_INTERVALS_MS,
   WORKBUDDY_DEFAULT_POLL_INTERVAL_MS,
 } from './status-paths.ts'
@@ -93,6 +96,7 @@ import type {
   WorkBuddyWebGrowthToday,
   WorkBuddyWebMultiplierRefresh,
   WorkBuddyWebCredits,
+  WorkBuddyWebCheckin,
   WorkBuddyWebPool,
   WorkBuddyWebPoolAccount,
   WorkBuddyWebPoolExclusion,
@@ -103,6 +107,8 @@ import type {
   WorkBuddyWebTpsResult,
   WorkBuddyWebSearchPath,
   WorkBuddyWebUsage,
+  WorkBuddyLedgerDay,
+  WorkBuddyLedgerAnswer,
 } from './status-paths.ts'
 
 export {
@@ -117,8 +123,67 @@ export {
   WORKBUDDY_TPS_PATH,
   WORKBUDDY_TRANSFER_PATH,
   WORKBUDDY_USAGE_PATH,
+  WORKBUDDY_LEDGER_PATH,
 }
 export type { WorkBuddyWebUsage }
+
+/**
+ * Build the ledger endpoint's answer from stored days.
+ *
+ * `buildRows` computes earn/spend/delta purely from the days (no clock, no I/O),
+ * so a panel poll can never grow the ledger or cost an upstream request.
+ */
+function ledgerAnswerOf(days: readonly WorkBuddyLedgerDay[]): WorkBuddyLedgerAnswer {
+  const rows = buildRows(days)
+  return { days, rows, summary: summarize(rows) }
+}
+
+/**
+ * Derive one local-day snapshot from a credits/check-in reading.
+ *
+ * Package kinds are identified by STRUCTURE, not by the upstream's Chinese
+ * package names (which arrive mojibaked on this transport). The daily check-in
+ * package is always a 100-credit non-monthly bucket; the main one-off package is
+ * the largest non-monthly, non-daily bucket. An unrecognizable shape still
+ * produces a snapshot with `dailyPkgCount: 0` — honest "no check-in seen" rather
+ * than a fabricated earn.
+ */
+function snapshotOf(
+  credits: WorkBuddyWebCredits | undefined,
+  checkin: WorkBuddyWebCheckin | undefined,
+  day: string,
+): WorkBuddyLedgerDay | undefined {
+  if (credits === undefined) return undefined
+  const packages = credits.packages ?? []
+  const daily = packages.filter(p => !p.monthly && p.size === 100)
+  const nonDaily = packages.filter(p => !p.monthly && p.size !== 100)
+  const main = nonDaily.length > 0
+    ? nonDaily.reduce((best, p) => (p.size > best.size ? p : best))
+    : undefined
+  const monthly = packages.find(p => p.monthly)
+  // Only one-off packages with a positive balance and a known expiry count as
+  // "expiring". The monthly package has cycleRefreshMs, not expiresAtMs — a
+  // refresh is not an expiry, so it is deliberately excluded here.
+  const expiries = packages
+    .filter(p => !p.monthly && p.remain > 0 && p.expiresAtMs !== undefined)
+    .map(p => ({ remain: Number(p.remain.toFixed(2)), expiresAtMs: p.expiresAtMs! }))
+    .sort((a, b) => a.expiresAtMs - b.expiresAtMs)
+  const nearestDays = expiries.length > 0
+    ? Math.max(0, Math.ceil((expiries[0]!.expiresAtMs - Date.now()) / 86_400_000))
+    : undefined
+  return {
+    day,
+    atMs: Date.now(),
+    total: credits.total,
+    dailyPkgCount: daily.length,
+    dailyPkgSum: Number(daily.reduce((sum, p) => sum + p.remain, 0).toFixed(2)),
+    ...main === undefined ? {} : { mainRemain: main.remain },
+    ...monthly === undefined ? {} : { freeRemain: monthly.remain },
+    ...checkin === undefined ? {} : { streakDays: checkin.streakDays, checkedIn: checkin.todayCheckedIn },
+    ...nearestDays === undefined ? {} : { nearestExpiryDays: nearestDays },
+    ...expiries.length === 0 ? {} : { expiries },
+  }
+}
 
 /** Constructor dependencies. */
 export interface WorkBuddyStatusRouteOptions {
@@ -536,6 +601,19 @@ export interface WorkBuddyStatusRouteOptions {
    */
   pool?: WorkBuddyPoolDeps
   /**
+   * Local credit ledger: one snapshot per local day, read by the statistics
+   * panel. Both are optional so a Host built without ledger support keeps
+   * serving the rest of the card unchanged (older bundle / test double).
+   *
+   * `recordLedger` is a WRITE on local disk but NEVER touches the upstream: it
+   * is called with figures the usage route already fetched, so a card poll adds
+   * no billing request. It is deliberately a separate dep from `readLedger` so
+   * the read-only ledger route cannot be tricked into writing.
+   */
+  readLedger?(region: WorkBuddyRegion): Promise<readonly WorkBuddyLedgerDay[]>
+  /** `snapshot` is the day-derived ledger row, built from figures already fetched. */
+  recordLedger?(region: WorkBuddyRegion, snapshot: WorkBuddyLedgerDay): Promise<void>
+  /**
    * OAuth QR sign-in: start a login and poll it to completion.
    *
    * Optional as a whole: a Host built without it simply omits the card's
@@ -659,6 +737,13 @@ export interface WorkBuddyPoolDeps {
      * profile until someone ticks it.
      */
     autoCheckin?: boolean
+    /**
+     * The saved idle heartbeat for the automatic check-in, in ms (fork addition).
+     *
+     * Optional so a Host that never learnt about the setting still satisfies this
+     * interface — its absence reads as the historical 30-minute default.
+     */
+    checkinIntervalMs?: number
     /** Auto-redeem claimable streak tiers (issue #286, opt-in, both regions). */
     growthRedeem?: boolean
     /** Auto-light "active today" via ACP (issue #286, opt-in, both regions). */
@@ -1749,6 +1834,18 @@ export async function workBuddyWebStatus(
   const figures: WorkBuddyLiveFigures = fast
     ? {}
     : await liveFigures(deps, region, credential, selected)
+  const day = localDay(Date.now())
+  // Record today's balance snapshot from the figures we JUST fetched. This is a
+  // local-disk write only: no extra upstream request, and the Host's writer
+  // de-dupes by local day. Fire-and-forget on purpose — a ledger failure must
+  // never turn a successful billing read into a failed card (same contract as
+  // the pool section below).
+  if (!fast && figures.credits !== undefined && deps.recordLedger !== undefined) {
+    // Build the snapshot here where the freshly-read figures live. The Host's
+    // writer de-dupes by local day, so N polls still produce one row per day.
+    const snapshot = snapshotOf(figures.credits, figures.checkin, day)
+    if (snapshot !== undefined) void deps.recordLedger(region, snapshot).catch(() => {})
+  }
   // "· N 新模型": which ids of THIS region's roster this machine first saw inside
   // the new-model window. READ-ONLY — the catalog reconciler is the only writer
   // of first-sighting history, so this route can never change "who is new" no
@@ -2047,6 +2144,9 @@ async function workBuddyWebPool(
     // draft-and-save cycle must show what is stored. Absent reads as OFF, which
     // is the truth for every profile until someone ticks it.
     ...preferences.autoCheckin !== true ? {} : { autoCheckin: true },
+    // The saved idle cadence, when the profile chose one. Absent reads as the
+    // 30-minute default, which is what an older profile gets.
+    ...preferences.checkinIntervalMs === undefined ? {} : { checkinIntervalMs: preferences.checkinIntervalMs },
     ...preferences.growthRedeem !== true ? {} : { growthRedeem: true },
     ...preferences.growthActivity !== true ? {} : { growthActivity: true },
     // EXPLICIT `false` MUST REACH THE CARD. The card reads
@@ -2276,6 +2376,16 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       const detail = fastDetailOf(req.url ?? '') ? 'fast' : 'full'
       json(res, 200, await workBuddyWebStatus(deps, region, { detail }))
     })
+    endpointRegion({ path: WORKBUDDY_LEDGER_PATH, method: 'GET' }, async (_req, res, region) => {
+      // Read-only by construction: this route never calls the upstream and never
+      // writes. The Host writes ONE snapshot per local day from the usage route.
+      // A Host without ledger support answers an empty document rather than 503,
+      // so an older build degrades to "no snapshots yet" in the statistics tab.
+      const days = deps.readLedger === undefined ? [] : await deps.readLedger(region)
+      json(res, 200, ledgerAnswerOf(days))
+    })
+    // Keep the NEW upstream shape (`auth: 'anonymous'`, issue #294) while adding
+    // the ledger route: the 4 ledger commits predate that upstream change.
     endpointRegion({ path: WORKBUDDY_ACCOUNT_CREDITS_PATH, method: 'GET', auth: 'anonymous' }, async (_req, res, region) => {
       // Same host-side consumer as `usage` (issue #294); loopback check still
       // applies. A WRITE route never opts in here — those keep `required`.

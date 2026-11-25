@@ -179,6 +179,9 @@ import {
 } from './auto-checkin.ts'
 import type { AutoCheckinState } from './auto-checkin.ts'
 import { readAutoCheckinState, writeAutoCheckinState } from './auto-checkin-store.ts'
+import { localDay, readLedger, writeLedgerDay } from './ledger-store.ts'
+import type { LedgerDay } from './ledger-store.ts'
+import { buildRows, summarize } from './ledger-stats.ts'
 import { doneTodayMap, isDoneToday, markDoneToday } from './daily-done-store.ts'
 import { activateGrowth } from './growth-acp.ts'
 import {
@@ -733,6 +736,15 @@ export interface WorkBuddyPoolPreferences {
    */
   autoCheckin?: boolean
   /**
+   * The saved idle heartbeat for the automatic check-in, in ms.
+   *
+   * Absent means the historical 30-minute constant, so a profile written before
+   * the knob existed keeps its old cadence. Only the three offered values are
+   * carried by {@link checkinIdleMsOf}; anything else falls back there rather
+   * than reaching the timer, because this number drives `setTimeout`.
+   */
+  checkinIntervalMs?: number
+  /**
    * Whether the plugin redeems claimable streak tiers automatically (issue #286).
    *
    * OFF by default, like `autoCheckin`: a redeem is a real WRITE on the account.
@@ -1127,6 +1139,15 @@ const poolConfig = z.object({
    * background path spend a request per account per day learning a refusal.
    */
   autoCheckin: z.boolean().default(false).description('Claim the daily check-in automatically for the accounts checked into this pool (opt-in). Idempotent: an account already checked in today is reported, never re-claimed. Only the CN region has a daily check-in.'),
+  /**
+   * How often the idle heartbeat re-checks whether a new local day started.
+   *
+   * A CLOSED set (30/60/120 minutes) rather than a free number: this is the one
+   * knob that decides how many status reads an idle day costs, and a typo like
+   * `0` would turn the "come back tomorrow" heartbeat into a spin loop. Unknown
+   * values fall back to 30 minutes, the historical hard-coded cadence.
+   */
+  checkinIntervalMs: z.union([z.const(18e5), z.const(36e5), z.const(72e5)]).default(18e5).description('Idle heartbeat for the automatic daily check-in: 1800000 (30 min, default) / 3600000 (60 min) / 7200000 (120 min). Wider values cost fewer upstream status reads; a missed day still resets the streak, so pick what you are comfortable with.'),
   growthRedeem: z.boolean().default(false).description('Redeem claimable streak-growth tiers automatically (opt-in, both regions). Only tiers the gateway marks available are written; a locked tier is skipped. Idempotent across repeat runs.'),
   growthActivity: z.boolean().default(false).description('Light up "active today" via one console ACP session per account per day (opt-in, both regions). Spends a small amount of credit. Idempotent: an already-active account sends no session.'),
   /**
@@ -3797,6 +3818,13 @@ export function apply(ctx: Context, config: Config): void {
       }
       return out
     },
+    /**
+     * Local credit ledger, read by the statistics tab. `recordLedger` writes one
+     * snapshot per local day from figures the usage route ALREADY fetched — never
+     * an extra upstream request, and never from this read-only route.
+     */
+    readLedger: region => readLedger(region),
+    recordLedger: (region, snapshot) => writeLedgerDay(region, snapshot),
     displayModels: region => displayModels(current(), region),
     // Issue #320: the running per-turn credit total for this region.
     turnCredits: region => turnCreditsByRegion[region],
@@ -5364,6 +5392,10 @@ export function apply(ctx: Context, config: Config): void {
       // `=== true`, not `?? false`: an older profile has no key at all, and an
       // absent answer must read as OFF — this switch authorises a real WRITE.
       autoCheckin: pool?.autoCheckin === true,
+      // Passed through only when the profile actually carries the key: an
+      // absent value means "the historical 30-minute default", and the card
+      // renders it as such rather than showing a number nobody chose.
+      ...pool?.checkinIntervalMs === undefined ? {} : { checkinIntervalMs: pool.checkinIntervalMs },
       growthRedeem: pool?.growthRedeem === true,
       growthActivity: pool?.growthActivity === true,
       // `!== false`, not `=== true`: this switch is opt-OUT, so an absent key
@@ -5505,6 +5537,17 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   /**
+   * The user's idle-heartbeat cadence for this region, coerced to the offered
+   * set. Read EVERY re-arm (not once at apply) so a change in the card takes
+   * effect on the next tick without a plugin reload. An unknown value falls back
+   * to 30 minutes — a hand-edited `0` must never spin the timer.
+   */
+  function checkinIdleMsOf(region: WorkBuddyRegion): number {
+    const raw = (regionStateOf(current(), region).pool as { checkinIntervalMs?: unknown } | undefined)?.checkinIntervalMs
+    return raw === 18e5 || raw === 36e5 || raw === 72e5 ? raw : AUTO_CHECKIN_IDLE_MS
+  }
+
+  /**
    * One tick: decide, run, fold, persist, re-arm.
    *
    * Deliberately never throws — a background feature that can take down `apply`
@@ -5530,8 +5573,9 @@ export function apply(ctx: Context, config: Config): void {
       const targets = pendingTargets(await poolTargets(region), state)
       if (!isDue(state, targets.length, nowMs)) {
         // Nothing owed right now. Re-arm and do NO I/O — this is the branch that
-        // makes an idle day cost nothing.
-        scheduleAutoCheckin(region, AUTO_CHECKIN_IDLE_MS)
+        // makes an idle day cost nothing. The user's cadence is read here so a
+        // change takes effect without a reload.
+        scheduleAutoCheckin(region, checkinIdleMsOf(region))
         return
       }
       const rows = await checkinAllAccounts(targets, poolRunnerDeps(region))
@@ -5552,13 +5596,13 @@ export function apply(ctx: Context, config: Config): void {
       autoCheckinState[region] = folded
       await writeAutoCheckinState(region, folded)
       const pending = pendingTargets(await poolTargets(region), folded).length
-      scheduleAutoCheckin(region, nextDelayMs(folded, pending) ?? AUTO_CHECKIN_IDLE_MS)
+      scheduleAutoCheckin(region, nextDelayMs(folded, pending) ?? checkinIdleMsOf(region))
     } catch (error: unknown) {
       // A throw here is OUR fault (a store read, a pool enumeration), not the
       // upstream's. Log it and re-arm on the slow clock so one bad tick cannot
       // stop the feature for the rest of the day.
       ctx.logger.warn(`dsh-connect-workbuddy: auto check-in tick failed (${region})`, error)
-      scheduleAutoCheckin(region, AUTO_CHECKIN_IDLE_MS)
+      scheduleAutoCheckin(region, checkinIdleMsOf(region))
     } finally {
       autoCheckinRunning[region] = false
     }

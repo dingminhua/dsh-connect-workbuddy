@@ -774,6 +774,9 @@ describe('registerWorkBuddyStatusRoute', () => {
     const captured = await mountRoutes()
     expect(captured.map(entry => entry.path)).toEqual([
       '/plugins/dsh-connect-workbuddy/usage',
+      // Read-only local credit ledger for the statistics tab. Registered beside
+      // usage because usage is the route that writes one snapshot per local day.
+      '/plugins/dsh-connect-workbuddy/ledger',
       // Per-account balances for the composer panel; registered beside the usage
       // route because it is the same read surface, fetched only on demand.
       '/plugins/dsh-connect-workbuddy/account-credits',
@@ -1640,9 +1643,10 @@ describe('registerWorkBuddyStatusRoute', () => {
   })
 
   describe('requireLoopback covers every registered route', () => {
-    /** The 14 paths this build registers; a new route must be added here. */
+    /** The 17 paths this build registers; a new route must be added here. */
     const ROUTES: ReadonlyArray<readonly [label: string, path: string, method: string]> = [
       ['usage', '/plugins/dsh-connect-workbuddy/usage', 'GET'],
+      ['ledger', '/plugins/dsh-connect-workbuddy/ledger', 'GET'],
       ['account-credits', '/plugins/dsh-connect-workbuddy/account-credits', 'GET'],
       ['cli-live', '/plugins/dsh-connect-workbuddy/cli-live', 'GET'],
       ['accounts/refresh', '/plugins/dsh-connect-workbuddy/accounts/refresh', 'POST'],
