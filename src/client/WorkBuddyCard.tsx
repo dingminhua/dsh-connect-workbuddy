@@ -88,6 +88,7 @@ import { IMAGE_MODEL_NO_WATERMARK } from '../image-gen.ts'
 import { setSidebarPanelWanted } from './panel-switch.ts'
 import { AccountPool } from './AccountPool.tsx'
 import { DeviceSdkPanel } from './DeviceSdkPanel.tsx'
+import { WorkBuddyLedgerPanel } from './WorkBuddyLedgerPanel.tsx'
 import { fetchDeviceSettings, putDeviceMode, putDeviceProfile } from './device-profile.ts'
 import type { WorkBuddyDeviceMode, WorkBuddyDeviceSettings } from './device-profile.ts'
 import { OAuthSignIn } from './OAuthSignIn.tsx'
@@ -766,7 +767,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    * bar, where every added control competes with the account table for the same
    * screen.
    */
-  const [panel, setPanel] = useState<'accounts' | 'models' | 'capabilities' | 'diag' | 'sdk'>('accounts')
+  const [panel, setPanel] = useState<'accounts' | 'models' | 'capabilities' | 'diag' | 'ledger' | 'sdk'>('accounts')
   const [busy, setBusy] = useState(false)
   const [settingsRevision, setSettingsRevision] = useState(0)
   /** Per-region unsaved model edits; a draft on one tab is never dropped by
@@ -4019,9 +4020,11 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   now lives outside every panel it stays readable from all five
                   sections instead of disappearing with the first one. */}
               <p className="dsm-workbuddy-models-summary dsm-workbuddy-tab-hint">{t('row.tabHint')}</p>
-              {/* THE CARD'S THREE SECTIONS. Above them, the region pair is the
+              {/* THE CARD'S SECTIONS. Above them, the region pair is the
                   SCOPE (which provider's data this whole panel is about) and
-                  scrolls with the content like any other header row. */}
+                  scrolls with the content like any other header row.
+                  「统计」(ledger) 是新增的第五个分栏：它只读 Host 每日写下的积分
+                  快照（不访问上游、不写盘），所以和「诊断」一样放在编辑类分栏之后。 */}
               {signedIn
                 ? <div className="dsm-workbuddy-panels" role="tablist" aria-label={t('row.panelAria')}>
                     <button
@@ -4067,6 +4070,19 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       onClick={() => { setPanel('diag') }}
                     >
                       {t('row.panelDiag')}
+                    </button>
+                    {/* 「统计」是只读的积分账本视图，和诊断一样不含任何开关 ——
+                        它只回答「赚了多少、花了多少、余额多少」，不改动任何设置。 */}
+                    <button
+                      type="button"
+                      role="tab"
+                      id="dsm-workbuddy-tab-ledger"
+                      aria-controls="dsm-workbuddy-panel-ledger"
+                      aria-selected={panel === 'ledger'}
+                      className={`dsm-workbuddy-panel-tab${panel === 'ledger' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      onClick={() => { setPanel('ledger') }}
+                    >
+                      {t('row.panelLedger')}
                     </button>
                     {/* 「SDK」 sits with the other sections rather than inside
                         Diagnostics: this is the page a user opens to CONFIRM
@@ -5059,6 +5075,26 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       </div>
                       <p className="dsm-workbuddy-diag-hint">{t('row.diagHint')}</p>
                     </>}
+              </div>
+              {/* STATISTICS — the read-only credit ledger. Mounted only when its
+                  tab is open: unlike the account/diagnostic panels it fetches a
+                  separate endpoint on mount, and a user who never opens it
+                  should not pay for that request. */}
+              <div
+                className="dsm-workbuddy-panel"
+                role="tabpanel"
+                id="dsm-workbuddy-panel-ledger"
+                aria-labelledby="dsm-workbuddy-tab-ledger"
+                hidden={!signedIn || panel !== 'ledger'}
+              >
+                {panel === 'ledger'
+                  ? <WorkBuddyLedgerPanel
+                      region={activeRegion}
+                      t={t}
+                      fetcher={(url, init) => fetch(url, init)}
+                      disabled={!signedIn}
+                    />
+                  : null}
               </div>
               {/* SDK — the real-device section. Mounted only when its tab is
                   open, unlike the panels above which stay mounted to keep their
