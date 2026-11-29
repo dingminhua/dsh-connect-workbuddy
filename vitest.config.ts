@@ -58,6 +58,16 @@ const isolatedEnv = {
    * 假 worker 专门覆盖，那里才是它该被验证的地方。
    */
   WORKBUDDY_TURING_SDK_DIR: join(isolatedHome, 'no-bundled-sdk'),
+  /**
+   * WSL 的两个标记必须清空（issue #334）。
+   *
+   * 插件在 WSL 上会去 Windows 侧发现凭据、可执行文件与 SDK。而开发者的机器可能
+   * 就是 WSL——不清空这两个变量，一身干净的断言（"Linux 上没有 Windows 候选"）
+   * 会拿到 `/mnt/c` 下真实的安装与登录账号，于是 CI 绿、开发者本机红，甚至把真实
+   * 账号 id 带进失败输出。宿主的 WSL 分支由注入 `host` 参数的用例专门覆盖。
+   */
+  WSL_DISTRO_NAME: '',
+  WSL_INTEROP: '',
 }
 
 /**
