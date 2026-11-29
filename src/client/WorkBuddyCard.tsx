@@ -2436,6 +2436,28 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
       return { tone: 'bad' as const, text: t('row.multiplierRefreshFailed', { message: multiplierError }) }
     }
     if (multiplierRefreshState === undefined) return undefined
+    // THE DISTINCTIONS ARE THE POINT, and they are checked in this order:
+    //
+    //   1. a 429 came with a time, so it is not a failure to explain but a wait
+    //      to state — and it must not compete with the generic error line;
+    //   2. "not signed in" is not an error at all (see `paused` on the state
+    //      type) and gets neutral wording, never the red one;
+    //   3. everything else is the ordinary last-run report.
+    //
+    // `lastAttemptAtMs` is optional precisely because (2) has no attempt behind
+    // it, so it is read only after those two branches have been ruled out.
+    if (multiplierRefreshState.rateLimitedUntilMs !== undefined) {
+      return {
+        tone: 'warn' as const,
+        text: t('row.multiplierRefreshRateLimited', {
+          at: formatShortClock(multiplierRefreshState.rateLimitedUntilMs),
+        }),
+      }
+    }
+    if (multiplierRefreshState.paused !== undefined && multiplierRefreshState.lastAttemptAtMs === undefined) {
+      return { tone: 'muted' as const, text: t('row.multiplierRefreshPaused') }
+    }
+    if (multiplierRefreshState.lastAttemptAtMs === undefined) return undefined
     const at = formatShortClock(multiplierRefreshState.lastAttemptAtMs)
     if (multiplierRefreshState.lastError !== undefined) {
       return {
@@ -4427,9 +4449,11 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                         </div>
                         <p className="dsm-workbuddy-pool-note">{t('row.multiplierRefreshNote')}</p>
                         {/* The last run, and ONLY when there is one to report.
-                            Three different states, worded differently on purpose:
-                            never run shows nothing at all, a failure shows why,
-                            and a run shows when plus how many rows moved. */}
+                            Four states, worded differently on purpose: never run
+                            shows nothing, a 429 names the time it will retry,
+                            an unsigned region says so without claiming a
+                            failure, a failure shows why, and a run shows when
+                            plus how many rows moved. */}
                         {multiplierStatusLine === undefined ? null
                           : (
                               <p

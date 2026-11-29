@@ -1713,6 +1713,17 @@ export type WorkBuddyWebUsage =
      * and especially `encrypted`.
      */
     searched?: readonly WorkBuddyWebSearchPath[]
+    /**
+     * The price-refresh controls and the last run's state — ON THIS BRANCH TOO.
+     *
+     * A region nobody signed in to is exactly the one that reports
+     * `multiplierRefresh.paused === 'signed-out'`, so the field has to survive
+     * the signed-out exits; assembling it only on the signed-in path made the
+     * explanation unreachable on the document that needed it.
+     */
+    autoRefreshMultipliers?: boolean
+    multiplierRefreshHours?: number
+    multiplierRefresh?: WorkBuddyWebMultiplierRefresh
   }
   | {
     status: 'signed-in'
@@ -1996,7 +2007,22 @@ export type WorkBuddyWebUsage =
      */
     contextBudgets?: Record<string, number>
   }
-  | { status: 'error'; message: string }
+  | {
+    status: 'error'
+    message: string
+    /**
+     * The price-refresh controls and the last run's state.
+     *
+     * NARROWED TO THE CONTROLS, not the status: a region that never loaded has
+     * nothing to report about a run, but the SWITCH still belongs to the user's
+     * saved configuration and must be editable — otherwise a failed usage read
+     * leaves the feature un-togglable for as long as the failure lasts. The
+     * card keys the whole schedule block on `autoRefreshMultipliers` being
+     * present, so omitting the run state is what keeps that block honest here.
+     */
+    autoRefreshMultipliers?: boolean
+    multiplierRefreshHours?: number
+  }
 
 /**
  * Outcome vocabulary of one model probe, shared by the Host and the card.
@@ -2338,14 +2364,38 @@ export interface WorkBuddyWebGrowthToday {
  * started", which is different from `changed: 0`.
  */
 export interface WorkBuddyWebMultiplierRefresh {
-  /** When the last attempt finished, in epoch ms. */
-  lastAttemptAtMs: number
+  /**
+   * When the last attempt finished, in epoch ms.
+   *
+   * ABSENT for a region that has deliberately never run — see {@link paused}.
+   * The two are different facts and the card renders them differently, so the
+   * field is absent rather than a fabricated `0` (which a clock would render as
+   * 1970 and read as a real attempt that failed).
+   */
+  lastAttemptAtMs?: number
   /** Saved rows this attempt repriced (multiplier and/or promotions). */
   changed: number
   /** The upstream answer was partial; some rows could not be repriced. */
   degraded: boolean
   /** Why the last attempt failed, when it did. */
   lastError?: string
+  /**
+   * A 429 named a time, and the runner will not try before it.
+   *
+   * ABSOLUTE rather than a countdown: the card renders it as a clock time, so
+   * the line stays true without the card running a clock of its own (and without
+   * a re-render every minute to keep a countdown honest).
+   */
+  rateLimitedUntilMs?: number
+  /**
+   * The tick declined to run because nobody is signed in.
+   *
+   * NOT an error, and the type says so by being a separate field from
+   * `lastError`: a region the user does not use carries `enabled: true` by
+   * default, so reporting the missing credential as a failure painted a red line
+   * on a region that was simply idle.
+   */
+  paused?: 'signed-out'
 }
 
 export interface WorkBuddyWebPool {

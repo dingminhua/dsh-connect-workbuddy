@@ -179,6 +179,19 @@ export const en = {
   'row.multiplierRefreshPartial': 'Last refreshed {at}: the upstream answered with a partial directory, so some models kept their previous price. The next run will retry.',
   'row.multiplierRefreshFailed': 'Price refresh failed: {message}',
   'row.multiplierRefreshLastFailed': 'Last refreshed {at} failed: {message}',
+  // A 429 is not an ordinary failure: the upstream told us WHEN to come back, so
+  // the line names that time instead of quoting a refusal. Without this the user
+  // saw "failed" every cycle with no way to tell a five-minute throttle from a
+  // broken plugin.
+  'row.multiplierRefreshRateLimited': 'Rate-limited by the upstream. Next attempt at {at}.',
+  // NOT an error, and worded so it cannot be read as one: a region the user does
+  // not use carries `enabled: true` by default, and reporting the missing sign-in
+  // as a failure painted a red line there every cycle.
+  'row.multiplierRefreshPaused': 'Nothing to refresh yet: this region is not signed in. Will retry on the same schedule.',
+  // The backoff is invisible otherwise: the user chose "every 6 h" and then sees
+  // nothing happen for a while, with no way to know the plugin is backing off
+  // rather than broken.
+  'row.multiplierRefreshRetrying': 'Last attempt {at} failed ({message}). Retrying sooner than the usual interval.',
   // THE DIRECTORY IS A PARTIAL ANSWER (issue #288). One of the two product
   // documents the international region reads was refused — a rate limit, a
   // transport error — and the other one answered, so the list on screen is
@@ -1002,6 +1015,16 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.multiplierRefreshPartial': '上次刷新：{at}，上游返回的是残缺目录，部分模型保留了原价，下次会重试。',
   'row.multiplierRefreshFailed': '刷新倍率失败：{message}',
   'row.multiplierRefreshLastFailed': '上次刷新（{at}）失败：{message}',
+  // 429 不是普通失败：上游明确告诉了我们什么时候回来，所以这行说的是那个时间，
+  // 而不是复述一次拒绝。没有它的话，用户每轮只看到「失败」，分不清是五分钟限流
+  // 还是插件坏了。
+  'row.multiplierRefreshRateLimited': '被上游限流，下次尝试：{at}。',
+  // 这不是错误，措辞也刻意不能读成错误：用户不用的那个区域默认 `enabled: true`，
+  // 把「没登录」报成失败就会在那里每轮点一行红字。
+  'row.multiplierRefreshPaused': '本区域尚未登录，暂时没有可刷新的对象。仍按同一间隔重试。',
+  // 退避不显示出来就是隐形的：用户选了「每 6 小时」，然后发现一段时间没动静，
+  // 无法知道插件是在退避还是坏了。
+  'row.multiplierRefreshRetrying': '上次尝试（{at}）失败（{message}），现在比常规间隔更早重试。',
   // 目录是「残缺回答」（issue #288）。国际区读的两份产品文档里有一份被拒（限流、
   // 网络错误），另一份答了，于是屏幕上的列表少了上游确实在提供的行。没有这行提示
   // 时，限流看起来和「上游只给这一个模型」一模一样，用户无从分辨自己在看哪一种。

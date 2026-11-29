@@ -87,9 +87,16 @@ let regionWrites: Promise<unknown> = Promise.resolve()
 /**
  * Run one `regions`-field write after every write already queued.
  *
+ * EXPORTED because the `__save` route is the other read-modify-write of this
+ * field, and it was the one left outside the chain: it `describe()`s the whole
+ * document, merges the posted slot, and `mutate()`s — so a save overlapping a
+ * scheduled reprice could put the pre-reprice directory bytes back. The window is
+ * the same one this chain was introduced for, and leaving the busier writer out
+ * of it fixed the symptom in the quiet path only.
+ *
  * @param write The read-modify-write to serialize; its rejection is the caller's.
  */
-async function serializeRegionWrite<T>(write: () => Promise<T>): Promise<T> {
+export async function serializeRegionWrite<T>(write: () => Promise<T>): Promise<T> {
   const run = regionWrites.then(write)
   regionWrites = run.catch(() => undefined)
   return await run

@@ -17,6 +17,7 @@ import {
   withWorkBuddyRouteAction,
 } from '../src/status-paths.ts'
 import { FALLBACK_WORKBUDDY_MODELS } from '../src/catalog.ts'
+import { serializeRegionWrite } from '../src/catalog-write.ts'
 import {
   IMAGE_TAG_IMAGE_TO_IMAGE,
   IMAGE_TAG_TEXT_TO_IMAGE,
@@ -650,7 +651,36 @@ describe('scheduled price refresh on the status document', () => {
     expect('multiplierRefreshHours' in status).toBe(false)
     expect('multiplierRefresh' in status).toBe(false)
   })
+
+  it('carries them on a SIGNED-OUT document too', async () => {
+    // THE SIGNED-OUT REGION IS THE WHOLE POINT of `paused`. These fields used to
+    // be assembled only at the bottom of the signed-in path, so the one document
+    // that has `paused: 'signed-out'` to report was also the one document that
+    // dropped it — the card could not say why prices had stopped.
+    const store = {
+      ...baseStore(),
+      status: async () => ({ state: 'signed-out' as const }),
+      accounts: async () => [],
+      resolve: async () => { throw new Error('workbuddy: no signed-in WorkBuddy account found') },
+    }
+    const status = await workBuddyWebStatus(
+      deps({ store: () => store as never, ...priceDeps, multiplierRefreshState: () => ({ changed: 0, degraded: false, paused: 'signed-out' as const }) }),
+      'cn',
+    )
+    expect(status.status).toBe('signed-out')
+    expect('autoRefreshMultipliers' in status, 'the switch must render on a signed-out region').toBe(true)
+    expect('multiplierRefreshHours' in status).toBe(true)
+    // Narrowed through `in` rather than an assertion: the union has a
+    // signed-out, a signed-in and an error variant, and only the first two carry
+    // the run state at all.
+    const reported = 'multiplierRefresh' in status ? status.multiplierRefresh : undefined
+    expect(reported?.paused).toBe('signed-out')
+    // And no fabricated attempt is claimed: nothing ran.
+    expect(reported?.lastAttemptAtMs).toBeUndefined()
+  })
 })
+
+
 
 describe('registerWorkBuddyStatusRoute', () => {
   /** A captured route entry: the path, its HTTP handler, and its admission rule. */
@@ -1949,6 +1979,54 @@ describe('registerWorkBuddyStatusRoute __save with a live-reference config', () 
       },
     }
   }
+
+  it('reads the document only after an in-flight regions write finishes', async () => {
+    // `regions` is a read-modify-write of ONE document with two writers: the
+    // scheduled price refresh (`writeRegionCatalog`) and this endpoint. The
+    // former was serialized first; leaving the BUSIER writer outside the chain
+    // meant a save could `describe()` before a reprice and `mutate()` after it,
+    // putting the pre-reprice directory bytes back — the refresh would silently
+    // appear to have done nothing.
+    //
+    // ORDER is the only honest assertion: when the two writes do not conflict
+    // the final value is identical either way, so the test has to hold the chain
+    // open and watch whether `describe()` went through.
+    const order: string[] = []
+    let releaseRefresh: (() => void) | undefined
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve })
+    const { handler, dispose } = await mountSaveRoutes()
+
+    const inFlight = serializeRegionWrite(async () => {
+      order.push('refresh:start')
+      await refreshGate
+      order.push('refresh:end')
+    })
+    const { res, status } = saveResponse()
+    let settled: number | undefined
+    // `void`-returning handlers are allowed by the captured type, so wrap.
+    const posted = Promise.resolve(handler(saveReq({ field: 'regions', value: { cn: { enabled: true } } }), res))
+      .then(() => {
+        order.push('save:done')
+        settled = status()
+      })
+
+    // THE ASSERTION THAT ACTUALLY BITES: while the chain is held, the save must
+    // not have produced an answer at all. Counting microtask rounds instead would
+    // be fragile (the handler awaits several times) and, measured, passed even
+    // with the queue removed — a test that cannot fail is not a test.
+    try {
+      await new Promise(resolve => { setTimeout(resolve, 0) })
+      expect(settled, 'the save must still be queued behind the in-flight write').toBeUndefined()
+      expect(order).toEqual(['refresh:start'])
+    } finally {
+      releaseRefresh?.()
+    }
+    await inFlight
+    await posted
+    expect(settled).toBe(200)
+    expect(order).toEqual(['refresh:start', 'refresh:end', 'save:done'])
+    dispose()
+  })
 
   it('persists contextBudgets without leaking the live reference into mutate', async () => {
     const { handler, mutateReceived, dispose } = await mountSaveRoutes()

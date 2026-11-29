@@ -19,13 +19,22 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  clampedRateLimitPauseMs,
   emptyMultiplierRefreshState,
   isMultiplierRefreshDue,
+  MULTIPLIER_JITTER_MAX_MS,
+  MULTIPLIER_RATE_LIMIT_MAX_MS,
+  MULTIPLIER_RATE_LIMIT_MIN_MS,
+  multiplierJitterMs,
+  multiplierRefreshFailed,
   multiplierRefreshHoursOf,
   multiplierRefreshIntervalMs,
+  multiplierRefreshPaused,
+  multiplierRefreshSucceeded,
   nextMultiplierRefreshDelayMs,
   WORKBUDDY_DEFAULT_MULTIPLIER_REFRESH_HOURS,
   WORKBUDDY_MULTIPLIER_REFRESH_HOURS,
+  type MultiplierRefreshState,
 } from '../src/multiplier-schedule.ts'
 import { catalogFingerprint, withLiveMultipliers } from '../src/catalog-sync.ts'
 import type { WorkBuddyModelInfo } from '../src/catalog.ts'
@@ -100,14 +109,17 @@ describe('isMultiplierRefreshDue', () => {
 
 describe('nextMultiplierRefreshDelayMs', () => {
   const now = Date.UTC(2026, 10, 28, 12, 0, 0)
+  // Every assertion here is about the WAIT, so the spread is pinned to zero.
+  // A test that let the real generator in would only pass statistically.
+  const noJitter = (): number => 0
 
   it('waits zero when nothing has run yet', () => {
-    expect(nextMultiplierRefreshDelayMs(emptyMultiplierRefreshState(), 6, now)).toBe(0)
+    expect(nextMultiplierRefreshDelayMs(emptyMultiplierRefreshState(), 6, now, noJitter)).toBe(0)
   })
 
   it('answers the remaining time', () => {
     const state = { lastAttemptAtMs: now - 2 * HOUR, changed: 0, degraded: false }
-    expect(nextMultiplierRefreshDelayMs(state, 6, now)).toBe(4 * HOUR)
+    expect(nextMultiplierRefreshDelayMs(state, 6, now, noJitter)).toBe(4 * HOUR)
   })
 
   it('caps the delay at one interval when the clock moved backwards', () => {
@@ -116,7 +128,40 @@ describe('nextMultiplierRefreshDelayMs', () => {
     // the feature for longer than its own period, which is worse than running it
     // one interval early.
     const state = { lastAttemptAtMs: now + 5 * HOUR, changed: 0, degraded: false }
-    expect(nextMultiplierRefreshDelayMs(state, 6, now)).toBe(6 * HOUR)
+    expect(nextMultiplierRefreshDelayMs(state, 6, now, noJitter)).toBe(6 * HOUR)
+  })
+})
+
+describe('the spread added to a scheduled wait', () => {
+  const now = Date.UTC(2026, 10, 28, 12, 0, 0)
+
+  it('is never negative, whatever the generator answers', () => {
+    // A caller-supplied generator is untrusted input: a value below 0 or above 1
+    // must not subtract time (it would defeat the whole point) or blow past the
+    // ceiling.
+    expect(multiplierJitterMs(6 * HOUR, () => -5)).toBe(0)
+    expect(multiplierJitterMs(6 * HOUR, () => 99)).toBe(MULTIPLIER_JITTER_MAX_MS)
+  })
+
+  it('never pushes the attempt EARLIER than the due time', () => {
+    // The invariant the whole design rests on: jitter is added, never
+    // subtracted. Arriving early makes the due check answer "not yet", so the
+    // request would simply not happen.
+    const state = { lastAttemptAtMs: now - 2 * HOUR, changed: 0, degraded: false }
+    const plain = nextMultiplierRefreshDelayMs(state, 6, now, () => 0)
+    const spread = nextMultiplierRefreshDelayMs(state, 6, now, () => 1)
+    expect(spread).toBeGreaterThan(plain)
+    expect(now + spread).toBeGreaterThanOrEqual(state.lastAttemptAtMs + 6 * HOUR)
+  })
+
+  it('stays within the proportional ceiling on every offered interval', () => {
+    // The ceiling, not the ratio, is what actually binds at these sizes: 10% of
+    // even a 1-hour cycle (6 min) is under it, while 10% of 3 h (18 min) already
+    // exceeds it. A card that says "next run in 6 h" must not be off by more
+    // than the ceiling can explain.
+    expect(multiplierJitterMs(1 * HOUR, () => 1)).toBe(6 * 60_000)
+    expect(multiplierJitterMs(3 * HOUR, () => 1)).toBe(MULTIPLIER_JITTER_MAX_MS)
+    expect(multiplierJitterMs(24 * HOUR, () => 1)).toBe(MULTIPLIER_JITTER_MAX_MS)
   })
 })
 
@@ -213,5 +258,140 @@ describe('withLiveMultipliers', () => {
     const saved = [model('a', 0.69)]
     const repriced = withLiveMultipliers(saved, [model('a', 0.79)])
     expect(catalogFingerprint(repriced)).not.toBe(catalogFingerprint(saved))
+  })
+})
+
+describe('backoff after a failed attempt', () => {
+  const now = Date.UTC(2026, 10, 28, 12, 0, 0)
+  const at = (minutes: number) => ({ lastAttemptAtMs: now, changed: 0, degraded: false, failures: minutes })
+
+  it('retries sooner than the interval, least-soon as failures pile up', () => {
+    // The whole point: a socket fault that clears in seconds must not cost six
+    // hours of stale prices. The ladder widens, so a persistent fault stops
+    // generating a request every five minutes.
+    const first = nextMultiplierRefreshDelayMs(at(1), 6, now, () => 0)
+    const second = nextMultiplierRefreshDelayMs(at(2), 6, now, () => 0)
+    const third = nextMultiplierRefreshDelayMs(at(3), 6, now, () => 0)
+    expect(first).toBe(5 * 60_000)
+    expect(second).toBe(15 * 60_000)
+    expect(third).toBe(60 * 60_000)
+    expect(first).toBeLessThan(second)
+    expect(second).toBeLessThan(third)
+  })
+
+  it('never waits longer than the interval the user chose', () => {
+    // A 60-minute backoff on a 1-hour cycle is the same as no backoff at all,
+    // and on a 24-hour cycle it would be harmless — but a backoff LONGER than
+    // the cycle would mean the feature ran less often than the dropdown says.
+    expect(nextMultiplierRefreshDelayMs(at(3), 1, now, () => 0)).toBe(60 * 60_000)
+    expect(isMultiplierRefreshDue(at(3), 1, now + 59 * 60_000)).toBe(false)
+    expect(isMultiplierRefreshDue(at(3), 1, now + 60 * 60_000)).toBe(true)
+  })
+
+  it('is cleared by a success', () => {
+    const failed = multiplierRefreshFailed(emptyMultiplierRefreshState(), 'boom', now)
+    expect(failed.failures).toBe(1)
+    expect(failed.lastError).toBe('boom')
+    const ok = multiplierRefreshSucceeded(2, false, now)
+    expect(ok.failures).toBeUndefined()
+    expect(ok.lastError).toBeUndefined()
+    expect(nextMultiplierRefreshDelayMs(ok, 6, now, () => 0)).toBe(6 * HOUR)
+  })
+
+  it('counts EVERY attempt, including failures, so a stuck fault cannot spin', () => {
+    let state = emptyMultiplierRefreshState()
+    for (let i = 0; i < 5; i += 1) state = multiplierRefreshFailed(state, 'boom', now + i)
+    // The ladder is three steps long; a fourth failure must not grow it.
+    expect(state.failures).toBe(3)
+    expect(state.lastAttemptAtMs).toBe(now + 4)
+  })
+})
+
+describe('a 429 pause', () => {
+  const now = Date.UTC(2026, 10, 28, 12, 0, 0)
+
+  it('honours a stated time that fits the allowed range', () => {
+    expect(clampedRateLimitPauseMs(now + 90 * 60_000, 6 * HOUR, now)).toBe(90 * 60_000)
+  })
+
+  it('CLAMPS a stated time weeks out, which is the quota-reset misread', () => {
+    // This gateway's 429 body is also where the MONTHLY quota reset point can
+    // appear. Trusting it verbatim would silence the feature until next month.
+    const fourWeeks = now + 28 * 24 * HOUR
+    expect(clampedRateLimitPauseMs(fourWeeks, 6 * HOUR, now)).toBe(MULTIPLIER_RATE_LIMIT_MAX_MS)
+    expect(clampedRateLimitPauseMs(fourWeeks, 6 * HOUR, now)).toBeLessThan(fourWeeks - now)
+  })
+
+  it('never pauses for less than the floor, including when no time was given', () => {
+    // `undefined` means the 429 named nothing; a zero-length pause would turn the
+    // refusal into a spin.
+    expect(clampedRateLimitPauseMs(undefined, 6 * HOUR, now)).toBe(MULTIPLIER_RATE_LIMIT_MIN_MS)
+    expect(clampedRateLimitPauseMs(now + 1_000, 6 * HOUR, now)).toBe(MULTIPLIER_RATE_LIMIT_MIN_MS)
+    // A time in the past cannot be a pause at all.
+    expect(clampedRateLimitPauseMs(now - 60_000, 6 * HOUR, now)).toBe(MULTIPLIER_RATE_LIMIT_MIN_MS)
+  })
+
+  it('never exceeds the region interval, even below the hard ceiling', () => {
+    // 6 h of pause on a 1-hour cycle would be six missed cycles.
+    expect(clampedRateLimitPauseMs(now + 5 * HOUR, 1 * HOUR, now)).toBe(60 * 60_000)
+  })
+
+  it('outranks the ordinary backoff while it holds', () => {
+    // The upstream named a time; our own ladder must not shorten it, and the
+    // delay must be the pause rather than the ladder's first step.
+    const state = multiplierRefreshFailed(emptyMultiplierRefreshState(), 'too many requests', now, 2 * HOUR)
+    expect(state.rateLimitedUntilMs).toBe(now + 2 * HOUR)
+    expect(nextMultiplierRefreshDelayMs(state, 6, now, () => 1)).toBe(2 * HOUR)
+    expect(isMultiplierRefreshDue(state, 6, now + 119 * 60_000)).toBe(false)
+    expect(isMultiplierRefreshDue(state, 6, now + 2 * HOUR)).toBe(true)
+  })
+
+  it('wins over the BACKOFF LADDER, not merely over the interval', () => {
+    // The pause and the ladder can disagree, and the assertion above cannot see
+    // it: on a fresh state there is no ladder step to compete with, so removing
+    // the pause branch entirely changes nothing. Here the ladder still has a
+    // failure recorded, so a delay computed from it would be the 5-minute first
+    // step while the upstream asked for two hours.
+    const state: MultiplierRefreshState = {
+      lastAttemptAtMs: now,
+      changed: 0,
+      degraded: false,
+      failures: 1,
+      rateLimitedUntilMs: now + 2 * HOUR,
+    }
+    expect(nextMultiplierRefreshDelayMs(state, 6, now, () => 0)).toBe(2 * HOUR)
+    expect(isMultiplierRefreshDue(state, 6, now + 10 * 60_000)).toBe(false)
+  })
+
+  it('is DROPPED by a later failure that names no time', () => {
+    // Otherwise a stale pause from hours ago would keep overriding the fresh
+    // backoff, and the card would keep showing a wait that no longer applies.
+    const paused = multiplierRefreshFailed(emptyMultiplierRefreshState(), 'too many requests', now, 2 * HOUR)
+    const later = multiplierRefreshFailed(paused, 'socket hang up', now + 3 * HOUR)
+    expect(later.rateLimitedUntilMs).toBeUndefined()
+  })
+})
+
+describe('a region nobody signed in to', () => {
+  const now = Date.UTC(2026, 10, 28, 12, 0, 0)
+
+  it('is reported as paused, not as a failure', () => {
+    // The reported defect: a region the user does not use carries
+    // `enabled: true` by default, so every cycle recorded "no signed-in account"
+    // and painted the card red forever. The two facts get different fields.
+    const paused = multiplierRefreshPaused(emptyMultiplierRefreshState())
+    expect(paused.paused).toBe('signed-out')
+    expect(paused.lastError).toBeUndefined()
+  })
+
+  it('does not date an attempt that never happened', () => {
+    // Starting the interval clock here would make the next real attempt wait out
+    // a cycle it never used.
+    expect(multiplierRefreshPaused(emptyMultiplierRefreshState()).lastAttemptAtMs).toBeUndefined()
+  })
+
+  it('clears a PREVIOUS failure, which belonged to a signed-in session', () => {
+    const failed = multiplierRefreshFailed(emptyMultiplierRefreshState(), 'no signed-in account', now)
+    expect(multiplierRefreshPaused(failed).lastError).toBeUndefined()
   })
 })

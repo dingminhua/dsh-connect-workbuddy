@@ -42,9 +42,14 @@ import {
   withLiveMultipliers,
 } from './catalog-sync.ts'
 import {
+  clampedRateLimitPauseMs,
   emptyMultiplierRefreshState,
   isMultiplierRefreshDue,
   multiplierRefreshHoursOf,
+  multiplierRefreshIntervalMs,
+  multiplierRefreshFailed,
+  multiplierRefreshPaused,
+  multiplierRefreshSucceeded,
   nextMultiplierRefreshDelayMs,
   type MultiplierRefreshState,
 } from './multiplier-schedule.ts'
@@ -120,7 +125,7 @@ import type {
   BridgeToolsService,
 } from './cli-bridge/services.ts'
 import { recordBodyReport, type WorkBuddyUsageCounts } from './body-report.ts'
-import { cooldownOf, outcomeOfFailure, probeModel, redactUpstreamText, resolveProbeInputTokens } from './probe.ts'
+import { cooldownOf, outcomeOfFailure, parseUpstreamResetAt, probeModel, redactUpstreamText, resolveProbeInputTokens } from './probe.ts'
 import { measureTps } from './tps.ts'
 import type { UpstreamErrorKind, WorkBuddyCatalogRead } from './upstream.ts'
 import {
@@ -171,7 +176,7 @@ import type { GrowthCapability } from './growth-state-store.ts'
 import { createFileRosterSeenStore } from './roster-seen-store.ts'
 import type { RosterSeenStore } from './roster-seen-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { WorkBuddyUpstreamClient, APP_VERSION, knownRegionOf, regionOf, growthHostOf } from './upstream.ts'
+import { WorkBuddyUpstreamClient, APP_VERSION, knownRegionOf, regionOf, growthHostOf, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
@@ -3572,12 +3577,11 @@ export function apply(ctx: Context, config: Config): void {
       const result = await refreshMultipliersFor(region)
       // Record the manual run in the same state the timer maintains, so the
       // card's "last refreshed" line reflects the press instead of claiming the
-      // last scheduled time.
-      multiplierState[region] = {
-        lastAttemptAtMs: Date.now(),
-        changed: result.changed,
-        degraded: result.degraded,
-      }
+      // last scheduled time. `multiplierRefreshSucceeded` rather than a literal
+      // so a manual press also CLEARS a backoff ladder and a 429 pause: the user
+      // just proved the upstream answers, and leaving the timer in a wait the
+      // evidence no longer supports would keep the schedule slower than reality.
+      multiplierState[region] = multiplierRefreshSucceeded(result.changed, result.degraded, Date.now())
       return result
     },
     /**
@@ -3590,12 +3594,27 @@ export function apply(ctx: Context, config: Config): void {
     multiplierRefreshState: (region: WorkBuddyRegion) => {
       if (!multiplierRefreshEnabled(region)) return undefined
       const state = multiplierState[region]
-      if (state === undefined || state.lastAttemptAtMs === undefined) return undefined
+      if (state === undefined) return undefined
+      // A PAUSED region has no attempt to report, and that is the answer: the
+      // card gets `paused` alone instead of a fabricated timestamp. Without this
+      // branch the untouched `lastAttemptAtMs` would be absent and the whole
+      // state would vanish, leaving the user with no clue why prices stopped.
+      if (state.lastAttemptAtMs === undefined) {
+        return state.paused === undefined
+          ? undefined
+          : { changed: state.changed, degraded: state.degraded, paused: state.paused }
+      }
       return {
         lastAttemptAtMs: state.lastAttemptAtMs,
         changed: state.changed,
         degraded: state.degraded,
         ...state.lastError === undefined ? {} : { lastError: state.lastError },
+        // Reported as an ABSOLUTE time rather than a remaining count, so the
+        // card's line does not need a clock of its own to stay right while the
+        // user watches it. `paused` rides along because the two states are
+        // mutually exclusive and the card prefers the specific one.
+        ...state.rateLimitedUntilMs === undefined ? {} : { rateLimitedUntilMs: state.rateLimitedUntilMs },
+        ...state.paused === undefined ? {} : { paused: state.paused },
       }
     },
     /**
@@ -5240,19 +5259,46 @@ export function apply(ctx: Context, config: Config): void {
       // Waiting here rather than failing means the startup refresh warms up
       // instead of recording an error the card would show for six hours.
       await stacks[region].shim.ready
+      // NOBODY SIGNED IN IS NOT A FAILURE. A region the user does not use still
+      // carries `enabled: true` by default, so every cycle would throw
+      // "no signed-in account" and the card would paint it red forever — the
+      // report that produced this branch. Asking `current()` first separates the
+      // two facts (`resolve()` throws for both "no account" and "the upstream
+      // refused"), and an ENCRYPTED credential file is deliberately NOT skipped
+      // here: that is a real problem the user must act on, and it surfaces from
+      // `resolve()` below through the ordinary error path.
+      const signedIn = await stacks[region].store.current() !== undefined
+      if (!signedIn) {
+        multiplierState[region] = multiplierRefreshPaused(state)
+        // A HEARTBEAT, not a re-arm for an attempt: nothing is owed, but the
+        // timer must come back or a later sign-in would never be noticed —
+        // credentials live in files, and a file appearing sends no
+        // `loader/volatile-update`. The normal interval keeps this at the
+        // cadence the user chose rather than adding a second clock.
+        armMultiplierTimer(region, multiplierRefreshIntervalMs(multiplierRefreshHours(region)))
+        return
+      }
+      const attemptedAt = Date.now()
       let next: MultiplierRefreshState
       try {
         const result = await refreshMultipliersFor(region)
-        next = { lastAttemptAtMs: Date.now(), changed: result.changed, degraded: result.degraded }
+        next = multiplierRefreshSucceeded(result.changed, result.degraded, Date.now())
       } catch (error: unknown) {
-        // A FAILED ATTEMPT STILL COUNTS AS AN ATTEMPT, so the next one is a full
-        // interval away instead of a spin. The reason rides along for the card.
-        next = {
-          lastAttemptAtMs: Date.now(),
-          changed: 0,
-          degraded: false,
-          lastError: error instanceof Error ? error.message : String(error),
-        }
+        // A FAILED ATTEMPT STILL COUNTS AS AN ATTEMPT, so the next one is a
+        // backoff step away instead of a spin. The reason rides along for the
+        // card.
+        //
+        // A 429 becomes a PAUSE rather than a backoff step: the upstream named a
+        // time in its response body, and guessing a shorter one would just ask
+        // again to be refused. `clampedRateLimitPauseMs` owns the bounds,
+        // including the case where the stated time is the MONTHLY quota reset
+        // weeks out.
+        next = multiplierRefreshFailed(
+          state,
+          error instanceof Error ? error.message : String(error),
+          Date.now(),
+          rateLimitPauseOf(error, attemptedAt, multiplierRefreshHours(region)),
+        )
       }
       multiplierState[region] = next
       // RE-READ THE INTERVAL rather than reusing the one read at the top: this
@@ -5271,6 +5317,34 @@ export function apply(ctx: Context, config: Config): void {
     } finally {
       multiplierRunning[region] = false
     }
+  }
+
+  /**
+   * How long a failed read should pause this region, when the upstream said.
+   *
+   * `undefined` for every failure that is not a 429 — a transport error, a
+   * refused document, an empty roster — so those fall to the ordinary backoff
+   * ladder. A 429 is different in kind: it is the upstream TELLING us when to
+   * come back, and `parseUpstreamResetAt` is the same reader the probe path uses
+   * for the identical body (`{"code":6004,"msg":"…将在 X 重置…"}`), so the two
+   * features cannot disagree about what the gateway said.
+   *
+   * The stated time is passed through `clampedRateLimitPauseMs` rather than used
+   * raw: this gateway's 429 body is also where the MONTHLY quota reset point can
+   * appear, and honouring that verbatim was the difference between "wait five
+   * minutes" and "wait until next month".
+   */
+  function rateLimitPauseOf(
+    error: unknown,
+    nowMs: number,
+    hours: number,
+  ): number | undefined {
+    if (!(error instanceof WorkBuddyUpstreamError) || error.status !== 429) return undefined
+    return clampedRateLimitPauseMs(
+      parseUpstreamResetAt(upstreamBodyOf(error)),
+      multiplierRefreshIntervalMs(hours),
+      nowMs,
+    )
   }
 
   /** Arm the next tick, replacing any pending one. */

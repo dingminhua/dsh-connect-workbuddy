@@ -80,12 +80,11 @@ afterEach(async () => {
  * Both regions, because the arm is per region: leaving one on would let its
  * (legitimate) startup refresh cover for the other's spin.
  */
-async function mountAllRegionsOff(): Promise<{ zeroDelayArms: () => number }> {
+async function mountAllRegionsOff(
+  regions: Record<string, Record<string, unknown>> = { cn: { enabled: false }, global: { enabled: false } },
+): Promise<{ zeroDelayArms: () => number }> {
   const authFile = await cnAuthFile()
-  liveConfig = {
-    authFile,
-    regions: { cn: { enabled: false }, global: { enabled: false } },
-  }
+  liveConfig = { authFile, regions }
   // Every upstream call fails: this test is about WHEN the timer fires, and a
   // reachable stub would add an await the assertion does not need.
   globalThis.fetch = (async () => new Response('{}', { status: 503 })) as typeof fetch
@@ -139,6 +138,40 @@ describe('the scheduled price refresh never spins on a switched-off region', () 
     // And no pending zero-length timer is left behind either: a timer scheduled
     // for "now" that nobody fires is still a spin waiting to happen once the
     // event loop drains.
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not spin when the SWITCH is turned off before the first tick runs', async () => {
+    // The OTHER disarming branch, and it was the untested one. It cannot be
+    // reached by mounting with the switch already off — `syncMultiplierRefresh`
+    // then arms nothing, so no tick exists to take the branch. The reachable
+    // route is the real one: a tick is already seeded and pending, and the user
+    // switches the feature off before it fires (the settings object is live).
+    //
+    // Writing the config directly, WITHOUT emitting `loader/volatile-update`, is
+    // what makes this the hard case: the normal path re-syncs and would cancel
+    // the timer for us, so the branch would never run. Here the tick runs and
+    // finds the switch off itself — the exact situation where re-arming a
+    // never-run `0` would spin forever.
+    const arms = await mountAllRegionsOff({
+      cn: { enabled: true },
+      global: { enabled: true },
+    })
+    expect(arms.zeroDelayArms(), 'startup must seed a tick per region').toBe(2)
+    for (const region of ['cn', 'global']) {
+      (liveConfig.regions as Record<string, Record<string, unknown>>)[region]!.autoRefreshMultipliers = false
+    }
+
+    await vi.advanceTimersByTimeAsync(0)
+    const afterStartup = arms.zeroDelayArms()
+
+    for (let round = 0; round < 3; round += 1) {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(
+        arms.zeroDelayArms(),
+        `no zero-delay timer may be armed after the switch-off skip (round ${String(round)})`,
+      ).toBe(afterStartup)
+    }
     expect(vi.getTimerCount()).toBe(0)
   })
 })
