@@ -1679,10 +1679,14 @@ async function workBuddyWebPool(
   const members = fast ? await pool.localMembers?.(region) : await pool.members(region)
   if (members === undefined) return undefined
   const nowMs = Date.now()
-  const ranked = rankPool(members, nowMs, preferences.orderAccountIds)
+  // Read WHO IS SERVING before ranking, and hand it to the ranking (issue #347).
+  // The same tie-break the request path uses must apply here, or the table would
+  // show an order the next request will not follow — and "被限流 / 当前使用" on
+  // this screen are exactly the claims that would then read as wrong.
+  const currentAccountId = await pool.currentAccountId?.(region)
+  const ranked = rankPool(members, nowMs, preferences.orderAccountIds, currentAccountId)
   const catalog = pool.catalog?.(region) ?? []
   const target = resolveTargetModel(catalog, preferences.targetModelId)
-  const currentAccountId = await pool.currentAccountId?.(region)
   const byId = new Map(members.map(member => [member.account.id, member]))
   const rankedIds = new Set(ranked.map(row => row.account.id))
 

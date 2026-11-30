@@ -193,10 +193,16 @@ The last two rows are deliberate: check-in and testing are MANUAL actions over t
 ### The ranking (what decides who serves)
 
 1. **Usable first** — an account a measurement rules out (limited with its cooldown unexpired, credential rejected, upstream unreachable) sorts last and is not chosen;
-2. **Use credits before they lapse** — automatic sorting weighs one-off expiry and the actual reset time of personal monthly allowances together. Accounts with credits lapsing within the next 72 hours come first, earliest deadline first. If the earliest deadlines match, the larger amount at risk within the window wins. A monthly reset is not shown as a package expiry and does not affect manual sorting;
+2. **Use credits before they lapse** — automatic sorting weighs one-off expiry and the actual reset time of personal monthly allowances together. Accounts with credits lapsing within the next 72 hours come first, earliest deadline first. If the earliest deadlines match, the account already serving keeps it (see the note below, issue #347). A monthly reset is not shown as a package expiry and does not affect manual sorting;
 3. **Higher credit balance first.** If the earlier criteria tie, the larger total balance wins. Credits take part **only when a fresh reading exists** (what the card's poll, a batch test or a save collected; valid for 10 minutes). Normal ranking uses cached balances; a separate throttled recovery read checks only members with recorded credit exhaustion;
 4. **Freshest credential first**;
 5. The account id closes the order, making it **total** and reproducible rather than jittering with the roster's order.
+
+> **Why equal deadlines no longer fall through to the amount at risk** (issue #347): personal monthly allowances reset on calendar boundaries, so a pool of same-plan accounts ties on nearly every refresh — the tie is the normal case, not an edge. The next key compares how much is at risk, and the pool itself changes that number: whoever serves spends points, so the two take turns being "the one with more at risk" and the pool switches once per refresh until both are drained. Spending either half of a tie loses exactly the same credits, so that key serves no purpose there. Keeping the serving account cut the switches from 287 to 1 over a simulated day (the one is the handover that should happen: the serving allowance ran out and stopped being at risk).
+>
+> The key only fires between two at-risk accounts whose deadlines are the SAME instant, so "earlier deadline wins" (#344) and "spend the lapsing credits first" (#70) are unaffected, and without a serving account the ranking behaves exactly as before.
+>
+> NOT fixed here: two **healthy** accounts with near-equal balances still alternate on every refresh. That needs a hysteresis margin, at the cost of "highest balance first" no longer being strictly true — a separate trade-off, see issue #347.
 
 > **Why #2 outranks #3** (issue #70): these used to be strict lexicographic keys — total first, expiry consulted only when totals were **exactly** equal. Totals are almost never exactly equal, so the expiry rule **never actually fired**: a "use it or lose it" rule wholly shadowed by another, i.e. dead code. In the reported case an account held **196.4 points lapsing that same day** and still ranked last, merely because it held ~1,200 fewer points than the other two — so all 196.4 were lost.
 >
