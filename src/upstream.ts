@@ -34,6 +34,7 @@ import { join } from 'node:path'
 import type { WorkBuddyCredential } from './auth.ts'
 import { CN_GATEWAY_DEFAULT, resolveCnGateway } from './cn-gateway.ts'
 import type { CnGatewayResolution } from './cn-gateway.ts'
+import { CREDIT_SOON_MS } from './credit-timing.ts'
 import { deriveDeviceId } from './device-id.ts'
 import type { WorkBuddyDeviceProfile, WorkBuddyDeviceProfileLookup } from './device-profile.ts'
 import { ensureDeviceSalt } from './device-salt.ts'
@@ -312,7 +313,7 @@ export interface WorkBuddyCreditPackage {
 export interface WorkBuddyCredits {
   total: number
   packages: readonly WorkBuddyCreditPackage[]
-  /** Credits expiring within 3 days across every package. */
+  /** One-off credits expiring within 3 days; monthly resets are not expiries. */
   expiringSoon: number
   /** When the nearest package expires, in ms. */
   nearestExpiryMs?: number
@@ -7153,7 +7154,6 @@ export class WorkBuddyUpstreamClient {
     let total = 0
     let nearestExpiryMs: number | undefined
     let expiringSoon = 0
-    const SOON_MS = 3 * 24 * 60 * 60 * 1000
     const parseDate = (raw: unknown): number | undefined => {
       if (typeof raw === 'number' && raw > 1000000000000) return raw
       if (typeof raw === 'string' && raw !== '') {
@@ -7214,7 +7214,7 @@ export class WorkBuddyUpstreamClient {
       const expiryMs = expiresAtMs
       if (expiryMs !== undefined) {
         if (nearestExpiryMs === undefined || expiryMs < nearestExpiryMs) nearestExpiryMs = expiryMs
-        if (expiryMs - Date.now() <= SOON_MS) expiringSoon += cappedRemain
+        if (expiryMs - Date.now() <= CREDIT_SOON_MS) expiringSoon += cappedRemain
       }
       packages.push({
         packageName: typeof account['PackageName'] === 'string' ? account['PackageName'] : '(unnamed)',
