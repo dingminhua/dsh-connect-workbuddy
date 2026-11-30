@@ -26,7 +26,9 @@
  */
 
 import type { WorkBuddyModelInfo } from './catalog.ts'
+import { CREDIT_SOON_MS } from './credit-timing.ts'
 import type { WorkBuddyProbeOutcome } from './probe.ts'
+import type { WorkBuddyCreditPackage } from './upstream.ts'
 
 /**
  * Which of the pool's writers produced a measurement.
@@ -166,10 +168,12 @@ export interface WorkBuddyPoolProbe {
 /** One account's live credit situation, as the pool ranks it. */
 export interface WorkBuddyPoolCredits {
   total: number
-  /** Credits expiring within the card's "soon" window (3 days). */
+  /** One-off credits expiring within the card's "soon" window (3 days). */
   expiringSoon: number
-  /** When the nearest package expires, if any does. */
+  /** When the nearest one-off package expires, if any does. */
   nearestExpiryMs?: number
+  /** Raw package deadlines: a monthly reset can pass while the snapshot is still fresh. */
+  packages?: readonly Pick<WorkBuddyCreditPackage, 'monthly' | 'remain' | 'refreshAtMs'>[]
 }
 
 /**
@@ -458,25 +462,17 @@ function recoversAtOf(
  *
  * 1. **Usability.** Only accounts that can be billed right now are candidates;
  *    they always outrank every excluded one.
- * 2. **Expiring credits first, soonest first.** Points about to expire are
- *    worth exactly zero after they do, so spending them before they lapse is
- *    strictly better than saving them.
- * 3. **User's manual order.** When the user has hand-ordered the pool (see
- *    `orderAccountIds`), that order breaks ties among accounts that are equal
- *    on the keys above AND below. It is the one place the user's own preference
- *    influences "who serves next": the manual picker on the card drags these
- *    ids into place, and the ranking honors the result.
- *    WHY EXPIRY STILL OUTRANKS THE MANUAL ORDER: this rule sits strictly BELOW
- *    the at-risk flag (rule #2), so an account with ANY expiring credits always
- *    beats the manual order even when the user dragged it to the bottom. That
- *    is deliberate (issue #70): a manual order that is unsaved, stale, or
- *    sloppily edited must never cause credits to lapse unspent — expiring
- *    credits are real money about to vanish, while the manual order is just a
- *    preference that might be wrong. This is not a bug, and a test pins it.
- * 4. **Largest expiring amount.** Between two accounts that both have expiring
- *    points, the one with more at risk goes first.
- * 5. **Credits, highest first.** Among accounts with nothing expiring, spend the
- *    one with the most, so a nearly-drained account is conserved.
+ * 2. **Credits at risk first.** Points that lapse within 72 hours are worth
+ *    exactly zero afterward. In automatic mode this includes personal monthly
+ *    allowance left in the current cycle (issue #344): the points lapse at
+ *    reset even though the package itself renews.
+ * 3. **User's manual order.** A matching `orderAccountIds` entry pins the pool
+ *    to manual mode. Its existing one-off expiry guard still outranks the
+ *    user's order (issue #70); monthly resets do not change manual ranking.
+ * 4. **Earliest deadline, then largest amount at risk.** Among accounts at
+ *    risk, compare the earliest deadline before comparing the amounts.
+ * 5. **Credits, highest first.** When those keys tie, spend the account with
+ *    the larger total balance, conserving the nearly drained one.
  * 6. **Freshest credential.** Tie-break so a stale token never wins a draw.
  * 7. **Account id.** Final tie-break, making the order TOTAL: two accounts
  *    equal on every ranking key would otherwise keep the caller's array order,
@@ -521,10 +517,30 @@ export function rankPool(
   for (const [index, id] of (orderAccountIds ?? []).entries()) {
     if (!order.has(id)) order.set(id, index)
   }
+  // Saved order can include unchecked or signed-out ids. Only an order that
+  // actually affects a pool member counts as manual.
+  const automatic = !members.some(member => order.has(member.account.id))
   const rows = members.map(member => {
     // A zero balance does not rule out free models. Keep this verdict identical
     // to the panel and shortfall explanation: only a recorded failure excludes.
     const excludedBy = exclusionOf(member.probe, nowMs)
+    let atRiskAmount = member.credits?.expiringSoon ?? 0
+    let firstDeadline = atRiskAmount > 0
+      ? member.credits?.nearestExpiryMs ?? Number.POSITIVE_INFINITY
+      : Number.POSITIVE_INFINITY
+    // Enterprise quota uses the same package shape for display, but is not a
+    // personal monthly allowance. Leave it and the order of excluded rows alone.
+    if (automatic && excludedBy === undefined && member.account.enterprise !== true) {
+      for (const { monthly, remain, refreshAtMs } of member.credits?.packages ?? []) {
+        if (!monthly || !Number.isFinite(remain) || remain <= 0 || refreshAtMs === undefined) continue
+        const untilReset = refreshAtMs - nowMs
+        // Re-evaluate at selection time: a cached cycle can enter the window
+        // or reset without a new billing read.
+        if (!(untilReset > 0 && untilReset <= CREDIT_SOON_MS)) continue
+        atRiskAmount += remain
+        firstDeadline = Math.min(firstDeadline, refreshAtMs)
+      }
+    }
     return {
       account: member.account,
       score: scoreOf(member),
@@ -533,16 +549,11 @@ export function rankPool(
       _usable: excludedBy === undefined,
       // The user's manual order position; Infinity = not listed = sorted last.
       _order: order.get(member.account.id) ?? Number.POSITIVE_INFINITY,
-      // Whether ANYTHING lapses within the window, and how much.
-      //
-      // `expiringSoon` is the amount (credits); `nearestExpiryMs` is a
-      // timestamp. Comparing them directly would be a units error, so they
-      // stay two separate keys: `_expiring` now means "has something at risk"
-      // (the old key reused the name for the raw timestamp, which is why the
-      // amount was never consultable at all).
-      _atRisk: (member.credits?.expiringSoon ?? 0) > 0,
-      _expiringAmount: member.credits?.expiringSoon ?? 0,
-      _expiring: member.credits?.nearestExpiryMs ?? Number.POSITIVE_INFINITY,
+      // Keep amount and timestamp separate: the earliest deadline comes first,
+      // regardless of how many credits it puts at risk.
+      _atRisk: atRiskAmount > 0,
+      _expiringAmount: atRiskAmount,
+      _expiring: firstDeadline,
       _tokenExpiresAtMs: member.tokenExpiresAtMs ?? 0,
       // When this account becomes a candidate again (issue #240).
       //

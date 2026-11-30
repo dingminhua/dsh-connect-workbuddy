@@ -21,12 +21,14 @@ function member(
     credits?: number
     expiringSoon?: number
     nearestExpiryMs?: number
+    packages?: NonNullable<WorkBuddyPoolMember['credits']>['packages']
+    enterprise?: boolean
     probe?: WorkBuddyPoolMember['probe']
     tokenExpiresAtMs?: number
   } = {},
 ): WorkBuddyPoolMember {
   return {
-    account: { id, accountName: id },
+    account: { id, accountName: id, ...options.enterprise ? { enterprise: true } : {} },
     ...options.credits === undefined
       ? {}
       : {
@@ -34,6 +36,7 @@ function member(
             total: options.credits,
             expiringSoon: options.expiringSoon ?? 0,
             ...options.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: options.nearestExpiryMs },
+            ...options.packages === undefined ? {} : { packages: options.packages },
           },
         },
     ...options.probe === undefined ? {} : { probe: options.probe },
@@ -369,6 +372,97 @@ describe('rankPool', () => {
       ], NOW)
       expect(ranked[0]?.account.id).toBe('ok-no-expiry')
       expect(ranked[1]?.excludedBy).toBe('rate-limited')
+    })
+  })
+
+  describe('monthly resets in automatic order (issue #344)', () => {
+    const hour = 3_600_000
+    const monthly = (remain: number, refreshAtMs?: number) => ({
+      monthly: true,
+      remain,
+      ...refreshAtMs === undefined ? {} : { refreshAtMs },
+    })
+
+    it('uses actual refresh time against one-off expiry before either credit amount', () => {
+      const recurring = member('monthly', { credits: 500, packages: [monthly(300, NOW + hour)] })
+      const gift = member('gift', { credits: 2000, expiringSoon: 400, nearestExpiryMs: NOW + 2 * hour })
+      expect(pickAccount([gift, recurring], NOW)?.id).toBe('monthly')
+      // Same cached balance, but this cycle has now reset.
+      expect(pickAccount([gift, recurring], NOW + hour)?.id).toBe('gift')
+    })
+
+    it('combines qualifying monthly and gift credits before comparing total at equal times', () => {
+      const first = NOW + hour
+      const mixed = member('mixed', {
+        credits: 500,
+        expiringSoon: 100,
+        nearestExpiryMs: NOW + 2 * hour,
+        packages: [monthly(150, first), monthly(100, NOW + 3 * hour)],
+      })
+      const smallerAtRisk = member('smaller', { credits: 2000, expiringSoon: 300, nearestExpiryMs: first })
+      const equalAtRisk = member('equal', { credits: 1000, expiringSoon: 350, nearestExpiryMs: first })
+      expect(rankPool([smallerAtRisk, mixed, equalAtRisk], NOW).map(row => row.account.id))
+        .toEqual(['equal', 'mixed', 'smaller'])
+    })
+
+    it('uses the gift deadline when it comes before the monthly refresh', () => {
+      const mixed = member('mixed', {
+        credits: 500,
+        expiringSoon: 100,
+        nearestExpiryMs: NOW + hour,
+        packages: [monthly(200, NOW + 3 * hour)],
+      })
+      const gift = member('gift', { credits: 2000, expiringSoon: 400, nearestExpiryMs: NOW + 2 * hour })
+      expect(pickAccount([gift, mixed], NOW)?.id).toBe('mixed')
+    })
+
+    it('does not use a gift timestamp with no amount at risk to jump ahead of another account', () => {
+      const recurring = member('monthly', {
+        credits: 500,
+        nearestExpiryMs: NOW - hour,
+        packages: [monthly(300, NOW + 2 * hour)],
+      })
+      const gift = member('gift', { credits: 2000, expiringSoon: 400, nearestExpiryMs: NOW + hour })
+      expect(pickAccount([gift, recurring], NOW)?.id).toBe('gift')
+    })
+
+    it('includes exactly 72 hours and checks the same snapshot again as time advances', () => {
+      const recurring = member('monthly', { credits: 100, packages: [monthly(100, NOW + 72 * hour)] })
+      const rich = member('rich', { credits: 2000 })
+      expect(pickAccount([recurring, rich], NOW - 1)?.id).toBe('rich')
+      expect(pickAccount([recurring, rich], NOW)?.id).toBe('monthly')
+    })
+
+    it.each([
+      ['zero balance', monthly(0, NOW + hour)],
+      ['unknown time', monthly(100)],
+      ['invalid time', monthly(100, Number.NaN)],
+      ['past time', monthly(100, NOW - 1)],
+      ['non-monthly package', { monthly: false, remain: 100, refreshAtMs: NOW + hour }],
+    ])('ignores %s', (_reason, pack) => {
+      const recurring = member('monthly', { credits: 100, packages: [pack] })
+      expect(pickAccount([recurring, member('rich', { credits: 2000 })], NOW)?.id).toBe('rich')
+    })
+
+    it('does not change manual mode, but an order with no matching member does not pin the pool', () => {
+      const recurring = member('monthly', { credits: 500, packages: [monthly(300, NOW + hour)] })
+      const gift = member('gift', { credits: 2000, expiringSoon: 400, nearestExpiryMs: NOW + 2 * hour })
+      expect(pickAccount([recurring, gift], NOW, ['monthly', 'gift'])?.id).toBe('gift')
+      expect(pickAccount([recurring, gift], NOW, ['not-in-pool'])?.id).toBe('monthly')
+    })
+
+    it('does not promote unavailable members or treat enterprise quota as a personal package', () => {
+      const packages = [monthly(100, NOW + hour)]
+      const excluded = member('limited', {
+        credits: 100,
+        packages,
+        probe: { outcome: 'rate-limited', atMs: NOW, retryAtMs: NOW + hour },
+      })
+      const enterprise = member('enterprise', { credits: 100, packages, enterprise: true })
+      const rich = member('rich', { credits: 2000 })
+      const ranked = rankPool([excluded, enterprise, rich], NOW)
+      expect(ranked.map(row => row.account.id)).toEqual(['rich', 'enterprise', 'limited'])
+      expect(ranked[2]?.excludedBy).toBe('rate-limited')
     })
   })
 

@@ -330,6 +330,45 @@ describe('the mounted plugin: promises the UI makes', () => {
     }
   })
 
+  it('uses the monthly reset from a balance snapshot for routing without showing it as expiry (issue #344)', async () => {
+    const authFile = await writeAuthFixture(root)
+    await writeSecondAuthFixture(root)
+    const ids = await discoverAccountIds(authFile)
+    expect(ids).toHaveLength(2)
+    const [monthlyId, giftId] = ids as [string, string]
+    const refreshAtMs = Date.now() + 3_600_000
+    const expiresAtMs = refreshAtMs + 3_600_000
+    const credits = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'fetchCredits').mockImplementation(async credential =>
+      WorkBuddy.workbuddyAccountId(credential) === monthlyId
+        ? { total: 500, expiringSoon: 0, packages: [{ packageName: 'Monthly', remain: 300, size: 500, monthly: true, refreshAtMs }] }
+        : { total: 2000, expiringSoon: 400, nearestExpiryMs: expiresAtMs, packages: [] },
+    )
+    const shim = vi.spyOn(Shim, 'createWorkBuddyShim')
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ code: 0, data: {} }))
+    try {
+      await mount({ authFile, regions: { cn: { enabled: true, pool: { enabled: true, memberAccountIds: ids } } } })
+      const usage = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
+      expect(usage.status).toBe(200)
+      const pool = usage.body['pool'] as { accounts: { accountId: string, expiringSoon?: number, nearestExpiryMs?: number }[] }
+      expect(pool.accounts.map(row => row.accountId)).toEqual([monthlyId, giftId])
+      expect(pool.accounts[0]?.expiringSoon).toBe(0)
+      expect(pool.accounts[0]?.nearestExpiryMs).toBeUndefined()
+      expect(pool.accounts[1]).toMatchObject({ expiringSoon: 400, nearestExpiryMs: expiresAtMs })
+
+      const cn = shim.mock.calls[0]![0]
+      const balanceReads = credits.mock.calls.length
+      await cn.prepareAccount!()
+      expect(WorkBuddy.workbuddyAccountId(await cn.store.resolve())).toBe(monthlyId)
+      const failover = await cn.failoverAccount!([])
+      expect(failover && WorkBuddy.workbuddyAccountId(failover)).toBe(monthlyId)
+      expect(credits).toHaveBeenCalledTimes(balanceReads)
+    } finally {
+      fetch.mockRestore()
+      shim.mockRestore()
+      credits.mockRestore()
+    }
+  })
+
   it('exposes a pool block whose enabled flag follows the SAVED config', async () => {
     const authFile = await writeAuthFixture(root)
     await mount({

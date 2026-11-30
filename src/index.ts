@@ -4623,18 +4623,10 @@ export function apply(ctx: Context, config: Config): void {
           accountName: account.accountName,
           ...account.enterprise === true ? { enterprise: true } : {},
         },
-        ...credits === undefined ? {} : {
-          credits: {
-            // The upstream client already aggregates these two, and the card
-            // displays the same figures — so re-deriving them here would let
-            // the pool and the card disagree about one account's expiry.
-            total: credits.total,
-            expiringSoon: credits.expiringSoon,
-            ...credits.nearestExpiryMs === undefined
-              ? {}
-              : { nearestExpiryMs: credits.nearestExpiryMs },
-          },
-        },
+        // Keep package deadlines in the snapshot used by request routing:
+        // ranking checks monthly refreshes against its own clock. The web
+        // status still projects only the one-off expiry totals for display.
+        ...credits === undefined ? {} : { credits },
         tokenExpiresAtMs: account.tokenExpiresAtMs,
       }
     }))
