@@ -47,6 +47,19 @@ describe('parseDrvfsMounts', () => {
     expect(parseDrvfsMounts(CUSTOM_ROOT_MOUNTS)).toEqual([{ drive: 'C', mount: '/windows/c' }])
   })
 
+  it('挂载点里的 proc(5) 八进制转义会解码（带空格的 automount 根）', () => {
+    // `/etc/wsl.conf` 的 `root = /windows drives`：不解码就会拿字面量 `\040`
+    // 去 readdir 与前缀匹配，凭据/exe/SDK 会全部静默降级成空。
+    const mounts = parseDrvfsMounts('C:\\134 /windows\\040drives/c 9p rw,aname=drvfs;path=C:\\;uid=1000 0 0')
+    expect(mounts).toEqual([{ drive: 'C', mount: '/windows drives/c' }])
+    const host = createWslHostEnvironment({
+      env: { WSL_DISTRO_NAME: 'Ubuntu-24.04' },
+      driveMounts: mounts,
+      userHomes: [],
+    })
+    expect(host.windowsPathOf('/windows drives/c/Users/<you>')).toBe('C:/Users/<you>')
+  })
+
   it('没有 drvfs 条目时返回空数组', () => {
     expect(parseDrvfsMounts('/dev/sdc / ext4 rw 0 0')).toEqual([])
   })

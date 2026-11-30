@@ -67,8 +67,11 @@ PowerShell 仍跟随 `process.platform`）。把这两类判断交给同一个�
 
 四条硬约束：
 
-1. **挂载点不许写死 `/mnt/c`**。盘符与挂载点从 `/proc/mounts` 的
-   `aname=drvfs;path=X:` 解析，覆盖 `/etc/wsl.conf` 改过 automount 根、以及多块盘。
+1. **挂载点不许写死 `/mnt/c`，且要按 proc(5) 解码**。盘符与挂载点从 `/proc/mounts`
+   的 `aname=drvfs;path=X:` 解析，覆盖 `/etc/wsl.conf` 改过 automount 根、以及多块盘。
+   挂载点里的空格/制表/换行/反斜杠在 `/proc/mounts` 里是 `\040` / `\011` / `\012` /
+   `\134`，必须解码：`root = /windows drives` 这种带空格的 automount 根不解码就会
+   拿字面量 `\040` 去 `readdir`，凭据、可执行文件与 SDK 全部**静默**降级成空。
 2. **worker 运行时是可替换的**。Windows 的 `turing_sdk.node` 不能被 Linux 的 Node
    dlopen，但桌面端 exe 自己就是一个完整的 Windows Node 运行时
    （`ELECTRON_RUN_AS_NODE=1`）。`workerSpawnPlan()` 负责挑选运行时，并把传给它的
@@ -80,6 +83,12 @@ PowerShell 仍跟随 `process.platform`）。把这两类判断交给同一个�
    在 CI 上绿、在开发者自己的 WSL 上红（同 §2 的证据分级与 RELEASING.md §2.5）。
 
 守卫：`tests/host-environment.spec.ts` 与 `tests/wsl-runtime.spec.ts`（含变异验证）。
+
+**UNC 前缀的版本前提**：worker 脚本经 `\\wsl.localhost\<发行版>\…` 交给 Windows 进程。
+这个别名在较新的 Windows 11 上可用，Win10 早期只认 `\\wsl$\<发行版>\…`；当前实现
+只用前者。真机上若遇到 Win10 的解析失败（表现为 worker `no-output`/`error`），
+把 `uncPathOf()` 换成 `\\wsl$` 或做一次回退即可——这是**未在旧版 Win10 上验证**的
+登记项，不是已验证的缺陷。
 
 ## 2. 证据分级（写结论时必须用对档位）
 

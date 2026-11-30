@@ -412,6 +412,7 @@ export function workerSpawnPlan(options: {
   dir: string
   worker: string
   host: HostEnvironment
+  platform?: string
   execPath?: string
   executableCandidates?: readonly string[]
 }): WorkerSpawnPlan {
@@ -423,18 +424,34 @@ export function workerSpawnPlan(options: {
   }
   const windowsSdkDir = options.host.windowsPathOf(options.dir)
   if (windowsSdkDir === undefined) return native
+  /**
+   * 候选路径的**形状由宿主决定，不由跑这段代码的机器决定**。
+   *
+   * WSL 宿主给出的候选是 POSIX 形式（`/mnt/c/…`），即使 CI 跑在 `windows-latest`
+   * 上也是如此。用 `process.platform` 会让 Windows 的 `win32.join` 拼出
+   * `\mnt\c\…`，永远匹配不上——ubuntu 绿、Windows 红，正是 RELEASING.md §2.5
+   * 反对的那类断言。所以默认取宿主对应的形状，同时留 `platform` 注入给测试。
+   */
+  const platform = options.platform ?? (options.host.kind === 'wsl' ? 'linux' : process.platform)
   const candidates = options.executableCandidates
-    ?? workbuddyAppExecutableCandidates(process.platform, homedir(), process.env, undefined, options.host)
+    ?? workbuddyAppExecutableCandidates(platform as NodeJS.Platform, homedir(), process.env, undefined, options.host)
   const runtime = candidates.find((candidate) => {
-    const dir = installedSdkDirFromExecutable(process.platform, candidate, options.host)
+    const dir = installedSdkDirFromExecutable(platform, candidate, options.host)
     return dir !== undefined && posix.resolve(dir) === posix.resolve(options.dir)
   })
   // 找不到对应的桌面端 exe 就退回执行平台的 Node：那会像改动前一样报 unsupported，
   // 而不是把 Windows 路径喂给 Linux 的 Node，换成一个更难读的失败。
   if (runtime === undefined) return native
+  /**
+   * worker 脚本必须能被 Windows 进程读到。表达不出 UNC（例如只有 `WSL_INTEROP`
+   * 而没有 `WSL_DISTRO_NAME`）时同样退回 native——否则会出现"运行时换了、
+   * 脚本路径却仍是 POSIX"的半跨边界状态。
+   */
+  const script = options.host.uncPathOf(options.worker)
+  if (script === undefined) return native
   return {
     runtime,
-    script: options.host.uncPathOf(options.worker) ?? options.worker,
+    script,
     sdkDir: windowsSdkDir,
     crossBoundaryEnv: options.host.crossBoundaryEnv(WORKER_CROSS_BOUNDARY_ENV_NAMES),
   }

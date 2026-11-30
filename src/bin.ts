@@ -511,10 +511,13 @@ async function doctor(jsonOutput: boolean): Promise<number> {
       present: desktopPresent,
     },
     /**
-     * Whether the encrypted-credential path is available. The desktop app
-     * encrypts token fields on Windows builds; opening them needs that same
-     * app, so an install location is exactly what this records. No key
-     * material is read or reported here.
+     * Whether the encrypted-credential path is **可用**，实测口径。
+     *
+     * 桌面端在 Windows 构建上把 token 字段加密，打开它们需要同一个 App，所以
+     * "装在哪"是必要条件——但不再是充要条件：exe 找得到、密钥却取不到的机器是
+     * 存在的（WSL 上 `ELECTRON_RUN_AS_NODE` 过不了 interop 边界），旧口径会在那种
+     * 机器上答 available，而解密每次都失败。现在 `available` 只在 `readAtRestKey()`
+     * 真的推出密钥时为 true。密钥本身仍然**不**读进报告、不打印。
      */
     atRestDecryption: {
       appExecutable: appExecutable ?? `(not found; set ${WORKBUDDY_APP_EXECUTABLE_ENV})`,

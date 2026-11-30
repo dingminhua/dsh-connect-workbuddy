@@ -103,12 +103,25 @@ export function nativeHostEnvironment(): HostEnvironment {
 }
 
 /**
+ * 解码 proc(5) 的字段转义。
+ *
+ * `/proc/mounts` 会把挂载点里的空格、制表、换行与反斜杠写成 `\040` / `\011` /
+ * `\012` / `\134`。自定义 automount 根带空格时（`/etc/wsl.conf` 的
+ * `root = /windows drives`），不做解码就会拿字面量 `\040` 去 `readdir` 与做前缀
+ * 匹配，结果是凭据、可执行文件、SDK 全部**静默**降级成空——正是这个模块要解决的
+ * 那类故障。
+ */
+function unescapeMountField(field: string): string {
+  return field.replace(/\\([0-7]{3})/gu, (_match, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)))
+}
+
+/**
  * 从 `/proc/mounts` 的内容里取出 Windows 盘符。
  *
  * WSL2 的条目形如 `C:\134 /mnt/c 9p … aname=drvfs;path=C:\;uid=1000;…`，
- * `\134` 是挂载源里 `\` 的八进制转义。挂载点取自第二个字段，盘符取自
- * `aname=drvfs;path=` —— 两者一起才能覆盖自定义 automount 根（`/etc/wsl.conf`）
- * 与非 C 盘。
+ * `\134` 是挂载源里 `\` 的八进制转义。挂载点取自第二个字段（先按 proc(5) 的
+ * 转义规则解码），盘符取自 `aname=drvfs;path=` —— 两者一起才能覆盖自定义
+ * automount 根（`/etc/wsl.conf`）与非 C 盘。
  */
 export function parseDrvfsMounts(mountsFile: string): DriveMount[] {
   const mounts: DriveMount[] = []
@@ -116,8 +129,10 @@ export function parseDrvfsMounts(mountsFile: string): DriveMount[] {
     const marker = /aname=drvfs;path=([A-Za-z]):/u.exec(line)
     if (marker === null) continue
     const fields = line.trim().split(/\s+/u)
-    const mount = fields[1]
-    if (mount === undefined || !mount.startsWith('/')) continue
+    const rawMount = fields[1]
+    if (rawMount === undefined) continue
+    const mount = unescapeMountField(rawMount)
+    if (!mount.startsWith('/')) continue
     mounts.push({ drive: marker[1]!.toUpperCase(), mount })
   }
   return mounts

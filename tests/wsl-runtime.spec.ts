@@ -6,7 +6,7 @@ import {
 } from '../src/host-environment.ts'
 import { atRestSpawnEnv, workbuddyAppExecutableCandidates } from '../src/at-rest.ts'
 import { defaultDesktopAuthDirs } from '../src/auth.ts'
-import { workerSpawnPlan } from '../src/turing-sdk.ts'
+import { discoverInstalledSdkDir, workerSpawnPlan } from '../src/turing-sdk.ts'
 
 /**
  * WSL 宿主下的接线（issue #334）。
@@ -48,6 +48,7 @@ describe('workerSpawnPlan', () => {
       dir: WSL_SDK_DIR,
       worker: WORKER,
       host: wslHost(),
+      platform: 'linux',
       execPath: '/usr/bin/node',
       executableCandidates: [WSL_EXE],
     })
@@ -61,6 +62,7 @@ describe('workerSpawnPlan', () => {
       dir: WSL_SDK_DIR,
       worker: WORKER,
       host: wslHost(),
+      platform: 'linux',
       executableCandidates: [WSL_EXE],
     })
     expect(plan.crossBoundaryEnv).toEqual({
@@ -81,12 +83,100 @@ describe('workerSpawnPlan', () => {
       dir: WSL_SDK_DIR,
       worker: WORKER,
       host: wslHost(),
+      platform: 'linux',
       execPath: '/usr/bin/node',
       executableCandidates: [],
     })
     expect(plan.runtime).toBe('/usr/bin/node')
     expect(plan.sdkDir).toBe(WSL_SDK_DIR)
     expect(plan.crossBoundaryEnv).toBeUndefined()
+  })
+
+  it('WSL 宿主不传 platform 时也按 POSIX 形状解析，不依赖跑测试的机器', () => {
+    // Blocker 的回归守卫：形状默认值必须来自宿主（WSL → POSIX 候选），而不是
+    // `process.platform`。若退回后者，这条在 windows-latest 上会红。
+    const plan = workerSpawnPlan({
+      dir: WSL_SDK_DIR,
+      worker: WORKER,
+      host: wslHost(),
+      execPath: '/usr/bin/node',
+      executableCandidates: [WSL_EXE],
+    })
+    expect(plan.runtime).toBe(WSL_EXE)
+    expect(plan.sdkDir).toBe('C:/Program Files/WorkBuddy/resources/app.asar.unpacked/native/turing-sdk')
+  })
+
+  it('把 process.platform 伪装成 win32 也不影响 WSL 分支', () => {
+    // 直接钉住 blocker 的成因：候选路径的形状来自宿主，不来自跑代码的机器。
+    // 若实现退回 `process.platform`，stub 之后这里会退回 native，用例变红。
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      const plan = workerSpawnPlan({
+        dir: WSL_SDK_DIR,
+        worker: WORKER,
+        host: wslHost(),
+        execPath: '/usr/bin/node',
+        executableCandidates: [WSL_EXE],
+      })
+      expect(plan.runtime).toBe(WSL_EXE)
+    } finally {
+      Object.defineProperty(process, 'platform', original)
+    }
+  })
+
+  it('原生平台不受 CI 宿主影响：win32 / darwin 都用自己的原生运行时', () => {
+    // SHAPE 由 platform 决定，而不是跑测试的机器：这条是修 windows-latest
+    // 会红的那个 blocker 的回归守卫。
+    for (const platform of ['win32', 'darwin']) {
+      const plan = workerSpawnPlan({
+        dir: '/native-sdk',
+        worker: WORKER,
+        host: nativeHostEnvironment(),
+        platform,
+        execPath: '/usr/bin/node',
+      })
+      expect(plan.runtime).toBe('/usr/bin/node')
+      expect(plan.sdkDir).toBe('/native-sdk')
+      expect(plan.script).toBe(WORKER)
+      expect(plan.crossBoundaryEnv).toBeUndefined()
+    }
+  })
+
+  it('表达不出 UNC 时退回 native，而不是只换运行时留下 POSIX 脚本', () => {
+    // 只有 WSL_INTEROP、没有 WSL_DISTRO_NAME 的窄场景：能换运行时却拼不出 UNC。
+    const noDistro = createWslHostEnvironment({
+      env: { WSL_INTEROP: '1' },
+      driveMounts: parseDrvfsMounts('C:\\134 /mnt/c 9p rw,aname=drvfs;path=C:\\ 0 0'),
+      userHomes: [],
+    })
+    const plan = workerSpawnPlan({
+      dir: WSL_SDK_DIR,
+      worker: WORKER,
+      host: noDistro,
+      platform: 'linux',
+      execPath: '/usr/bin/node',
+      executableCandidates: [WSL_EXE],
+    })
+    expect(plan.runtime).toBe('/usr/bin/node')
+    expect(plan.script).toBe(WORKER)
+    expect(plan.crossBoundaryEnv).toBeUndefined()
+  })
+})
+
+describe('discoverInstalledSdkDir 的 WSL 链路', () => {
+  it('从 Windows 侧 exe 推出 SDK 目录，binding 检查按 POSIX 形状', () => {
+    const exe = '/mnt/c/Users/<you>/AppData/Local/Programs/WorkBuddy/WorkBuddy.exe'
+    const sdk = '/mnt/c/Users/<you>/AppData/Local/Programs/WorkBuddy/resources/app.asar.unpacked/native/turing-sdk'
+    const dir = discoverInstalledSdkDir({
+      platform: 'linux',
+      env: { WSL_DISTRO_NAME: 'Ubuntu-24.04' },
+      home: '/home/<you>',
+      host: wslHost(),
+      exists: path => path === exe || path === `${sdk}/build/Release/turing_sdk.node`,
+      readRegistryAppPath: () => undefined,
+    })
+    expect(dir).toBe(sdk)
   })
 })
 
