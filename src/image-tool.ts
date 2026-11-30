@@ -125,6 +125,15 @@ function resolveImageModel(
 export interface ImageToolDeps {
   /** 解析生图所用区的凭据；该区未登录/未授权则返回 undefined（不要抛异常）。 */
   readonly resolveCredential: () => Promise<WorkBuddyCredential | undefined>
+  /**
+   * 账号相关、且确定没扣费的失败（额度耗尽 / 限流）后换下一个池内账号（issue #351）。
+   * 返回 undefined 表示没得换。缺席时工具保持单账号行为（老宿主 / 单测无需改）。
+   */
+  readonly resolveNextCredential?: (
+    failed: WorkBuddyCredential,
+    code: string,
+    triedUids: readonly string[],
+  ) => Promise<WorkBuddyCredential | undefined>
   /** 读该凭据所属区的产品配置，返回该区**全部**媒体模型（调用方按 tag 分组）。 */
   readonly listMediaModels: (
     credential: WorkBuddyCredential,
@@ -455,6 +464,47 @@ function isBillableFailure(error: unknown, sent: boolean): boolean {
   if (error instanceof WorkBuddyImageError) return BILLABLE_FAILURE_CODES.has(error.code)
   // 请求已发出之后的意外异常（读响应体时连接断了等）同样算一次真实尝试。
   return true
+}
+
+/**
+ * 这个失败能不能换号重试（issue #351）。只有「账号相关、且确定没扣费」的两种：
+ * 额度耗尽（14018，上游在生成前退回）与限流（429）。**不**包括通用 UPSTREAM
+ * ——那可能是 500、可能已经扣了费，换号重试会重复烧积分。AUTH/渠道校验也不换：
+ * 那是请求本身的问题，换个账号不会更好。
+ */
+function failoverCodeOf(error: unknown): string | undefined {
+  if (!(error instanceof WorkBuddyImageError)) return undefined
+  return error.code === 'OUT_OF_CREDIT' || error.code === 'RATE_LIMIT'
+    ? error.code
+    : undefined
+}
+
+/**
+ * 用池内账号重试一次真正花钱的调用（issue #351）。
+ *
+ * 只包 generateImage / editImage：目录读取、参数准备不依赖账号额度，不必重做。
+ * `resolveNextCredential` 由宿主提供，内部负责写回池测量、跳过试过的账号；工具
+ * 只拿下一个凭据。缺席（老宿主/单测）时退化成单次调用，行为完全不变。
+ */
+async function withAccountFailover<T>(
+  credential: WorkBuddyCredential,
+  run: (credential: WorkBuddyCredential) => Promise<T>,
+  deps: ImageToolDeps,
+): Promise<T> {
+  let current = credential
+  const tried: string[] = []
+  for (;;) {
+    try {
+      return await run(current)
+    } catch (error: unknown) {
+      const code = failoverCodeOf(error)
+      if (code === undefined || deps.resolveNextCredential === undefined) throw error
+      tried.push(current.uid)
+      const next = await deps.resolveNextCredential(current, code, tried)
+      if (next === undefined || tried.includes(next.uid)) throw error
+      current = next
+    }
+  }
 }
 
 /** 生成图片的临时目录（issue #174）——清理由 {@link pruneTempDir} 负责。 */
@@ -1188,13 +1238,18 @@ export function createImageTool(deps: ImageToolDeps): ImageToolDefinition {
         const plan = planImageSize(sizeSpec, inputSize, limits)
         const size = plan.size
         sent = true
-        const outcome = inputs === undefined
-          ? await deps.generateImage(credential, { model: model.id, prompt, size }, signal)
-          : await deps.editImage(
-            credential,
-            { model: model.id, prompt, size, image: inputs },
-            signal,
-          )
+        // 额度耗尽 / 限流时换池内下一个账号重试（#351）：只重做这真正花钱的
+        // 一步，前面的目录读取与参数准备与账号无关。换号与写池由宿主的
+        // resolveNextCredential 负责；没有它时等价于单次调用。
+        const outcome = await withAccountFailover(credential, async billingCredential => {
+          return inputs === undefined
+            ? deps.generateImage(billingCredential, { model: model.id, prompt, size }, signal)
+            : deps.editImage(
+              billingCredential,
+              { model: model.id, prompt, size, image: inputs },
+              signal,
+            )
+        }, deps)
         const mode = inputs === undefined ? 'generate' : 'edit'
         const regionLabel = region === 'global' ? '国际版' : '国内版'
         const dimensionNote = plan.note === undefined ? '' : `${plan.note}。`

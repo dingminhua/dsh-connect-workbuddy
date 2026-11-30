@@ -115,6 +115,15 @@ export interface VideoToolExec {
 export interface VideoToolDeps {
   /** 解析生视频所用区的凭据；该区未登录/未授权则返回 undefined（不要抛异常）。 */
   readonly resolveCredential: () => Promise<WorkBuddyCredential | undefined>
+  /**
+   * 提交阶段遇到额度耗尽 / 限流（确定没扣费）时换下一个池内账号（issue #351）。
+   * 返回 undefined 表示没得换。缺席时保持单账号行为。
+   */
+  readonly resolveNextCredential?: (
+    failed: WorkBuddyCredential,
+    code: string,
+    triedUids: readonly string[],
+  ) => Promise<WorkBuddyCredential | undefined>
   /** 读该凭据所属区的产品配置，返回该区**全部**媒体模型（调用方按 tag 分组）。 */
   readonly listMediaModels: (
     credential: WorkBuddyCredential,
@@ -326,6 +335,39 @@ function isBillableFailure(error: unknown, sent: boolean): boolean {
   if (error instanceof WorkBuddyVideoError) return BILLABLE_FAILURE_CODES.has(error.code)
   // 请求已发出之后的意外异常（读轮询响应时连接断了等）同样算一次真实尝试。
   return true
+}
+
+/**
+ * 提交阶段能不能换号重试（issue #351）。只有额度耗尽（14018）与限流（429）
+ * 两种确定没扣费的失败；轮询/下载阶段的失败一律不换（任务已建、钱已花）。
+ */
+function failoverCodeOf(error: unknown): string | undefined {
+  if (!(error instanceof WorkBuddyVideoError)) return undefined
+  return error.code === 'OUT_OF_CREDIT' || error.code === 'RATE_LIMIT'
+    ? error.code
+    : undefined
+}
+
+/** 提交阶段用池内账号重试（issue #351）；`resolveNextCredential` 缺席时退化成单次。 */
+async function withSubmitFailover<T>(
+  credential: WorkBuddyCredential,
+  run: (credential: WorkBuddyCredential) => Promise<T>,
+  deps: VideoToolDeps,
+): Promise<T> {
+  let current = credential
+  const tried: string[] = []
+  for (;;) {
+    try {
+      return await run(current)
+    } catch (error: unknown) {
+      const code = failoverCodeOf(error)
+      if (code === undefined || deps.resolveNextCredential === undefined) throw error
+      tried.push(current.uid)
+      const next = await deps.resolveNextCredential(current, code, tried)
+      if (next === undefined || tried.includes(next.uid)) throw error
+      current = next
+    }
+  }
 }
 
 /**
@@ -703,11 +745,16 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
         }
         // 真正的请求从这里开始——置位 sent，此后任何失败都算花钱、进冷却。
         sent = true
-        const submission = await deps.submitVideo(credential, request, signal)
-        const outcome = await deps.pollVideoTask(credential, submission.taskId, signal)
+        // 提交阶段额度耗尽 / 限流时换池内下一个账号重试（#351）；轮询/下载
+        // 阶段失败不换（任务已建、钱已花）。换号与写池由宿主的
+        // resolveNextCredential 负责；提交成功后后续步骤一律用最终那个凭据。
+        const billingCredential = await withSubmitFailover(credential, async submitCredential => {
+          return { credential: submitCredential, submission: await deps.submitVideo(submitCredential, request, signal) }
+        }, deps)
+        const outcome = await deps.pollVideoTask(billingCredential.credential, billingCredential.submission.taskId, signal)
         const paths: string[] = []
         for (const url of outcome.videos) {
-          const local = await deps.downloadVideo(credential, url, signal)
+          const local = await deps.downloadVideo(billingCredential.credential, url, signal)
           paths.push(pathToFileURL(local).href)
         }
         const mode = imageInput === undefined ? 'text-to-video' : 'image-to-video'

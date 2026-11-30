@@ -137,6 +137,8 @@ export type WorkBuddyVideoErrorCode =
   | 'TASK_FAILED'
   | 'AUTH'
   | 'RATE_LIMIT'
+  /** 额度耗尽（business code 14018 / hard-credit 文案）。上游在扣费前就退回，换号是正当的。 */
+  | 'OUT_OF_CREDIT'
   | 'UPSTREAM'
   | 'EMPTY_RESULT'
   /** 提交阶段被上游 4xx 退回：没建任务、没扣积分，改完参数可以立刻重试。 */
@@ -562,6 +564,19 @@ function describeUnknownTaskFields(data: Record<string, unknown>): string | unde
   return text.length > 400 ? `${text.slice(0, 400)}…` : text
 }
 
+/**
+ * 提交响应是不是「额度耗尽」（issue #351）。别匹配文案，认 business code
+ * `14018`（同 upstream.ts 的 `HARD_CREDIT_MARKERS` 注释）；这里不 import
+ * upstream 的 helper，本模块被它静态引用、必须零依赖。
+ */
+function isCreditExhausted(text: string): boolean {
+  if (/14018/.test(text)) return true
+  const lowered = text.toLowerCase()
+  return ['credits exhausted', 'credit exhausted', 'insufficient credit', 'quota exceeded']
+    .some(marker => lowered.includes(marker))
+    || ['额度用尽', '积分不足', '余额不足'].some(marker => text.includes(marker))
+}
+
 /** 把一次非 2xx 的提交/轮询响应翻成带 `code` 的错误，好让上层决定怎么提示。 */
 export function describeVideoFailure(
   status: number,
@@ -584,6 +599,14 @@ export function describeVideoFailure(
     }
   }
   const where = phase === 'submit' ? '提交生视频任务' : '轮询生视频任务'
+  // 只在 SUBMIT 阶段认额度耗尽：轮询时任务已创建、钱已花，换号重试会重复扣费。
+  // 放 401/429/404 之前，14018 通常带 400，别落进通用 UPSTREAM。
+  if (phase === 'submit' && isCreditExhausted(text)) {
+    return new WorkBuddyVideoError(
+      `workbuddy video: 账号额度已用尽，请购买加量包或换一个账号。${detail === '' ? '' : ` ${detail}`}`,
+      'OUT_OF_CREDIT',
+    )
+  }
   if (status === 401 || status === 403) {
     return new WorkBuddyVideoError(
       `workbuddy video: 凭据被上游拒绝（HTTP ${status}），请在插件设置里重新登录 WorkBuddy。${detail === '' ? '' : ` ${detail}`}`,

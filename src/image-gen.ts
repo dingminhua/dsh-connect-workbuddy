@@ -231,6 +231,8 @@ export type WorkBuddyImageErrorCode =
   | 'NO_IMAGE_MODEL'
   | 'AUTH'
   | 'RATE_LIMIT'
+  /** 额度耗尽（business code 14018 / hard-credit 文案）。上游在扣费前就退回，换号是正当的。 */
+  | 'OUT_OF_CREDIT'
   | 'NO_ROUTE'
   | 'UPSTREAM'
   | 'EMPTY_RESULT'
@@ -546,6 +548,20 @@ export function parseImageResponse(payload: unknown): WorkBuddyImageOutcome {
   }
 }
 
+/**
+ * 这条错误是不是「额度耗尽」（issue #351）。上游用 business code `14018`
+ * 表示，别匹配文案——文案会改、code 不会（同 upstream.ts 的
+ * `HARD_CREDIT_MARKERS` 注释）。这里刻意不 import upstream 的 helper：本模块
+ * 被 upstream.ts 静态引用、必须保持零依赖。
+ */
+function isCreditExhausted(text: string): boolean {
+  if (/14018/.test(text)) return true
+  const lowered = text.toLowerCase()
+  return ['credits exhausted', 'credit exhausted', 'insufficient credit', 'quota exceeded']
+    .some(marker => lowered.includes(marker))
+    || ['额度用尽', '积分不足', '余额不足'].some(marker => text.includes(marker))
+}
+
 /** 把一次非 2xx 的响应翻成带 `code` 的错误，好让上层决定怎么提示。 */
 export function describeImageFailure(status: number, bodyText: string): WorkBuddyImageError {
   const text = bodyText.trim()
@@ -563,6 +579,14 @@ export function describeImageFailure(status: number, bodyText: string): WorkBudd
     } catch {
       // 保留截断后的原文
     }
+  }
+  // 额度耗尽在扣费前就被上游退回（没有生成图），换一个账号是正当的（#351）。
+  // 放在 401/429/404 之前：14018 通常带 400，别落进通用 UPSTREAM。
+  if (isCreditExhausted(text)) {
+    return new WorkBuddyImageError(
+      `workbuddy image: 账号额度已用尽，请购买加量包或换一个账号。${detail === '' ? '' : ` ${detail}`}`,
+      'OUT_OF_CREDIT',
+    )
   }
   if (status === 401 || status === 403) {
     return new WorkBuddyImageError(

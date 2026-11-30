@@ -1,6 +1,16 @@
 # Changelog
 
-## 未发布
+## 5.35.1 (2026-12-01)
+
+### 媒体工具（生图/生视频）也走账号池选号与失败换号（#351）
+
+账号池开启时，`workbuddy_draw_image` / `workbuddy_draw_video` 原先取凭据直接 `store.resolve()`，不经过 `applyPoolSelection`，也不在失败后换号。只用来出图、不发聊天的 profile 里 `rotatedAccount` 从未被设置，于是工具一直用桌面 App 当前登录的那个账号——哪怕它已 0 积分（14018），而池内另有高余额账号。
+
+- **选号**：媒体工具取凭据前与聊天请求一样调 `applyPoolSelection(region)`，池选中的账号即工具使用的账号。
+- **失败换号**：提交/生成阶段遇到「账号相关且确定没扣费」的失败时换池内下一个账号重试——额度耗尽（business code 14018）与限流（429）。新增 `OUT_OF_CREDIT` 错误码（按 code 认，不按文案），生图按 `OUT_OF_CREDIT`/`RATE_LIMIT`、生视频只在 submit 阶段（任务已建、钱已花的 poll/下载阶段不换）。
+- **守钱底线**：换号**只**在这两种确定没扣费的失败上发生；通用 `UPSTREAM`（可能是 500、可能已扣费）、AUTH、渠道校验都不换，避免重复烧积分。换号时先写回池测量（`recordAccountFailure`，14018→out-of-credit、429→rate-limited），下一次选号自动避开；`tried` 列表累积，避免两个都耗尽时 A→B→A 无限轮换。
+
+**测试**：新增 `tests/issue351-media-pool.spec.ts`（11 项）：14018 分类、额度耗尽/限流换号、通用 UPSTREAM 不换、无可用账号时停在原错误、全耗尽不死循环、视频 submit 换号且用最终凭据轮询；3 处变异（去掉换号、放宽成所有错误都换、去掉视频换号）全部变红。`pnpm run check` 全绿：248 文件 / 4,024 项通过，2 项跳过。
 
 ### 刷新时刻打平后不再每轮换号（#347）
 

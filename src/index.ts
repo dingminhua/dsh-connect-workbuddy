@@ -2883,9 +2883,41 @@ export function apply(ctx: Context, config: Config): void {
     for (const region of REGION_KEYS) {
       if (!regionEnabled(live, region)) continue
       if (regionStateOf(live, region)[optIn] !== true) continue
+      // ISSUE #351: 媒体工具取凭据前和聊天请求一样按池排序选号。这样只发
+      // 生图/生视频、从不发聊天的 profile 也会得到池选中的账号，而不是
+      // 一直退回桌面 App 当前登录的那个（可能是 0 积分账号）。
+      await applyPoolSelection(region).catch(() => undefined)
       try { return await stacks[region].store.resolve() } catch { continue }
     }
     return undefined
+  }
+
+  /**
+   * ISSUE #351: 媒体工具在「额度耗尽 / 限流」后换下一个池内账号。
+   *
+   * 先把这次失败写回账号池（这样下一次选号会避开它，和聊天路径同一套测量），
+   * 再从池里挑一个没试过的账号。返回 undefined 表示没得换，工具就把原错误
+   * 抛给用户。只由媒体工具的 deps 调用，不改聊天路径。
+   */
+  const mediaFailover = (optIn: ToolOptIn) => async (
+    failed: WorkBuddyCredential,
+    code: string,
+    triedUids: readonly string[] = [],
+  ): Promise<WorkBuddyCredential | undefined> => {
+    const region = regionOf(failed.domain)
+    if (!regionEnabled(current(), region) || regionStateOf(current(), region)[optIn] !== true) {
+      return undefined
+    }
+    const status = code === 'OUT_OF_CREDIT' ? 400 : 429
+    const kind: UpstreamErrorKind = code === 'OUT_OF_CREDIT' ? 'hard_credit' : 'soft_rate'
+    // message 带上可识别的 code，让 recordAccountFailure → outcomeOfFailure 判对
+    // （out-of-credit / rate-limited），不要落进 failed/unavailable。
+    const message = code === 'OUT_OF_CREDIT'
+      ? 'code 14018: 额度用尽，请购买加量包'
+      : 'HTTP 429: soft rate limit'
+    await recordAccountFailure(region, failed.uid, { status, kind, message })
+    // 传全部已试过的账号，避免两个都额度耗尽时 A→B→A 无限轮换。
+    return failoverAccountFor(region, triedUids)
   }
 
   // 生图工具：任一「开着 + 显式授权」的区有生图模型就注册。两区单价不同，工具
@@ -2894,6 +2926,7 @@ export function apply(ctx: Context, config: Config): void {
     wanted: value => imageToolRegionOf(value) !== undefined,
     register: tools => registerWorkBuddyImageTool(tools, {
       resolveCredential: toolCredential('imageToolEnabled'),
+      resolveNextCredential: mediaFailover('imageToolEnabled'),
       listMediaModels: (credential, signal) => client.fetchMediaModels(credential, signal),
       generateImage: (credential, request, signal) => client.generateImage(credential, request, signal),
       editImage: (credential, request, signal) => client.editImage(credential, request, signal),
@@ -2913,6 +2946,7 @@ export function apply(ctx: Context, config: Config): void {
     wanted: value => videoToolRegionOf(value) !== undefined,
     register: tools => registerWorkBuddyVideoTool(tools, {
       resolveCredential: toolCredential('videoToolEnabled'),
+      resolveNextCredential: mediaFailover('videoToolEnabled'),
       listMediaModels: (credential, signal) => client.fetchMediaModels(credential, signal),
       submitVideo: (credential, request, signal) => client.submitVideo(credential, request, signal),
       pollVideoTask: (credential, taskId, signal) => client.pollVideoTask(credential, taskId, signal),
