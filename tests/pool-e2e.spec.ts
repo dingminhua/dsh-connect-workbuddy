@@ -369,6 +369,77 @@ describe('the mounted plugin: promises the UI makes', () => {
     }
   })
 
+  it('does not flip between two accounts whose monthly deadlines tie (issue #347)', async () => {
+    // THE WIRING TEST. `rankPool` having the key proves nothing if the Host
+    // never passes the serving account in — and `applyPoolSelection` is the one
+    // place that reads it, once per request. This drives that entry point twice
+    // with the SAME snapshot, letting the serving account spend in between, and
+    // requires the answer to be the same account both times.
+    //
+    // Without the wiring this alternates: whichever served is now the poorer of
+    // the two, so "more at risk first" hands the next request to the other one.
+    const authFile = await writeAuthFixture(root)
+    await writeSecondAuthFixture(root)
+    const ids = await discoverAccountIds(authFile)
+    expect(ids).toHaveLength(2)
+    const [first, second] = ids as [string, string]
+    const refreshAtMs = Date.now() + 30 * 3_600_000
+    // Both plans reset at the SAME instant — the ordinary case for same-plan
+    // accounts, and the precondition this issue is about.
+    // PER-ACCOUNT state, and the MONTHLY REMAIN moves with it: that is the
+    // pendulum. `expiringSoon` stays 0 and the deadline stays identical, so the
+    // only key that can separate these two accounts is "more at risk first" —
+    // the one this issue is about.
+    const state: Record<string, { total: number, remain: number }> = {
+      [first]: { total: 1000, remain: 500 },
+      [second]: { total: 500, remain: 500 },
+    }
+    const credits = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'fetchCredits').mockImplementation(async credential => {
+      const id = WorkBuddy.workbuddyAccountId(credential)
+      const account = state[id] ?? { total: 0, remain: 0 }
+      return {
+        total: account.total,
+        expiringSoon: 0,
+        packages: [{ packageName: 'Monthly', remain: account.remain, size: 500, monthly: true, refreshAtMs }],
+      }
+    })
+    const shim = vi.spyOn(Shim, 'createWorkBuddyShim')
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ code: 0, data: {} }))
+    try {
+      await mount({ authFile, regions: { cn: { enabled: true, pool: { enabled: true, memberAccountIds: ids } } } })
+      const usage = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
+      expect(usage.status).toBe(200)
+      const cn = shim.mock.calls[0]![0]
+      // The first selection has no incumbent, so whichever it picks is correct.
+      await cn.prepareAccount!()
+      const serving = WorkBuddy.workbuddyAccountId(await cn.store.resolve())
+      const other = serving === first ? second : first
+      for (let request = 0; request < 4; request++) {
+        // The serving account spends, which is exactly what used to break the
+        // tie in the OTHER account's favour on the next request. The snapshot
+        // the request path reads is the one the card's poll paid for, so it has
+        // to be refreshed through that same route — mutating the mock alone
+        // would leave `localPoolMembers` on the stale reading and the test would
+        // pass without ever exercising the ranking.
+        const spent = state[serving] as { total: number, remain: number }
+        spent.total = Math.max(0, spent.total - 2)
+        spent.remain = Math.max(0, spent.remain - 2)
+        const refreshed = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
+        expect(refreshed.status).toBe(200)
+        // The serving account now has the SMALLER amount at risk AND the smaller
+        // balance, so a ranking without the tie-break hands the request to the
+        // other one — which is the flip this issue reports.
+        expect(spent.remain).toBeLessThan((state[other] as { remain: number }).remain)
+        await cn.prepareAccount!()
+        expect(WorkBuddy.workbuddyAccountId(await cn.store.resolve()), `request ${request}`).toBe(serving)
+      }
+    } finally {
+      fetch.mockRestore()
+      shim.mockRestore()
+      credits.mockRestore()
+    }
+  })
+
   it('exposes a pool block whose enabled flag follows the SAVED config', async () => {
     const authFile = await writeAuthFixture(root)
     await mount({

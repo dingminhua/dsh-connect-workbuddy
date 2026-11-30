@@ -471,10 +471,12 @@ function recoversAtOf(
  *    user's order (issue #70); monthly resets do not change manual ranking.
  * 4. **Earliest deadline, then largest amount at risk.** Among accounts at
  *    risk, compare the earliest deadline before comparing the amounts.
- * 5. **Credits, highest first.** When those keys tie, spend the account with
+ * 5. **Stay with the account that is already serving** — but ONLY when both
+ *    sides are at risk and their deadlines are the SAME instant (issue #347).
+ * 6. **Credits, highest first.** When those keys tie, spend the account with
  *    the larger total balance, conserving the nearly drained one.
- * 6. **Freshest credential.** Tie-break so a stale token never wins a draw.
- * 7. **Account id.** Final tie-break, making the order TOTAL: two accounts
+ * 7. **Freshest credential.** Tie-break so a stale token never wins a draw.
+ * 8. **Account id.** Final tie-break, making the order TOTAL: two accounts
  *    equal on every ranking key would otherwise keep the caller's array order,
  *    so the same pool could rotate differently between two runs.
  *
@@ -500,6 +502,33 @@ function recoversAtOf(
  * card can explain why each is out; they differ from candidates by
  * `excludedBy` being set on them, never by being silently dropped.
  *
+ * WHY THE INCUMBENT KEY EXISTS AT ALL (issue #347). Keys 4 and 6 disagree about
+ * what is stable. "Earliest deadline" is stable — a deadline does not move —
+ * but it TIES whenever two accounts lapse at the same instant, and key 6 then
+ * compares a number that the pool itself is changing on every request: whoever
+ * serves spends points, so the same two accounts alternate with the balance as
+ * the pendulum. That was rare while only one-off packages could tie, because
+ * two gifts expiring at the exact same second is unusual. #344 made it the
+ * common case: personal monthly allowances reset on calendar boundaries, so a
+ * pool of same-plan accounts ties on nearly every refresh.
+ *
+ * The key is deliberately narrow, so it cannot cost anything the other keys
+ * are for:
+ *
+ * - it runs ONLY between two at-risk accounts whose deadlines are EQUAL. When
+ *   one lapses later, key 4 still decides, which is #344's whole point;
+ * - it does not fire at all without an incumbent, so `rankPool` stays a pure
+ *   function of its inputs and every existing caller keeps its behaviour;
+ * - it sits BEFORE the manual order (key 3), because a manual order only pins
+ *   accounts that are equal on usability and the at-risk flag, and two accounts
+ *   lapsing at the same instant are interchangeable by construction — spending
+ *   either loses nothing the other would have kept.
+ *
+ * Spending either half of a tie is worth exactly the same, so "who is already
+ * being billed" is the only key here that serves a purpose; the balance
+ * comparison serves none and costs a re-prefill on every switch (the upstream's
+ * prefix cache is per account — see issue #276).
+ *
  * Pure and total: the same input always yields the same order, and it never
  * throws on missing data (an account with no credits is ranked as 0, not
  * crashed on).
@@ -508,6 +537,7 @@ export function rankPool(
   members: readonly WorkBuddyPoolMember[],
   nowMs: number,
   orderAccountIds?: readonly string[],
+  incumbentAccountId?: string,
 ): WorkBuddyPoolRanked[] {
   // The user's manual order, as a position lookup so missing ids (and accounts
   // never listed) map consistently to "sorted last". Position 0 is "first".
@@ -554,6 +584,10 @@ export function rankPool(
       _atRisk: atRiskAmount > 0,
       _expiringAmount: atRiskAmount,
       _expiring: firstDeadline,
+      // Whether this row is the account currently being billed (issue #347).
+      // Only ever read to break a tie between two at-risk rows with the SAME
+      // deadline — see the ranking doc above for why that narrow a scope.
+      _incumbent: incumbentAccountId !== undefined && member.account.id === incumbentAccountId,
       _tokenExpiresAtMs: member.tokenExpiresAtMs ?? 0,
       // When this account becomes a candidate again (issue #240).
       //
@@ -602,6 +636,25 @@ export function rankPool(
     // Both at risk: whichever lapses FIRST goes first.
     if (left._atRisk && right._atRisk && left._expiring !== right._expiring) {
       return left._expiring - right._expiring
+    }
+    // Both at risk, SAME instant: keep the account that is already serving
+    // (issue #347).
+    //
+    // The next key compares how much is at risk, and the pool itself moves that
+    // number: whoever serves spends points, so two accounts whose deadlines tie
+    // take turns being "the one with more at risk" and the pool flips on every
+    // refresh — measured at one switch per 5-minute window for a day, and it
+    // keeps going until both allowances are drained. Since spending either half
+    // of the tie loses exactly the same credits, the balance comparison serves
+    // no purpose here at all, while each switch costs a full re-prefill of the
+    // conversation on an upstream whose prefix cache is per account.
+    //
+    // Scoped to `_atRisk` on BOTH sides on purpose: when only one side lapses,
+    // the branch above already decided, and when neither does, nothing is being
+    // lost to a deadline and "who is serving" is not this rule's to override —
+    // swapping assets between two healthy accounts is not a loss.
+    if (left._atRisk && right._atRisk && left._incumbent !== right._incumbent) {
+      return left._incumbent ? -1 : 1
     }
     // Same expiry (or neither at risk): the larger amount at stake wins, which
     // for accounts with nothing expiring falls through to total credits.
@@ -659,13 +712,20 @@ export function effectiveMembersOf(
  *
  * A thin selector over {@link rankPool} so the winner is decided in exactly one
  * place: every caller that needs "who serves now" gets the same answer.
+ *
+ * `incumbentAccountId` is forwarded so the one caller that KNOWS who is serving
+ * (the Host, which just read it off the store) can stop the pool from flipping
+ * between two accounts whose deadlines tie — see the ranking doc and issue
+ * #347. Omitted, the ranking behaves exactly as it did before.
  */
 export function pickAccount(
   members: readonly WorkBuddyPoolMember[],
   nowMs: number,
   orderAccountIds?: readonly string[],
+  incumbentAccountId?: string,
 ): WorkBuddyPoolAccount | undefined {
-  return rankPool(members, nowMs, orderAccountIds).find(row => row.excludedBy === undefined)?.account
+  return rankPool(members, nowMs, orderAccountIds, incumbentAccountId)
+    .find(row => row.excludedBy === undefined)?.account
 }
 
 /**

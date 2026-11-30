@@ -4238,6 +4238,11 @@ export function apply(ctx: Context, config: Config): void {
     const tried = new Set(triedAccountIds)
     // The saved manual order, so failover honors the user's preference order
     // (issue #70's expiry guard still outranks it, inside `rankPool`).
+    //
+    // No `incumbentAccountId` here, deliberately (issue #347): this runs AFTER
+    // the serving account failed, so the incumbent is by construction already in
+    // `tried` and skipped below. Passing it would protect an account this
+    // request has just abandoned.
     const order = poolPreferencesOf(current(), region).orderAccountIds
     for (const row of rankPool(await localPoolMembers(region), Date.now(), order)) {
       // `excludedBy` carries the reason a measurement rules an account out.
@@ -4561,8 +4566,25 @@ export function apply(ctx: Context, config: Config): void {
       store.setRotatedAccount(undefined)
       return
     }
-    const winner = rankPool(await localPoolMembers(region), Date.now(), poolPreferencesOf(current(), region).orderAccountIds)
-      .find(row => row.excludedBy === undefined)
+    // WHO IS SERVING RIGHT NOW, so a tie cannot flip the pool (issue #347).
+    //
+    // This runs once per chat request, and the ranking it performs is otherwise
+    // a pure function of balances that the previous request CHANGED — so two
+    // accounts whose deadlines tie (which same-plan monthly allowances always
+    // do, resetting on calendar boundaries) take turns being "the one with more
+    // at risk". Read the override this same function wrote last time: that is
+    // the account that actually served, and it stays until a ranking that is
+    // NOT a tie says otherwise.
+    //
+    // Undefined on the very first request of a session/process, which is
+    // exactly when there is no incumbent to protect.
+    const incumbent = store.rotatedAccount()
+    const winner = rankPool(
+      await localPoolMembers(region),
+      Date.now(),
+      poolPreferencesOf(current(), region).orderAccountIds,
+      incumbent,
+    ).find(row => row.excludedBy === undefined)
     // Nobody usable is NOT "no account": clearing the override hands the REQUEST
     // to the saved selection, and the failure is then reported honestly instead of
     // being masked by a pool with nothing better to offer. (The card does not
