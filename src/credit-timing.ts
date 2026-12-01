@@ -1,2 +1,88 @@
+/**
+ * When credits are about to be LOST, shared by the ranking and every surface
+ * that warns about it.
+ *
+ * One window, one rule, one module. These used to be two independent questions
+ * asked from two places: `rankPool` decided "who serves" from the packages
+ * themselves, while `expiringSoon` (a number the billing read pre-computed for
+ * one-off packages only) decided "what to warn about". Issue #344 changed the
+ * first and left the second, so the pool could rank an account first BECAUSE a
+ * monthly allowance was about to reset there, while that account's row said
+ * nothing was lapsing — the same facts stated two ways on one screen.
+ *
+ * WHY THE MONTHLY RESET COUNTS AS A LOSS. A personal monthly package
+ * (`CapacityType 4`) renews every cycle and never expires, so it is not an
+ * expiry — but the UNSPENT POINTS in the current cycle are erased at the reset
+ * rather than carried over. "The balance is about to disappear" is the fact the
+ * warning is about; whether the upstream calls it expiry or reset only decides
+ * which clock to read.
+ *
+ * @module dsh-connect-workbuddy/credit-timing
+ */
+
 /** Shared window for one-off expiry notices and automatic pool priority. */
 export const CREDIT_SOON_MS = 72 * 60 * 60 * 1000
+
+/** The package fields the monthly rule reads; both the host and the card carry them. */
+export interface MonthlyResetPackage {
+  /** `CapacityType 4`: refreshed every cycle and never expires. */
+  readonly monthly: boolean
+  /** Unspent balance of the CURRENT cycle, from the cycle family. */
+  readonly remain: number
+  /** Next cycle start (the refresh point) in ms; only on monthly packages. */
+  readonly refreshAtMs?: number
+}
+
+/** How many credits a monthly reset will erase within the window, and when. */
+export interface MonthlyAtRisk {
+  /**
+   * Unspent cycle balance across every monthly package whose reset is inside
+   * the window. `0` means "nothing monthly is about to be lost" — which is a
+   * measurement, so callers must not report it for an account they never read.
+   */
+  readonly amount: number
+  /** The earliest of those resets, present only when `amount > 0`. */
+  readonly earliestMs?: number
+}
+
+/**
+ * The monthly allowance a reset is about to erase, evaluated at `nowMs`.
+ *
+ * Deliberately takes `nowMs` instead of reading the clock: the ranking is pure
+ * and its callers pass the instant a decision is being made for, and BOTH
+ * halves must agree on that instant. The window is re-evaluated at every
+ * selection rather than trusted from the billing read, because a snapshot taken
+ * an hour ago can have entered (or passed) the window since.
+ *
+ * Ignores, per package: non-monthly kinds (a one-off gift lapses at its own
+ * `ExpiredTime`, which is the caller's other clock), a zero or negative
+ * remaining balance (nothing to lose), a missing or non-finite refresh point
+ * (nothing to compare), and a refresh that is already in the past (that cycle
+ * is gone; the next read will carry a new one).
+ */
+export function monthlyAtRiskOf(
+  packages: readonly MonthlyResetPackage[] | undefined,
+  nowMs: number,
+  // Enterprise cycle resets are RENEWALS of a fixed allotment, not a personal
+  // monthly allowance that is lost if unused. The ranking already excludes
+  // enterprise members; the warning path must apply the same rule (#346).
+  enterprise = false,
+): MonthlyAtRisk {
+  if (enterprise) return { amount: 0 }
+  let amount = 0
+  let earliestMs: number | undefined
+  for (const pack of packages ?? []) {
+    if (!pack.monthly) continue
+    if (!Number.isFinite(pack.remain) || pack.remain <= 0) continue
+    const refreshAtMs = pack.refreshAtMs
+    if (refreshAtMs === undefined || !Number.isFinite(refreshAtMs)) continue
+    const untilReset = refreshAtMs - nowMs
+    if (!(untilReset > 0 && untilReset <= CREDIT_SOON_MS)) continue
+    amount += pack.remain
+    if (earliestMs === undefined || refreshAtMs < earliestMs) earliestMs = refreshAtMs
+  }
+  return {
+    amount,
+    ...earliestMs === undefined ? {} : { earliestMs },
+  }
+}

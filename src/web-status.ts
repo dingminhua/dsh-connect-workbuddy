@@ -46,6 +46,7 @@ import type { WorkBuddyBenefitView } from './benefits.ts'
 import { WORKBUDDY_BENEFIT_TITLES } from './benefits.ts'
 import { isCredentialRejectedError } from './upstream.ts'
 import { effectiveMembersOf, rankPool, resolveTargetModel } from './account-pool.ts'
+import { monthlyAtRiskOf } from './credit-timing.ts'
 import type { WorkBuddyPoolMember, WorkBuddyPoolProbe } from './account-pool.ts'
 import type {
   WorkBuddyPoolCheckinRow,
@@ -1060,6 +1061,8 @@ function toCredits(answer: WorkBuddyCredits): WorkBuddyWebCredits {
     })),
     expiringSoon: answer.expiringSoon,
     ...answer.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: answer.nearestExpiryMs },
+    ...answer.resettingSoon === undefined ? {} : { resettingSoon: answer.resettingSoon },
+    ...answer.nearestResetMs === undefined ? {} : { nearestResetMs: answer.nearestResetMs },
   }
 }
 
@@ -1252,6 +1255,10 @@ export async function workBuddyAccountCredits(
       // balance beside it would read as a claim about an unmeasured account.
       ...answer === undefined ? {} : { expiringSoon: answer.expiringSoon },
       ...answer?.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: answer.nearestExpiryMs },
+      // The monthly companion (issue #346), under the same rule: it is a
+      // measurement, so it appears only beside a balance that was actually read.
+      ...answer?.resettingSoon === undefined ? {} : { resettingSoon: answer.resettingSoon },
+      ...answer?.nearestResetMs === undefined ? {} : { nearestResetMs: answer.nearestResetMs },
       ...excludedBy === undefined ? {} : { excludedBy },
     }
   }))
@@ -1746,6 +1753,17 @@ async function workBuddyWebPool(
 
   const accounts: WorkBuddyWebPoolAccount[] = rows.map(({ account, member, ranked: row }) => {
     const measured = byId.get(account.id)
+    // The monthly reset is re-derived HERE, not copied from the reading
+    // (issue #346). The reading is a snapshot — on the first paint it can be
+    // ten minutes old — so its own `resettingSoon` may predate the account
+    // entering the window, or outlive a reset that already happened. The
+    // packages travel with the snapshot precisely so this can be judged
+    // against the clock of the document being rendered, and the ranking
+    // already does exactly that; copying the stale number would put the row
+    // and the ordering back into disagreement, which is the bug being fixed.
+    const resetting = measured?.credits === undefined
+      ? undefined
+      : monthlyAtRiskOf(measured.credits.packages, nowMs, account.enterprise === true)
     return {
       accountId: account.id,
       accountName: account.accountName,
@@ -1756,6 +1774,12 @@ async function workBuddyWebPool(
         ...measured.credits.nearestExpiryMs === undefined
           ? {}
           : { nearestExpiryMs: measured.credits.nearestExpiryMs },
+        ...resetting === undefined || resetting.amount <= 0
+          ? {}
+          : { resettingSoon: resetting.amount },
+        ...resetting?.earliestMs === undefined
+          ? {}
+          : { nearestResetMs: resetting.earliestMs },
       },
       ...measured?.probe === undefined ? {} : {
         probe: {

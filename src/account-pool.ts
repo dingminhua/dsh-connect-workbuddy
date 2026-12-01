@@ -26,7 +26,7 @@
  */
 
 import type { WorkBuddyModelInfo } from './catalog.ts'
-import { CREDIT_SOON_MS } from './credit-timing.ts'
+import { monthlyAtRiskOf } from './credit-timing.ts'
 import type { WorkBuddyProbeOutcome } from './probe.ts'
 import type { WorkBuddyCreditPackage } from './upstream.ts'
 
@@ -172,6 +172,18 @@ export interface WorkBuddyPoolCredits {
   expiringSoon: number
   /** When the nearest one-off package expires, if any does. */
   nearestExpiryMs?: number
+  /**
+   * Unspent monthly allowance a reset erases within the same window
+   * (issue #346).
+   *
+   * What the pool RANKS by since #344, stated as a number the card can warn
+   * with. Absent when nothing monthly is at risk. The ranking still
+   * re-evaluates this from `packages` at selection time rather than trusting
+   * the value here, because it must not depend on how fresh the read is.
+   */
+  resettingSoon?: number
+  /** When the soonest monthly reset happens, in ms. */
+  nearestResetMs?: number
   /** Raw package deadlines: a monthly reset can pass while the snapshot is still fresh. */
   packages?: readonly Pick<WorkBuddyCreditPackage, 'monthly' | 'remain' | 'refreshAtMs'>[]
 }
@@ -561,14 +573,15 @@ export function rankPool(
     // Enterprise quota uses the same package shape for display, but is not a
     // personal monthly allowance. Leave it and the order of excluded rows alone.
     if (automatic && excludedBy === undefined && member.account.enterprise !== true) {
-      for (const { monthly, remain, refreshAtMs } of member.credits?.packages ?? []) {
-        if (!monthly || !Number.isFinite(remain) || remain <= 0 || refreshAtMs === undefined) continue
-        const untilReset = refreshAtMs - nowMs
-        // Re-evaluate at selection time: a cached cycle can enter the window
-        // or reset without a new billing read.
-        if (!(untilReset > 0 && untilReset <= CREDIT_SOON_MS)) continue
-        atRiskAmount += remain
-        firstDeadline = Math.min(firstDeadline, refreshAtMs)
+      // Re-evaluated at selection time, not trusted from the billing read: a
+      // cached cycle can enter (or pass) the window without a new read. The
+      // window rule itself lives in `credit-timing.ts` so the surfaces that
+      // WARN about a reset cannot disagree with the ranking that ACTS on it
+      // (issue #346) — one rule, two readers.
+      const monthly = monthlyAtRiskOf(member.credits?.packages, nowMs)
+      atRiskAmount += monthly.amount
+      if (monthly.earliestMs !== undefined) {
+        firstDeadline = Math.min(firstDeadline, monthly.earliestMs)
       }
     }
     return {

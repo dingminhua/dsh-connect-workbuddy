@@ -57,6 +57,7 @@ import { normalizeNewModelIds } from './new-model-ids.ts'
 import { writeAccountSlot } from './account-selection.ts'
 import { poolFailureText } from './pool-state.ts'
 import { formatCredits } from './credit-format.ts'
+import { lapsingOf } from './credit-lapse.ts'
 import { WORKBUDDY_COMPOSER_CSS } from './styles.ts'
 import type { WorkBuddyWebAccountCredit, WorkBuddyWebModel, WorkBuddyWebRegion, WorkBuddyWebUsage } from '../status-paths.ts'
 import type { WorkBuddySettingsKey } from './locales.ts'
@@ -1086,29 +1087,35 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                       // plain-text reading of the line is unchanged.
                       const currentMark = live ? t('composer.current') : undefined
                       const reasonMark = usable ? undefined : availabilityMark(t, availability)
-                      // The credits that are about to lapse (issue #263).
+                      // The credits that are about to lapse (issues #263, #346).
                       //
-                      // Keyed off `expiringSoon > 0` and NOTHING else. It is
-                      // absent whenever the balance itself is absent — an
-                      // account nobody measured must not claim "nothing is
-                      // lapsing" — and `nearestExpiryMs` alone never triggers
-                      // it, because that figure is the nearest expiry across
-                      // ALL packages: a row with nothing lapsing can still
-                      // carry a date, and printing a warning off it would be
-                      // the removed plain date line all over again (5.20.22).
-                      const lapsing = row.credits === undefined
-                        || row.expiringSoon === undefined
-                        || row.expiringSoon <= 0
+                      // Still keyed off an AMOUNT and nothing else: absent
+                      // whenever the balance itself is absent — an account
+                      // nobody measured must not claim "nothing is lapsing" —
+                      // and a bare date never triggers it, because the nearest
+                      // deadlines span ALL packages, so a row with nothing
+                      // lapsing can still carry one. Printing a warning off
+                      // that would be the removed plain date line all over
+                      // again (5.20.22).
+                      //
+                      // The amount is now the SUM of one-off expiries and
+                      // monthly resets, from the shared rule in `credit-lapse`
+                      // (#346): the card's banner and the pool row print the
+                      // same figure for the same account, and the ranking's own
+                      // reason for promoting an account is finally visible
+                      // here too.
+                      const lapsed = lapsingOf(row.credits, row)
+                      const lapsing = lapsed === undefined
                         ? undefined
-                        : t('row.poolCreditSoon', { count: formatCredits(row.expiringSoon) })
+                        : t('row.poolCreditSoon', { count: formatCredits(lapsed.amount) })
                       // The instant goes into the title ONLY. On the row it was
                       // a second line of date on every account — the exact thing
                       // 5.20.22 took back out of the pool table. The amount is
                       // what is actionable; the date answers "when", and that
                       // question is asked by hovering.
-                      const soonest = lapsing === undefined || row.nearestExpiryMs === undefined
+                      const soonest = lapsed?.earliestMs === undefined
                         ? undefined
-                        : t('composer.creditSoonHint', { time: formatShortClock(row.nearestExpiryMs) })
+                        : t('composer.creditSoonHint', { time: formatShortClock(lapsed.earliestMs) })
                       // Whispered: the same facts with the absolute instant, so
                       // hovering still answers "when exactly" and a screen reader
                       // on the row header hears the whole sentence.

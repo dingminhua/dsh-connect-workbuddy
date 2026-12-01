@@ -193,7 +193,7 @@ The last two rows are deliberate: check-in and testing are MANUAL actions over t
 ### The ranking (what decides who serves)
 
 1. **Usable first** — an account a measurement rules out (limited with its cooldown unexpired, credential rejected, upstream unreachable) sorts last and is not chosen;
-2. **Use credits before they lapse** — automatic sorting weighs one-off expiry and the actual reset time of personal monthly allowances together. Accounts with credits lapsing within the next 72 hours come first, earliest deadline first. If the earliest deadlines match, the account already serving keeps it (see the note below, issue #347). A monthly reset is not shown as a package expiry and does not affect manual sorting;
+2. **Use credits before they lapse** — automatic sorting weighs one-off expiry and the actual reset time of personal monthly allowances together. Accounts with credits lapsing within the next 72 hours come first, earliest deadline first. If the earliest deadlines match, the account already serving keeps it (see the note below, issue #347). A monthly reset is never reported as a package expiry — it is its own figure, merged with one-off expiry as "about to lapse" in the UI — and it does not affect manual sorting;
 3. **Higher credit balance first.** If the earlier criteria tie, the larger total balance wins. Credits take part **only when a fresh reading exists** (what the card's poll, a batch test or a save collected; valid for 10 minutes). Normal ranking uses cached balances; a separate throttled recovery read checks only members with recorded credit exhaustion;
 4. **Freshest credential first**;
 5. The account id closes the order, making it **total** and reproducible rather than jittering with the roster's order.

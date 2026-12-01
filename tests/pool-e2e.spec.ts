@@ -330,7 +330,7 @@ describe('the mounted plugin: promises the UI makes', () => {
     }
   })
 
-  it('uses the monthly reset from a balance snapshot for routing without showing it as expiry (issue #344)', async () => {
+  it('uses the monthly reset from a balance snapshot for routing AND reports it to the surfaces (issues #344, #346)', async () => {
     const authFile = await writeAuthFixture(root)
     await writeSecondAuthFixture(root)
     const ids = await discoverAccountIds(authFile)
@@ -349,11 +349,29 @@ describe('the mounted plugin: promises the UI makes', () => {
       await mount({ authFile, regions: { cn: { enabled: true, pool: { enabled: true, memberAccountIds: ids } } } })
       const usage = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
       expect(usage.status).toBe(200)
-      const pool = usage.body['pool'] as { accounts: { accountId: string, expiringSoon?: number, nearestExpiryMs?: number }[] }
+      const pool = usage.body['pool'] as {
+        accounts: {
+          accountId: string
+          expiringSoon?: number
+          nearestExpiryMs?: number
+          resettingSoon?: number
+          nearestResetMs?: number
+        }[]
+      }
       expect(pool.accounts.map(row => row.accountId)).toEqual([monthlyId, giftId])
+      // THE REVERSED ASSERTION (issue #346). #344 deliberately stopped at
+      // "rank by a reset, but do not show it as an expiry", and this case used
+      // to assert `expiringSoon: 0` plus NO date — i.e. the account could be
+      // promoted to first place for monthly points that were about to be
+      // erased while its row said nothing was lapsing. The one-off figure is
+      // still one-off only (the source field keeps that meaning), and the
+      // monthly half is now reported beside it so the row can warn.
       expect(pool.accounts[0]?.expiringSoon).toBe(0)
-      expect(pool.accounts[0]?.nearestExpiryMs).toBeUndefined()
+      expect(pool.accounts[0]?.resettingSoon).toBe(300)
+      expect(pool.accounts[0]?.nearestResetMs).toBe(refreshAtMs)
+      expect(pool.accounts[0]?.nearestExpiryMs, 'a reset is not an expiry').toBeUndefined()
       expect(pool.accounts[1]).toMatchObject({ expiringSoon: 400, nearestExpiryMs: expiresAtMs })
+      expect(pool.accounts[1]?.resettingSoon, 'nothing monthly there').toBeUndefined()
 
       const cn = shim.mock.calls[0]![0]
       const balanceReads = credits.mock.calls.length

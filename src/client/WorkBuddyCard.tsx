@@ -25,6 +25,7 @@
 
 import { resolveRequestUrl } from './request-url.ts'
 import { formatSpent } from './credit-format.ts'
+import { lapsingOf } from './credit-lapse.ts'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
 import { createElement as h } from 'react'
 import type { ErrorInfo, ReactElement, ReactNode } from 'react'
@@ -2759,6 +2760,13 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
       ? nameOf(status.accounts.find(account => account.selected)?.accountName ?? '')
       : ''
   const recovery = status.status === 'error' ? undefined : status.recovery
+  // What this region's ACTIVE account is about to lose, from the rule all three
+  // credit surfaces share (`credit-lapse.ts`, issue #346): one-off expiries plus
+  // monthly resets, `undefined` when the balance was never read or nothing is
+  // lapsing. Computed once here so the banner cannot drift from the pool rows.
+  const lapse = status.status === 'signed-in'
+    ? lapsingOf(status.credits?.total, status.credits ?? {})
+    : undefined
   const credentialRefusedBlock = !credentialRejected ? null : (
     <section className="dsm-workbuddy-usage-error" role="alert">
       <strong>{t('row.credentialRejectedTitle')}</strong>
@@ -3979,27 +3987,30 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                         has no row there, and the pool can be off entirely, so
                         this is the one place the fact is guaranteed to appear.
 
-                        Keyed off `expiringSoon > 0` only. `nearestExpiryMs` is
-                        the nearest expiry across ALL packages, so it can be
-                        present while nothing is lapsing; a banner built from it
-                        would announce an expiry that costs the user nothing.
+                        Keyed off an AMOUNT only (issues #263, #346). A bare
+                        deadline never triggers it: the nearest deadlines span
+                        ALL packages, so they can be present while nothing is
+                        lapsing, and a banner built from one would announce a
+                        loss that costs the user nothing. The amount is the sum
+                        of one-off expiries and monthly resets — the same
+                        figure the pool's rows print and the same one the
+                        ranking acts on.
                         This is also the only place a DATE is printed: per-row
                         warnings stay amount-only by the 5.20.22 decision, and
                         here it appears once instead of on every row. */}
-                    {status.credits === undefined
-                      || status.credits.expiringSoon <= 0
+                    {lapse === undefined
                       ? null
                       : <p className="dsm-workbuddy-expiry" role="status">
                           <strong>
                             {t('row.creditExpirySoon', {
                               accountName: nameOf(status.accountName),
-                              count: formatNumber(status.credits.expiringSoon),
+                              count: formatNumber(lapse.amount),
                             })}
                           </strong>
-                          {status.credits.nearestExpiryMs === undefined
+                          {lapse.earliestMs === undefined
                             ? null
                             : <span className="dsm-workbuddy-expiry-detail">
-                                {t('row.creditExpiryEarliest', { time: formatDate(status.credits.nearestExpiryMs) })}
+                                {t('row.creditExpiryEarliest', { time: formatDate(lapse.earliestMs) })}
                               </span>}
                         </p>}
                     {status.refreshError === undefined ? null

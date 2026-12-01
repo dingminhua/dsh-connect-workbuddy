@@ -1112,6 +1112,19 @@ export interface WorkBuddyWebCredits {
   expiringSoon: number
   /** When the nearest package expires, in ms. */
   nearestExpiryMs?: number
+  /**
+   * Unspent MONTHLY allowance a cycle reset will erase within three days
+   * (issue #346).
+   *
+   * Deliberately separate from `expiringSoon`, and the banner adds the two:
+   * the upstream facts differ (a gift expires, a cycle resets) but the loss is
+   * identical, and the ranking already treats a reset as a deadline. Absent
+   * when nothing monthly is at risk — never a `0` asserting that about an
+   * account whose balance was not read.
+   */
+  resettingSoon?: number
+  /** When the soonest of those resets happens, in ms. */
+  nearestResetMs?: number
 }
 
 /** Daily check-in state rendered below total remaining credits. */
@@ -1335,6 +1348,19 @@ export interface WorkBuddyWebAccountCredit {
    * have" on hover, where it costs no reading.
    */
   nearestExpiryMs?: number
+  /**
+   * Unspent MONTHLY allowance a cycle reset will erase within three days
+   * (issue #346).
+   *
+   * The companion of `expiringSoon`, and the reason the two are carried apart:
+   * the pool RANKS by a monthly reset as a deadline (#344) but the rows only
+   * warned about one-off expiry, so an account could be promoted to first
+   * place BECAUSE its monthly allowance was about to be erased while its row
+   * said nothing was lapsing. The surfaces sum the two; nothing else changes.
+   */
+  resettingSoon?: number
+  /** When the soonest monthly reset happens, in ms (issue #346). */
+  nearestResetMs?: number
   /**
    * Why this account cannot serve right now, or absent when nothing is wrong
    * (or nothing has been measured yet).
@@ -2081,6 +2107,14 @@ export interface WorkBuddyWebPoolAccount {
   expiringSoon?: number
   /** When the nearest package expires, in ms. */
   nearestExpiryMs?: number
+  /**
+   * Unspent monthly allowance a cycle reset erases within 3 days (issue #346).
+   *
+   * Same pairing rule as `expiringSoon`: present only with a real balance read.
+   */
+  resettingSoon?: number
+  /** When the soonest monthly reset happens, in ms. */
+  nearestResetMs?: number
   /**
    * The last test of this account's target model, absent when never tested.
    *

@@ -464,6 +464,19 @@ describe('issue #263: the panel warns about credits that are about to lapse', ()
       { id: 'a-2', accountName: 'A Two', selected: false, credits: 300, expiringSoon: 0, nearestExpiryMs: new Date(2027, 0, 1).getTime() },
       // Nothing measured: no balance, so no claim about lapsing either.
       { id: 'a-3', accountName: 'A Three', selected: false },
+      // A MONTHLY reset about to erase the cycle balance, and NO one-off expiry
+      // at all (issue #346). The pool ranks this account by that reset, so the
+      // panel must print it too — a row keyed off `expiringSoon` alone is silent
+      // here, which is the disagreement being fixed.
+      {
+        id: 'a-4',
+        accountName: 'A Four',
+        selected: false,
+        credits: 900,
+        expiringSoon: 0,
+        resettingSoon: 312,
+        nearestResetMs: new Date(2026, 10, 18, 9, 30).getTime(),
+      },
     ],
   })
 
@@ -512,6 +525,23 @@ describe('issue #263: the panel warns about credits that are about to lapse', ()
     const m = await open()
     expect(cellOf('A Three')?.textContent).toContain('—')
     expect(cellOf('A Three')?.querySelector('.dsm-workbuddy-composer-panel-soon') ?? undefined).toBeUndefined()
+    await m.unmount()
+  })
+
+  it('prints a monthly reset as lapsing credit too (issue #346)', async () => {
+    // The panel is the surface a user checks BEFORE switching accounts, so
+    // staying silent about a reset here is what let the pool promote a
+    // monthly-heavy account for reasons the row denied.
+    const m = await open()
+    const cell = cellOf('A Four')
+    expect(cell?.querySelector('.dsm-workbuddy-composer-panel-soon')?.textContent)
+      .toBe('row.poolCreditSoon|count=312')
+    // The hover names the reset's own instant — the row has no expiry at all,
+    // so an implementation reusing `nearestExpiryMs` would have nothing to say.
+    const row = Array.from(document.body.querySelectorAll('.dsm-workbuddy-composer-panel-table tbody tr'))
+      .find(node => node.querySelector('.dsm-workbuddy-composer-panel-name')?.textContent === 'A Four')
+    expect(row?.getAttribute('title') ?? '')
+      .toMatch(/composer\.creditSoonHint\|time=11\/18[,、]?\s?09:30/u)
     await m.unmount()
   })
 

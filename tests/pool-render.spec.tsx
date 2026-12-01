@@ -1981,6 +1981,89 @@ describe('the credits cell prints the amount, not an expiry date', () => {
       .toContain('row.poolCreditSoon')
     await m.unmount()
   })
+
+  it('counts a monthly reset as lapsing, not just one-off expiry (issue #346)', async () => {
+    // THE BUG THIS PINS. The pool ranks by a monthly reset as a deadline since
+    // #344, so an account can be promoted to first place because its unspent
+    // monthly allowance is about to be erased. The row used to print only the
+    // one-off half, so that account said nothing was lapsing — the ordering
+    // and the words beside it described different facts. This row carries NO
+    // one-off expiry at all: 300 points and 0 `expiringSoon`, so an
+    // implementation still keyed off `expiringSoon` renders nothing here.
+    const m = await mount(AccountPool, baseProps({
+      pool: poolOf({
+        memberAccountIds: ['a-1'],
+        effectiveMemberAccountIds: ['a-1'],
+        accounts: [
+          accountOf({
+            accountId: 'a-1',
+            accountName: 'Acct',
+            credits: 1648,
+            expiringSoon: 0,
+            resettingSoon: 300,
+            nearestResetMs: Date.now() + 6 * 3_600_000,
+          }),
+        ],
+      }),
+    }))
+    const row = m.container.querySelectorAll('.dsm-workbuddy-pool-row')[0]
+    expect(row?.textContent ?? '', 'a monthly reset must be announced')
+      .toContain('row.poolCreditSoon|count=300')
+    await m.unmount()
+  })
+
+  it('adds the one-off and monthly halves into one figure (issue #346)', async () => {
+    // Two deadlines, one answer: the row prints the amount actually at stake,
+    // because printing either half alone understates it.
+    const m = await mount(AccountPool, baseProps({
+      pool: poolOf({
+        memberAccountIds: ['a-1'],
+        effectiveMemberAccountIds: ['a-1'],
+        accounts: [
+          accountOf({
+            accountId: 'a-1',
+            accountName: 'Acct',
+            credits: 1648,
+            expiringSoon: 143,
+            nearestExpiryMs: Date.now() + 2 * 24 * 3_600_000,
+            resettingSoon: 300,
+            nearestResetMs: Date.now() + 6 * 3_600_000,
+          }),
+        ],
+      }),
+    }))
+    const row = m.container.querySelectorAll('.dsm-workbuddy-pool-row')[0]
+    expect(row?.textContent ?? '').toContain('row.poolCreditSoon|count=443')
+    // The hover names WHICH deadline, and here it is the reset — the earlier of
+    // the two. Reusing the one-off date would name the later one.
+    const soon = row?.querySelector('.dsm-workbuddy-pool-soon')
+    expect(soon?.getAttribute('title') ?? '').toContain('row.poolCreditSoonReset')
+    await m.unmount()
+  })
+
+  it('keeps a date alone silent, even a monthly reset (issue #346)', async () => {
+    // The 5.20.22 rule still holds: a deadline with no amount behind it is not
+    // a warning. This is the case that keeps the fix from reintroducing the
+    // removed plain-date line by the back door.
+    const m = await mount(AccountPool, baseProps({
+      pool: poolOf({
+        memberAccountIds: ['a-1'],
+        effectiveMemberAccountIds: ['a-1'],
+        accounts: [
+          accountOf({
+            accountId: 'a-1',
+            accountName: 'Acct',
+            credits: 1648,
+            expiringSoon: 0,
+            nearestResetMs: Date.now() + 6 * 3_600_000,
+          }),
+        ],
+      }),
+    }))
+    const row = m.container.querySelectorAll('.dsm-workbuddy-pool-row')[0]
+    expect(row?.textContent ?? '', 'no amount, no warning').not.toContain('row.poolCreditSoon')
+    await m.unmount()
+  })
 })
 
 describe('the international pool (no check-in column) renders the same two lines', () => {

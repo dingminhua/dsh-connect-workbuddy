@@ -34,7 +34,7 @@ import { join } from 'node:path'
 import type { WorkBuddyCredential } from './auth.ts'
 import { CN_GATEWAY_DEFAULT, resolveCnGateway } from './cn-gateway.ts'
 import type { CnGatewayResolution } from './cn-gateway.ts'
-import { CREDIT_SOON_MS } from './credit-timing.ts'
+import { CREDIT_SOON_MS, monthlyAtRiskOf } from './credit-timing.ts'
 import { deriveDeviceId } from './device-id.ts'
 import type { WorkBuddyDeviceProfile, WorkBuddyDeviceProfileLookup } from './device-profile.ts'
 import { ensureDeviceSalt } from './device-salt.ts'
@@ -317,6 +317,22 @@ export interface WorkBuddyCredits {
   expiringSoon: number
   /** When the nearest package expires, in ms. */
   nearestExpiryMs?: number
+  /**
+   * Unspent MONTHLY allowance a cycle reset will erase within 3 days
+   * (issue #346).
+   *
+   * Not part of {@link expiringSoon}: a monthly package is renewed, not
+   * expired, so the two are separate upstream facts. What they share is the
+   * consequence — these points are gone after the deadline — which is why the
+   * surfaces that warn add them together while the ranking, the panel and the
+   * tests that pin "one-off only" keep seeing the same number as before.
+   *
+   * ABSENT when nothing monthly is at risk, including when the reset point
+   * could not be read. Never `0` carrying a claim: it rides with a real read.
+   */
+  resettingSoon?: number
+  /** When the soonest of those resets happens, in ms. */
+  nearestResetMs?: number
 }
 
 /** Daily check-in activity state. */
@@ -7154,6 +7170,11 @@ export class WorkBuddyUpstreamClient {
     let total = 0
     let nearestExpiryMs: number | undefined
     let expiringSoon = 0
+    // One instant for the whole response: the window tests below and the
+    // filter's "already expired" test must judge the same row set at the same
+    // moment, and reading the clock per package let a slow read straddle the
+    // boundary for some packages and not others.
+    const nowMs = Date.now()
     const parseDate = (raw: unknown): number | undefined => {
       if (typeof raw === 'number' && raw > 1000000000000) return raw
       if (typeof raw === 'string' && raw !== '') {
@@ -7207,14 +7228,14 @@ export class WorkBuddyUpstreamClient {
       // Drop one-off gifts that are exhausted or already expired: they carry
       // no usable credits and would clutter the nearest-expiry list. Monthly
       // resources (CapacityType 4) are always kept.
-      if (!monthly && (cappedRemain <= 0 || (expiresAtMs !== undefined && expiresAtMs <= Date.now()))) {
+      if (!monthly && (cappedRemain <= 0 || (expiresAtMs !== undefined && expiresAtMs <= nowMs))) {
         continue
       }
       total += cappedRemain
       const expiryMs = expiresAtMs
       if (expiryMs !== undefined) {
         if (nearestExpiryMs === undefined || expiryMs < nearestExpiryMs) nearestExpiryMs = expiryMs
-        if (expiryMs - Date.now() <= CREDIT_SOON_MS) expiringSoon += cappedRemain
+        if (expiryMs - nowMs <= CREDIT_SOON_MS) expiringSoon += cappedRemain
       }
       packages.push({
         packageName: typeof account['PackageName'] === 'string' ? account['PackageName'] : '(unnamed)',
@@ -7225,11 +7246,27 @@ export class WorkBuddyUpstreamClient {
         ...expiresAtMs === undefined ? {} : { expiresAtMs },
       })
     }
+    // The monthly half of "these points are about to be lost" (issue #346).
+    //
+    // Kept as its OWN field rather than folded into `expiringSoon`, for three
+    // reasons: the two are different upstream facts (a gift EXPIRES, a cycle
+    // RESETS and the package survives); every existing reader of
+    // `expiringSoon` documented it as one-off only and several tests assert
+    // that; and the ranking must keep re-evaluating the window against its own
+    // clock at selection time, which a number computed here cannot do. Same
+    // rule as the ranking, though — `monthlyAtRiskOf` is the single
+    // definition, so a warning and a promotion can never describe different
+    // credit.
+    const resetting = monthlyAtRiskOf(packages, nowMs)
     return {
       total,
       packages,
       expiringSoon,
       ...nearestExpiryMs === undefined ? {} : { nearestExpiryMs },
+      ...resetting.amount > 0
+        ? { resettingSoon: resetting.amount }
+        : {},
+      ...resetting.earliestMs === undefined ? {} : { nearestResetMs: resetting.earliestMs },
     }
   }
 }
