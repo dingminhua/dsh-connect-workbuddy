@@ -59,6 +59,20 @@ export interface MonthlyAtRisk {
  * remaining balance (nothing to lose), a missing or non-finite refresh point
  * (nothing to compare), and a refresh that is already in the past (that cycle
  * is gone; the next read will carry a new one).
+ *
+ * WHY `enterprise` IS AN INPUT AND NOT THE CALLER'S JOB. An enterprise tenant's
+ * allowance is a shared/contractual quota, not the user's own monthly
+ * allowance, so neither the ranking nor the warnings count it as lapsing — that
+ * decision is #344's and #346 follows it. The gate lives HERE because the two
+ * readers otherwise had to remember it separately, and one of them did not:
+ * the enterprise branch of `fetchCredits` returns before this rule is ever
+ * computed, so the billing answer carries no `resettingSoon`, while the pool
+ * row re-derives the figure from the packages it stored — which for an
+ * enterprise account is a single `monthly: true` row. The result was one
+ * account described two ways on one screen: the row announced "500 credits
+ * lost within 3 days" from a plan the ranking deliberately ignores. Passing the
+ * flag in makes the disagreement unrepresentable instead of something every
+ * future call site has to remember.
  */
 export function monthlyAtRiskOf(
   packages: readonly MonthlyResetPackage[] | undefined,
@@ -68,6 +82,8 @@ export function monthlyAtRiskOf(
   // enterprise members; the warning path must apply the same rule (#346).
   enterprise = false,
 ): MonthlyAtRisk {
+  // Stated once, before the loop, so the reason is not implied by a filter
+  // buried inside it.
   if (enterprise) return { amount: 0 }
   let amount = 0
   let earliestMs: number | undefined

@@ -572,13 +572,23 @@ export function rankPool(
       : Number.POSITIVE_INFINITY
     // Enterprise quota uses the same package shape for display, but is not a
     // personal monthly allowance. Leave it and the order of excluded rows alone.
-    if (automatic && excludedBy === undefined && member.account.enterprise !== true) {
+    if (automatic && excludedBy === undefined) {
       // Re-evaluated at selection time, not trusted from the billing read: a
       // cached cycle can enter (or pass) the window without a new read. The
       // window rule itself lives in `credit-timing.ts` so the surfaces that
       // WARN about a reset cannot disagree with the ranking that ACTS on it
       // (issue #346) — one rule, two readers.
-      const monthly = monthlyAtRiskOf(member.credits?.packages, nowMs)
+      //
+      // The enterprise exclusion is passed INTO the rule rather than kept as a
+      // condition here: the pool row used to have its own copy of this call
+      // without the flag, and an enterprise account whose quota reset inside
+      // the window was announced as "500 credits lost" on a row the ranking
+      // deliberately would not promote. One flag, one place.
+      const monthly = monthlyAtRiskOf(
+        member.credits?.packages,
+        nowMs,
+        member.account.enterprise === true,
+      )
       atRiskAmount += monthly.amount
       if (monthly.earliestMs !== undefined) {
         firstDeadline = Math.min(firstDeadline, monthly.earliestMs)

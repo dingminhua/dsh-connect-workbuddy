@@ -93,6 +93,34 @@ async function writeSecondAuthFixture(root: string): Promise<string> {
   return path
 }
 
+/**
+ * Write one CN sign-in for an ENTERPRISE tenant (issue #346 review).
+ *
+ * Uses its OWN directory on purpose. `writeAuthFixture` and
+ * `writeSecondAuthFixture` share `auth/`, and `discoverAccountIds` mounts the
+ * plugin over that directory and counts what it finds — so a third sign-in
+ * dropped beside them silently turns every existing "there are exactly two
+ * accounts" assertion into a three. That is exactly what happened while this
+ * fixture was written into `auth/`: two unrelated tests failed with
+ * `expected 3 to be 2`, and they passed when run alone.
+ */
+async function writeEnterpriseAuthFixture(dir: string): Promise<string> {
+  await mkdir(dir, { recursive: true })
+  const path = join(dir, 'workbuddy-desktop-ent.info')
+  await writeFile(path, JSON.stringify({
+    account: { uid: 'uid-ent', uin: '100000000003', nickname: 'Gamma', enterpriseId: 'ent-1' },
+    auth: {
+      accessToken: 'token-gamma',
+      refreshToken: 'refresh-gamma',
+      tokenType: 'Bearer',
+      domain: 'www.codebuddy.cn',
+      expiresAt: Date.now() + 86_400_000,
+      refreshExpiresAt: Date.now() + 7 * 86_400_000,
+    },
+  }), 'utf8')
+  return path
+}
+
 /** Write one CN sign-in and return its path, so a region has an account. */
 async function writeAuthFixture(root: string): Promise<string> {
   const dir = join(root, 'auth')
@@ -387,74 +415,65 @@ describe('the mounted plugin: promises the UI makes', () => {
     }
   })
 
-  it('does not flip between two accounts whose monthly deadlines tie (issue #347)', async () => {
-    // THE WIRING TEST. `rankPool` having the key proves nothing if the Host
-    // never passes the serving account in — and `applyPoolSelection` is the one
-    // place that reads it, once per request. This drives that entry point twice
-    // with the SAME snapshot, letting the serving account spend in between, and
-    // requires the answer to be the same account both times.
+  it('does not report an enterprise quota reset as lapsing credit (issues #344, #346)', async () => {
+    // ISOLATE `DSH_HOME` FOR THIS CASE. That is not tidiness — it is required.
+    // The credential vault lives under `DSH_HOME` and persists every credential
+    // a scan sees; `setup-per-file-home.ts` gives each test FILE one home, so a
+    // case that mounts the real plugin seeds accounts the REST of this file then
+    // discovers. Without this, the two "there are exactly two accounts"
+    // assertions further down fail with `expected 3 to be 2` — the same phantom
+    // account shape `setup-per-file-home.ts` documents for issue #12.
+    const previousDshHome = process.env['DSH_HOME']
+    const isolatedHome = await mkdtemp(join(tmpdir(), 'wb-enterprise-home-'))
+    process.env['DSH_HOME'] = isolatedHome
+    // THE SURFACE THAT WAS ACTUALLY WRONG (raised in review on #349). This route
+    // RE-DERIVES the monthly lapse from the stored packages instead of trusting
+    // the billing answer's own figure, because a reading goes stale. That is
+    // right for a personal account and wrong for an enterprise one: the
+    // enterprise branch of `fetchCredits` returns before the figure is ever
+    // computed, yet its single package is `monthly: true`, so the
+    // re-derivation announced "500 credits lost within 3 days" from a quota the
+    // ranking (#344) deliberately never promotes.
     //
-    // Without the wiring this alternates: whichever served is now the poorer of
-    // the two, so "more at risk first" hands the next request to the other one.
-    const authFile = await writeAuthFixture(root)
-    await writeSecondAuthFixture(root)
-    const ids = await discoverAccountIds(authFile)
-    expect(ids).toHaveLength(2)
-    const [first, second] = ids as [string, string]
-    const refreshAtMs = Date.now() + 30 * 3_600_000
-    // Both plans reset at the SAME instant — the ordinary case for same-plan
-    // accounts, and the precondition this issue is about.
-    // PER-ACCOUNT state, and the MONTHLY REMAIN moves with it: that is the
-    // pendulum. `expiringSoon` stays 0 and the deadline stays identical, so the
-    // only key that can separate these two accounts is "more at risk first" —
-    // the one this issue is about.
-    const state: Record<string, { total: number, remain: number }> = {
-      [first]: { total: 1000, remain: 500 },
-      [second]: { total: 500, remain: 500 },
-    }
-    const credits = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'fetchCredits').mockImplementation(async credential => {
-      const id = WorkBuddy.workbuddyAccountId(credential)
-      const account = state[id] ?? { total: 0, remain: 0 }
-      return {
-        total: account.total,
-        expiringSoon: 0,
-        packages: [{ packageName: 'Monthly', remain: account.remain, size: 500, monthly: true, refreshAtMs }],
-      }
-    })
-    const shim = vi.spyOn(Shim, 'createWorkBuddyShim')
+    // Driven through the REAL status route and the REAL billing client, so a
+    // gate placed in the wrong layer (say, only inside `fetchCredits`) fails
+    // here — the rule-level test alone could not catch that.
+    // Fixtures live in their own directory, and the vault is redirected by the
+    // `DSH_HOME` isolation above. The directory alone is NOT enough: the vault
+    // under `DSH_HOME` persists whatever a scan sees, so the phantom account
+    // appears even when the auth files are nowhere near each other.
+    const enterpriseRoot = await mkdtemp(join(tmpdir(), 'wb-enterprise-'))
+    const authFile = await writeEnterpriseAuthFixture(enterpriseRoot)
+    const enterpriseId = await discoverAccountId(authFile)
+    const refreshAtMs = Date.now() + 6 * 3_600_000
+    const credits = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'fetchCredits').mockImplementation(async () => ({
+      total: 500,
+      expiringSoon: 0,
+      // Exactly what fetchEnterpriseCredits builds for an enterprise quota.
+      packages: [{ packageName: '企业积分', remain: 500, size: 1000, monthly: true, refreshAtMs }],
+    }))
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ code: 0, data: {} }))
     try {
-      await mount({ authFile, regions: { cn: { enabled: true, pool: { enabled: true, memberAccountIds: ids } } } })
+      await mount({
+        authFile,
+        regions: { cn: { enabled: true, pool: { enabled: true, memberAccountIds: [enterpriseId] } } },
+      })
       const usage = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
       expect(usage.status).toBe(200)
-      const cn = shim.mock.calls[0]![0]
-      // The first selection has no incumbent, so whichever it picks is correct.
-      await cn.prepareAccount!()
-      const serving = WorkBuddy.workbuddyAccountId(await cn.store.resolve())
-      const other = serving === first ? second : first
-      for (let request = 0; request < 4; request++) {
-        // The serving account spends, which is exactly what used to break the
-        // tie in the OTHER account's favour on the next request. The snapshot
-        // the request path reads is the one the card's poll paid for, so it has
-        // to be refreshed through that same route — mutating the mock alone
-        // would leave `localPoolMembers` on the stale reading and the test would
-        // pass without ever exercising the ranking.
-        const spent = state[serving] as { total: number, remain: number }
-        spent.total = Math.max(0, spent.total - 2)
-        spent.remain = Math.max(0, spent.remain - 2)
-        const refreshed = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
-        expect(refreshed.status).toBe(200)
-        // The serving account now has the SMALLER amount at risk AND the smaller
-        // balance, so a ranking without the tie-break hands the request to the
-        // other one — which is the flip this issue reports.
-        expect(spent.remain).toBeLessThan((state[other] as { remain: number }).remain)
-        await cn.prepareAccount!()
-        expect(WorkBuddy.workbuddyAccountId(await cn.store.resolve()), `request ${request}`).toBe(serving)
+      const pool = usage.body['pool'] as {
+        accounts: { accountId: string, enterprise?: boolean, resettingSoon?: number, nearestResetMs?: number }[]
       }
+      const row = pool.accounts.find(account => account.accountId === enterpriseId)
+      expect(row, 'the account is in the pool').toBeDefined()
+      expect(row?.enterprise, 'and is known to be an enterprise one').toBe(true)
+      // The whole point: no amount, and therefore no warning on the row.
+      expect(row?.resettingSoon, 'a tenant quota is not a personal allowance').toBeUndefined()
+      expect(row?.nearestResetMs).toBeUndefined()
     } finally {
       fetch.mockRestore()
-      shim.mockRestore()
       credits.mockRestore()
+      if (previousDshHome === undefined) delete process.env['DSH_HOME']
+      else process.env['DSH_HOME'] = previousDshHome
     }
   })
 

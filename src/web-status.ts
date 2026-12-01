@@ -1768,6 +1768,13 @@ async function workBuddyWebPool(
     // and the ordering back into disagreement, which is the bug being fixed.
     const resetting = measured?.credits === undefined
       ? undefined
+      // `account.enterprise` is passed IN, not filtered afterwards (issue
+      // #346 review). This is the one surface that re-derives the figure from
+      // stored packages, so it is the one surface an enterprise exclusion has
+      // to reach — the source-level `resettingSoon` is only computed on the
+      // personal branch of the billing read, which enterprise accounts return
+      // before. Without the flag this row announced "500 credits lost" from a
+      // quota the ranking (#344) deliberately never promotes.
       : monthlyAtRiskOf(measured.credits.packages, nowMs, account.enterprise === true)
     // #352: hover-only lookup from the same snapshot, no 72h window.
     const nextExpiry = measured?.credits === undefined
