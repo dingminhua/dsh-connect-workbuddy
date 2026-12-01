@@ -1,5 +1,19 @@
 # Changelog
 
+## 5.36.0 (2026-12-02)
+
+### WSL：自动发现 Windows 宿主侧的桌面端（#334 / #341）
+
+DSH 跑在 WSL 里、WorkBuddy 桌面端装在 Windows 宿主侧时，插件此前把「执行平台」（进程实际跑在哪）和「宿主环境」（凭据/exe/SDK 在哪）混为一谈，导致检测不到 Windows 侧的登录态、加密凭据与真实设备 token。本版把两者拆开：新增单一解析点 `src/host-environment.ts`，只认 WSL 注入的 `WSL_DISTRO_NAME` / `WSL_INTEROP` 判断宿主，盘符与挂载点从 `/proc/mounts` 的 drvfs 条目解析（按 proc(5) 解码八进制转义、不写死 `/mnt/c`，自定义 automount 根与多盘都覆盖），凭据目录、桌面端 exe 与 SDK 目录都从 Windows 侧发现；worker 子进程改用桌面端 exe 作 Windows Node 运行时，经 `WSLENV` 把需要的变量送过 interop 边界。探测不到时仍可用 `WORKBUDDY_AUTH_FILE` / `WORKBUDDY_APP_EXECUTABLE` / `WORKBUDDY_TURING_SDK_DIR` 显式覆盖。
+
+复核重点：worker 形状跟随宿主而非跑测试的机器（否则 Windows/macOS CI 必红）、`/proc/mounts` 的转义解码、发现→SDK 的 WSL 端到端链路，均有与宿主无关的守卫测试并做过变异验证。
+
+### README 改为总览 + 分章（#338）
+
+README 从 892 行精简为 126 行总览 + 导航，原详细说明按主题归档到 `docs/README/` 下 18 个分章文件（跨章节链接改指对应文件）。中文总览只留必要信息与文档索引；英文 README 保持完整单页版。站内链接 0 损坏。
+
+**验证**：合并树全量 `pnpm run check` 4093 项通过、PII clean、站内链接 0 损坏。WSL 的 blocker/major 修复各做了变异验证（退回 `process.platform`、去掉转义解码后测试变红）。
+
 ## 5.35.2 (2026-12-01)
 
 ### 悬停可查最近一笔积分的到期时间与数量（#352）
