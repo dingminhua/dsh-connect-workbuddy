@@ -1982,6 +1982,31 @@ describe('the credits cell prints the amount, not an expiry date', () => {
     await m.unmount()
   })
 
+  it('exposes the next expiry ONLY in the credits hover, never as a row warning (#352)', async () => {
+    // A months-away one-off package is searchable on hover, but must NOT become
+    // a second line on the row — that is the 5.20.22 decision this pins.
+    const m = await mount(AccountPool, baseProps({
+      pool: poolOf({
+        memberAccountIds: ['a-1'],
+        effectiveMemberAccountIds: ['a-1'],
+        accounts: [
+          accountOf({
+            accountId: 'a-1',
+            accountName: 'Acct',
+            credits: 1648,
+            expiringSoon: 0,
+            nextExpiry: { amount: 100, atMs: Date.now() + 24 * 3_600_000 },
+          }),
+        ],
+      }),
+    }))
+    const row = m.container.querySelectorAll('.dsm-workbuddy-pool-row')[0]
+    expect(row?.textContent ?? '').not.toContain('row.poolCreditSoon')
+    const credits = row?.querySelector('.dsm-workbuddy-pool-credits b')
+    expect(credits?.getAttribute('title') ?? '').toContain('row.nextExpiryHint')
+    await m.unmount()
+  })
+
   it('counts a monthly reset as lapsing, not just one-off expiry (issue #346)', async () => {
     // THE BUG THIS PINS. The pool ranks by a monthly reset as a deadline since
     // #344, so an account can be promoted to first place because its unspent

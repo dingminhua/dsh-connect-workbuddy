@@ -46,7 +46,7 @@ import type { WorkBuddyBenefitView } from './benefits.ts'
 import { WORKBUDDY_BENEFIT_TITLES } from './benefits.ts'
 import { isCredentialRejectedError } from './upstream.ts'
 import { effectiveMembersOf, rankPool, resolveTargetModel } from './account-pool.ts'
-import { monthlyAtRiskOf } from './credit-timing.ts'
+import { monthlyAtRiskOf, nextExpiryOf } from './credit-timing.ts'
 import type { WorkBuddyPoolMember, WorkBuddyPoolProbe } from './account-pool.ts'
 import type {
   WorkBuddyPoolCheckinRow,
@@ -1049,6 +1049,7 @@ function requireLoopback(req: IncomingMessage, res: ServerResponse, deps: WorkBu
 
 /** Map the credit answer to the card's compact document. */
 function toCredits(answer: WorkBuddyCredits): WorkBuddyWebCredits {
+  const nextExpiry = nextExpiryOf(answer.packages, Date.now())
   return {
     total: answer.total,
     packages: answer.packages.map(pack => ({
@@ -1063,6 +1064,7 @@ function toCredits(answer: WorkBuddyCredits): WorkBuddyWebCredits {
     ...answer.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: answer.nearestExpiryMs },
     ...answer.resettingSoon === undefined ? {} : { resettingSoon: answer.resettingSoon },
     ...answer.nearestResetMs === undefined ? {} : { nearestResetMs: answer.nearestResetMs },
+    ...nextExpiry === undefined ? {} : { nextExpiry },
   }
 }
 
@@ -1244,6 +1246,7 @@ export async function workBuddyAccountCredits(
       ? undefined
       : await deps.client.fetchCredits(credential).catch(() => undefined)
     const excludedBy = exclusions[account.id]
+    const nextExpiry = answer === undefined ? undefined : nextExpiryOf(answer.packages, Date.now())
     return {
       id: account.id,
       accountName: account.accountName,
@@ -1259,6 +1262,8 @@ export async function workBuddyAccountCredits(
       // measurement, so it appears only beside a balance that was actually read.
       ...answer?.resettingSoon === undefined ? {} : { resettingSoon: answer.resettingSoon },
       ...answer?.nearestResetMs === undefined ? {} : { nearestResetMs: answer.nearestResetMs },
+      // #352: the hover-only lookup, from the same snapshot, no 72h window.
+      ...nextExpiry === undefined ? {} : { nextExpiry },
       ...excludedBy === undefined ? {} : { excludedBy },
     }
   }))
@@ -1764,6 +1769,10 @@ async function workBuddyWebPool(
     const resetting = measured?.credits === undefined
       ? undefined
       : monthlyAtRiskOf(measured.credits.packages, nowMs, account.enterprise === true)
+    // #352: hover-only lookup from the same snapshot, no 72h window.
+    const nextExpiry = measured?.credits === undefined
+      ? undefined
+      : nextExpiryOf(measured.credits.packages, nowMs)
     return {
       accountId: account.id,
       accountName: account.accountName,
@@ -1780,6 +1789,7 @@ async function workBuddyWebPool(
         ...resetting?.earliestMs === undefined
           ? {}
           : { nearestResetMs: resetting.earliestMs },
+        ...nextExpiry === undefined ? {} : { nextExpiry },
       },
       ...measured?.probe === undefined ? {} : {
         probe: {

@@ -1119,10 +1119,20 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                       // Whispered: the same facts with the absolute instant, so
                       // hovering still answers "when exactly" and a screen reader
                       // on the row header hears the whole sentence.
+                      // #352: a hover-only lookup of the next one-off expiry,
+                      // however far out — a query, never a warning, so a months-away
+                      // date never turns into a visible banner.
+                      const nextExpiryHint = row.nextExpiry === undefined
+                        ? undefined
+                        : t('row.nextExpiryHint', {
+                            amount: formatCredits(row.nextExpiry.amount),
+                            time: formatShortClock(row.nextExpiry.atMs),
+                          })
                       const spoken = detailLine(
                         live ? t('composer.current') : undefined,
                         usable ? undefined : availabilityLine(t, availability),
                         soonest,
+                        nextExpiryHint,
                       )
                       const whoLabel = spoken === undefined
                         ? row.accountName

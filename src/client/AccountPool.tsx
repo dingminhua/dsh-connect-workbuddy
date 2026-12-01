@@ -2328,15 +2328,27 @@ function renderAccountRow(input: {
     h('span', { className: 'dsm-workbuddy-pool-credits' },
       account.credits === undefined
         ? h('span', null, '—')
-        : h('b', null, formatNumber(account.credits)),
+        // #352: the credits figure carries a hover-only lookup of the next
+        // one-off expiry (how much, when), however far out. This is a QUERY,
+        // not a warning — no second line on the row (5.20.22), just a title.
+        : h('b', {
+            ...account.nextExpiry === undefined
+              ? {}
+              : {
+                  title: t('row.nextExpiryHint', {
+                    amount: formatNumber(account.nextExpiry.amount),
+                    time: formatShortClock(account.nextExpiry.atMs),
+                  }),
+                },
+          }, formatNumber(account.credits)),
       // The credits figure, and ONLY a warning worth acting on.
       //
       // A plain expiry date used to sit here too ("最近积分包 11/27 03:46 过期").
       // It was removed by request: on every row it is a date months out that no
       // one is deciding anything with, and it cost the credits cell a second line
       // on all of them. The amount that is about to lapse still prints — that one
-      // IS actionable — and the absolute date stays reachable where the question
-      // is actually asked (the usage panel's own expiry column).
+      // IS actionable — and the absolute date is now reachable by hovering the
+      // figure itself (#352), without a trip to the web usage page.
       //
       // The amount is the SUM of one-off expiries and monthly resets (issue
       // #346). The pool ranks by a reset as a deadline since #344, so printing

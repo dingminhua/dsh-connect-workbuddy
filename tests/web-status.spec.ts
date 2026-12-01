@@ -173,6 +173,27 @@ describe('workBuddyAccountCredits', () => {
     expect(first?.nearestExpiryMs, 'and the instant, for the hover').toBe(1_800_000_000_000)
   })
 
+  it('carries the next future expiry to the panel even beyond the 72h window (#352)', async () => {
+    // #352: the hover can answer "when is the next batch actually gone" without
+    // a trip to the web usage page. The package is 30 days out — no warning
+    // should fire, but the lookup must survive the projection.
+    const future = Date.now() + 30 * 86_400_000
+    const rows = await workBuddyAccountCredits(deps({
+      store: () => storeOf(ACCOUNTS),
+      client: {
+        ...deps().client,
+        fetchCredits: async () => ({
+          total: 1875,
+          packages: [{ packageName: 'gift', remain: 100, size: 100, monthly: false, expiresAtMs: future }],
+          expiringSoon: 0,
+        }),
+      },
+    }), 'cn')
+    const first = rows.find(row => row.id === ACCOUNTS[0]!.id)
+    expect(first?.nextExpiry, 'the lookup must reach the panel').toEqual({ amount: 100, atMs: future })
+    expect(first?.expiringSoon, 'but no warning for a months-away date').toBe(0)
+  })
+
   it('reports no lapsing amount when the balance read failed', async () => {
     // An unread balance must not come with `expiringSoon: 0`. "0 lapsing" is a
     // measurement, and claiming one for an account nobody measured is how a row

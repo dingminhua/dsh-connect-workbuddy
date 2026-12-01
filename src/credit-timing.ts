@@ -86,3 +86,42 @@ export function monthlyAtRiskOf(
     ...earliestMs === undefined ? {} : { earliestMs },
   }
 }
+
+/** The package fields the "next expiry" lookup reads (#352). */
+export interface ExpiringPackage {
+  readonly monthly: boolean
+  readonly remain: number
+  /** One-off expiry; monthly packages renew instead of disappearing. */
+  readonly expiresAtMs?: number
+}
+
+/** The soonest one-off expiry, with the amount in THAT package. */
+export interface NextExpiry {
+  readonly amount: number
+  readonly atMs: number
+}
+
+/**
+ * The soonest one-off package that will expire in the future, however far out
+ * (#352). A LOOKUP, not a warning: no 72-hour window, so the hover can answer
+ * "when is the next batch actually gone, and how much" without a trip to the
+ * web usage page. Monthly packages are ignored — they RENEW at their reset; the
+ * unspent points there are a separate `resettingSoon` warning, not a disappearance.
+ *
+ * `undefined` when there is no future one-off expiry (nothing read, only monthly
+ * packages, or every expiry already past).
+ */
+export function nextExpiryOf(
+  packages: readonly ExpiringPackage[] | undefined,
+  nowMs: number,
+): NextExpiry | undefined {
+  let next: NextExpiry | undefined
+  for (const pack of packages ?? []) {
+    if (pack.monthly) continue
+    if (!Number.isFinite(pack.remain) || pack.remain <= 0) continue
+    const at = pack.expiresAtMs
+    if (at === undefined || !Number.isFinite(at) || at <= nowMs) continue
+    if (next === undefined || at < next.atMs) next = { amount: pack.remain, atMs: at }
+  }
+  return next
+}

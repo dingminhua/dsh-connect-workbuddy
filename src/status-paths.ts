@@ -1125,6 +1125,8 @@ export interface WorkBuddyWebCredits {
   resettingSoon?: number
   /** When the soonest of those resets happens, in ms. */
   nearestResetMs?: number
+  /** Soonest one-off expiry however far out, for the hover-only lookup (#352). */
+  nextExpiry?: { amount: number, atMs: number }
 }
 
 /** Daily check-in state rendered below total remaining credits. */
@@ -1361,6 +1363,8 @@ export interface WorkBuddyWebAccountCredit {
   resettingSoon?: number
   /** When the soonest monthly reset happens, in ms (issue #346). */
   nearestResetMs?: number
+  /** Soonest one-off expiry however far out, for the hover-only lookup (#352). */
+  nextExpiry?: { amount: number, atMs: number }
   /**
    * Why this account cannot serve right now, or absent when nothing is wrong
    * (or nothing has been measured yet).
@@ -2115,6 +2119,8 @@ export interface WorkBuddyWebPoolAccount {
   resettingSoon?: number
   /** When the soonest monthly reset happens, in ms. */
   nearestResetMs?: number
+  /** Soonest one-off expiry however far out, for the hover-only lookup (#352). */
+  nextExpiry?: { amount: number, atMs: number }
   /**
    * The last test of this account's target model, absent when never tested.
    *

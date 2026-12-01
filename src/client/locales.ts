@@ -376,6 +376,9 @@ export const en = {
   // The one printed expiry date in this plugin's account surfaces. Hover-only
   // per row by the 5.20.22 decision; here it appears once for the account.
   'row.creditExpiryEarliest': 'Earliest deadline: {time}',
+  // #352: the hover-only lookup for the next one-off expiry, however far out —
+  // a query, not a warning, so it never turns a months-away date into a banner.
+  'row.nextExpiryHint': 'Next expiry: {amount} credits on {time}',
   'row.poolExcludedRateLimited': 'Rate limited',
   'row.poolExcludedModelBusy': 'Model busy',
   'row.poolExcludedOutOfCredit': 'Out of credits',
@@ -1181,6 +1184,9 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 本插件账号相关界面里唯一打印出来的到期日期。按 5.20.22 的决定，行内只在
   // 悬停时给出；这里只为一个账号出现一次。
   'row.creditExpiryEarliest': '最早截止：{time}',
+  // #352：悬停里查询「最近一笔将要过期的积分有多少、什么时候」，不限 72h；
+  // 这是查询、不是警告，所以几个月后的日期也不会变成横幅。
+  'row.nextExpiryHint': '最近到期：{amount} 积分 · {time}',
   'row.poolExcludedRateLimited': '被限流',
   'row.poolExcludedModelBusy': '模型繁忙',
   'row.poolExcludedOutOfCredit': '积分耗尽',
