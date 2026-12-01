@@ -2,7 +2,7 @@
  * Tests for the credit-ledger reductions.
  *
  * 每个断言都咬住一个具体口径，避免「测试全绿但数字算错」：
- *   - earned 是**流量**：当天新出现的包里的分，不是「当前持有几个包 × 100」；
+ *   - earned 是**流量**：当天新出现的包里的分 + 月度包刷新增量，不是「当前持有几个包 × 100」；
  *   - expired 与 spent 分开：包到期消失算过期，包还在但余额少了算消耗；
  *   - 汇总取最后一天的余额，不是所有天的和；
  *   - 导入按本地日去重，较旧的行不能覆盖插件自己采的较新样本。
@@ -27,6 +27,7 @@ function day(partial: Partial<LedgerDay> & { day: string }): LedgerDay {
     dailyPkgCount: partial.dailyPkgCount ?? 0,
     dailyPkgSum: partial.dailyPkgSum ?? 0,
     ...partial.mainRemain === undefined ? {} : { mainRemain: partial.mainRemain },
+    ...partial.freeRemain === undefined ? {} : { freeRemain: partial.freeRemain },
     ...partial.streakDays === undefined ? {} : { streakDays: partial.streakDays },
     ...partial.expiries === undefined ? {} : { expiries: partial.expiries },
   }
@@ -75,6 +76,29 @@ describe('earnedOn', () => {
 
   it('reports nothing for the first sampled day', () => {
     expect(earnedOn(day({ day: '2026-11-24', total: 2000 }), undefined)).toBe(0)
+  })
+
+  it('counts the monthly experience pack refresh as income', () => {
+    // 12-01 bug: the monthly pack has no expiresAtMs, so it is not in the
+    // expiries list. Its freeRemain jumps 0 -> 500 on the 1st; missing that
+    // 500 made the balance equation call it consumption and clamp to 0.
+    const prev = day({ day: '2026-11-30', total: 2588.1, freeRemain: 0, expiries: [] })
+    const curr = day({ day: '2026-12-01', total: 3130.63, freeRemain: 500, expiries: [] })
+    expect(earnedOn(curr, prev)).toBe(500)
+  })
+
+  it('does NOT count a monthly refresh when the prior day has no freeRemain sample', () => {
+    // Cannot tell "refresh" from "first observation" without a prior sample;
+    // counting the whole pack would inflate a brand-new ledger.
+    const prev = day({ day: '2026-11-30', total: 2588.1, expiries: [] })
+    const curr = day({ day: '2026-12-01', total: 3130.63, freeRemain: 500, expiries: [] })
+    expect(earnedOn(curr, prev)).toBe(0)
+  })
+
+  it('does NOT count a monthly pack that only decreased or stayed flat', () => {
+    const prev = day({ day: '2026-11-30', total: 2588.1, freeRemain: 500, expiries: [] })
+    const curr = day({ day: '2026-12-01', total: 2088.1, freeRemain: 0, expiries: [] })
+    expect(earnedOn(curr, prev)).toBe(0)
   })
 })
 
@@ -145,6 +169,24 @@ describe('spentOn', () => {
 
   it('reports nothing spent for the first sampled day', () => {
     expect(spentOn(day({ day: '2026-11-24', total: 2000 }), undefined)).toBe(0)
+  })
+
+  it('reconciles the monthly refresh instead of reporting zero spend', () => {
+    // 12-01 real figures: 2588.10 + 500 refresh + 100 check-in − 3130.63 = 57.47.
+    // Before the fix the 500 refresh was invisible and Math.max(0, …) hid it.
+    const prev = day({
+      day: '2026-11-30', total: 2588.1, freeRemain: 0,
+      expiries: [{ remain: 100, expiresAtMs: FUTURE }],
+    })
+    const curr = day({
+      day: '2026-12-01', total: 3130.63, freeRemain: 500,
+      expiries: [
+        { remain: 100, expiresAtMs: FUTURE },
+        { remain: 100, expiresAtMs: FUTURE + 1 },
+      ],
+    })
+    expect(earnedOn(curr, prev)).toBe(600)
+    expect(spentOn(curr, prev)).toBe(57.47)
   })
 })
 

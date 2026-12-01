@@ -6,8 +6,8 @@
  * 文件、不发请求，因而可以脱离 Host 测试。
  *
  * 每个数字的含义都是「本地日」的，并且分清**流量**与**存量**：
- *   - earned 是当天**新出现**的积分包里的分（签到新开的裂变包），不是余额变化，
- *     也不是「当前持有几个包 × 100」；
+ *   - earned 是当天**新出现**的积分包里的分（签到新开的裂变包）**加上月度体验包
+ *     的刷新增量**，不是余额变化，也不是「当前持有几个包 × 100」；
  *   - expired 是当天因为包到期而**消失**的分；
  *   - spent 是当天真正**用掉**的分：余额方程 `上日余额 + 当日获取 − 当日余额
  *     − 当日过期 = 当日消耗`。
@@ -25,7 +25,7 @@ import type { LedgerDay, LedgerExpiry } from './ledger-store.ts'
 export interface LedgerStatRow {
   day: string
   total: number
-  /** Credits that ARRIVED that day (newly opened packages only). */
+  /** Credits that ARRIVED that day (new packages + monthly-pack refresh). */
   earned: number
   /** Credits actually CONSUMED that day, clamped at 0. */
   spent: number
@@ -86,17 +86,33 @@ function packageMap(expiries: readonly LedgerExpiry[] | undefined): Map<number, 
  * made a day that claimed 100 and spent 100 look like 700 earned and 600
  * spent, two numbers that were both wrong.
  *
+ * The monthly experience pack has no `expiresAtMs` (its `cycleRefreshMs` is a
+ * refresh, not an expiry), so it is outside the expiries list. On the 1st of
+ * each month `freeRemain` jumps back to full: that jump is real income and is
+ * added here. It is counted only when BOTH days recorded `freeRemain`, so a
+ * ledger with no prior sample cannot inflate a whole pack into one day's gain.
+ *
  * The fallback for days recorded before the package list existed: the daily
  * package COUNT difference is exact while nothing has expired yet, which is
  * what the two oldest ledger days need.
  */
 export function earnedOn(day: LedgerDay, prev: LedgerDay | undefined): number {
   if (prev === undefined) return 0
+  // 月度体验包没有 expiresAtMs（cycleRefreshMs 是「刷新」而非「过期」），因此
+  // 不在 expiries 列表里。每月 1 号刷新时 freeRemain 从旧值涨回满额，这部分是
+  // 当天真实到账的收入，必须计入，否则余额方程会把它误算成消耗，再被
+  // Math.max(0, …) 夹成 0（12-01 那天的「消耗为 0」就是这么来的）。
+  // 只有两天都记录了 freeRemain 才算增量：prev 缺失时无法区分「刷新」和
+  // 「第一次记录」，宁可少算，也不能把整包虚增成当天收入。
+  const refresh =
+    day.freeRemain !== undefined && prev.freeRemain !== undefined
+      ? Math.max(0, day.freeRemain - prev.freeRemain)
+      : 0
   if (day.expiries === undefined || prev.expiries === undefined) {
-    return Math.max(0, Math.round(day.dailyPkgCount) - Math.round(prev.dailyPkgCount)) * 100
+    return Math.max(0, Math.round(day.dailyPkgCount) - Math.round(prev.dailyPkgCount)) * 100 + round2(refresh)
   }
   const prevKeys = packageMap(prev.expiries)
-  let earned = 0
+  let earned = refresh
   for (const entry of day.expiries) {
     if (!prevKeys.has(entry.expiresAtMs)) earned += entry.remain
   }
