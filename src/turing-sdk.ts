@@ -58,6 +58,24 @@ import {
   workbuddyAppExecutableCandidates,
 } from './at-rest.ts'
 import type { WorkBuddyDeviceMode } from './device-profile.ts'
+import { resolveHostEnvironment, type HostEnvironment } from './host-environment.ts'
+
+/**
+ * 传给 worker 子进程、且必须跨 WSL interop 边界的变量名。
+ *
+ * WSL 默认不把 Linux 进程的环境变量传给 Windows 子进程，只有列进 `WSLENV` 的
+ * 名字才会过去。这张表是 `runWorker` 里那份 env 白名单的**子集**：列进来只是
+ * 允许过边界，不代表有值。
+ */
+const WORKER_CROSS_BOUNDARY_ENV_NAMES: readonly string[] = [
+  'ELECTRON_RUN_AS_NODE',
+  'TURING_SDK_DIR',
+  'TURING_CHANNEL_ID',
+  'TURING_PRODUCT_NAME',
+  'TURING_PRODUCT_VERSION',
+  'TURING_TIMEOUT_MS',
+  'TURING_KEYCHAIN_STORAGE',
+]
 
 /** 允许指向别的 SDK 副本（自建、或桌面端安装目录）。 */
 export const TURING_SDK_DIR_ENV = 'WORKBUDDY_TURING_SDK_DIR'
@@ -210,7 +228,11 @@ function workerPath(): string {
  * 一侧，两条路径就是全部分布。注意 DSH Desktop / DSH NEXT 本身是另一种应用、
  * **不含**这份 SDK——发现的搜索对象是 WorkBuddy 桌面端，不是运行宿主。
  */
-function installedSdkDirFromExecutable(platform: string, executable: string): string | undefined {
+function installedSdkDirFromExecutable(
+  platform: string,
+  executable: string,
+  host: HostEnvironment = resolveHostEnvironment({ platform }),
+): string | undefined {
   if (platform === 'win32') {
     const install = win32.dirname(executable)
     return win32.join(install, 'resources', 'app.asar.unpacked', 'native', 'turing-sdk')
@@ -221,6 +243,12 @@ function installedSdkDirFromExecutable(platform: string, executable: string): st
     const contents = posix.dirname(posix.dirname(executable))
     const bundle = posix.dirname(contents)
     return posix.join(bundle, 'Contents', 'Resources', 'app.asar.unpacked', 'native', 'turing-sdk')
+  }
+  // WSL：exe 在 Windows 侧（`/mnt/<盘>/…`），安装布局与 win32 同形状，只是这里
+  // 用 POSIX 拼法——存在性检查要由 Linux 的 fs 来做。真正传给 worker 的 Windows
+  // 形式由 `workerSpawnPlan` 现算。
+  if (platform === 'linux' && host.windowsPathOf(executable) !== undefined) {
+    return host.sdkDirFromExecutable(executable)
   }
   return undefined
 }
@@ -270,15 +298,19 @@ export function discoverInstalledSdkDir(options: {
   env?: NodeJS.ProcessEnv | undefined
   exists?: ((path: string) => boolean) | undefined
   readRegistryAppPath?: (() => string | undefined) | undefined
+  host?: HostEnvironment | undefined
 } = {}): string | undefined {
   const platform = options.platform ?? process.platform
   const home = options.home ?? homedir()
   const env = options.env ?? process.env
   const exists = options.exists ?? existsSync
+  const host = options.host ?? resolveHostEnvironment({ platform, env })
   const executables = workbuddyAppExecutableCandidates(
     platform as NodeJS.Platform,
     home,
     env,
+    undefined,
+    host,
   )
   if (platform === 'win32') {
     // 默认布局全空时问卸载注册表（装在 E: 盘之类的非默认位置，issue #68 同款
@@ -288,7 +320,7 @@ export function discoverInstalledSdkDir(options: {
   }
   const seen = new Set<string>()
   for (const executable of executables) {
-    const dir = installedSdkDirFromExecutable(platform, executable)
+    const dir = installedSdkDirFromExecutable(platform, executable, host)
     if (dir === undefined || seen.has(dir)) continue
     seen.add(dir)
     // exe 本身存在才算一次真实安装：一个不存在的安装目录里的 binding 检查
@@ -359,6 +391,73 @@ interface WorkerAnswer {
 }
 
 /**
+ * worker 子进程的启动计划（issue #334）。
+ *
+ * 抽成纯函数，是为了让 WSL 那一支能在**任何宿主**上被断言：运行时是否换成了
+ * 桌面端 exe、`TURING_SDK_DIR` 是否变成 Windows 形式、worker 脚本是否走 UNC、
+ * 以及 `WSLENV` 是否列出了全部需要过边界的变量名。变异验证直接改这里的任意一项，
+ * 对应用例必须变红。
+ *
+ * 非 WSL（`windowsPathOf` 返回 undefined）时返回执行平台自带的 Node，行为与
+ * 改动前完全一致。
+ */
+export interface WorkerSpawnPlan {
+  readonly runtime: string
+  readonly script: string
+  readonly sdkDir: string
+  readonly crossBoundaryEnv: NodeJS.ProcessEnv | undefined
+}
+
+export function workerSpawnPlan(options: {
+  dir: string
+  worker: string
+  host: HostEnvironment
+  platform?: string
+  execPath?: string
+  executableCandidates?: readonly string[]
+}): WorkerSpawnPlan {
+  const native: WorkerSpawnPlan = {
+    runtime: options.execPath ?? process.execPath,
+    script: options.worker,
+    sdkDir: options.dir,
+    crossBoundaryEnv: undefined,
+  }
+  const windowsSdkDir = options.host.windowsPathOf(options.dir)
+  if (windowsSdkDir === undefined) return native
+  /**
+   * 候选路径的**形状由宿主决定，不由跑这段代码的机器决定**。
+   *
+   * WSL 宿主给出的候选是 POSIX 形式（`/mnt/c/…`），即使 CI 跑在 `windows-latest`
+   * 上也是如此。用 `process.platform` 会让 Windows 的 `win32.join` 拼出
+   * `\mnt\c\…`，永远匹配不上——ubuntu 绿、Windows 红，正是 RELEASING.md §2.5
+   * 反对的那类断言。所以默认取宿主对应的形状，同时留 `platform` 注入给测试。
+   */
+  const platform = options.platform ?? (options.host.kind === 'wsl' ? 'linux' : process.platform)
+  const candidates = options.executableCandidates
+    ?? workbuddyAppExecutableCandidates(platform as NodeJS.Platform, homedir(), process.env, undefined, options.host)
+  const runtime = candidates.find((candidate) => {
+    const dir = installedSdkDirFromExecutable(platform, candidate, options.host)
+    return dir !== undefined && posix.resolve(dir) === posix.resolve(options.dir)
+  })
+  // 找不到对应的桌面端 exe 就退回执行平台的 Node：那会像改动前一样报 unsupported，
+  // 而不是把 Windows 路径喂给 Linux 的 Node，换成一个更难读的失败。
+  if (runtime === undefined) return native
+  /**
+   * worker 脚本必须能被 Windows 进程读到。表达不出 UNC（例如只有 `WSL_INTEROP`
+   * 而没有 `WSL_DISTRO_NAME`）时同样退回 native——否则会出现"运行时换了、
+   * 脚本路径却仍是 POSIX"的半跨边界状态。
+   */
+  const script = options.host.uncPathOf(options.worker)
+  if (script === undefined) return native
+  return {
+    runtime,
+    script,
+    sdkDir: windowsSdkDir,
+    crossBoundaryEnv: options.host.crossBoundaryEnv(WORKER_CROSS_BOUNDARY_ENV_NAMES),
+  }
+}
+
+/**
  * Run the worker once.
  *
  * `env` 只带 SDK 需要的白名单，不整份继承：父进程环境里有插件的凭据与用户配置，
@@ -372,11 +471,17 @@ function runWorker(mode: 'probe' | 'token', options: {
   productVersion: string
   timeoutMs?: number
   keychainStorage?: boolean
+  host?: HostEnvironment | undefined
 }): Promise<WorkerAnswer> {
   return new Promise<WorkerAnswer>((resolve) => {
-    const runtime = process.execPath
+    const plan = workerSpawnPlan({
+      dir: options.dir,
+      worker: options.worker,
+      host: options.host ?? resolveHostEnvironment(),
+    })
+    const runtime = plan.runtime
     const env: NodeJS.ProcessEnv = {
-      TURING_SDK_DIR: options.dir,
+      TURING_SDK_DIR: plan.sdkDir,
       TURING_CHANNEL_ID: options.channelId,
       TURING_PRODUCT_NAME: options.productName,
       TURING_PRODUCT_VERSION: options.productVersion,
@@ -396,6 +501,12 @@ function runWorker(mode: 'probe' | 'token', options: {
     // Electron 的 `process.execPath` 是 App 本体，直接跑会把参数当 URL 打开；
     // 这个开关让它退化成普通的 Node。普通 Node 下设置它无害。
     if (process.versions.electron !== undefined) env['ELECTRON_RUN_AS_NODE'] = '1'
+    // WSL：白名单里的变量只有列进 WSLENV 才会跨过 interop 边界。运行时换成桌面端
+    // exe 时必须打开 ELECTRON_RUN_AS_NODE，否则 exe 会按 GUI 方式启动。
+    if (plan.crossBoundaryEnv !== undefined) {
+      Object.assign(env, plan.crossBoundaryEnv)
+      env['ELECTRON_RUN_AS_NODE'] = '1'
+    }
 
     let stdout = ''
     let stderr = ''
@@ -406,7 +517,7 @@ function runWorker(mode: 'probe' | 'token', options: {
       clearTimeout(killer)
       resolve(answer)
     }
-    const child = spawn(runtime, [options.worker, mode], {
+    const child = spawn(runtime, [plan.script, mode], {
       env,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -569,6 +680,11 @@ export function createTuringSdk(options: {
   exists?: (path: string) => boolean
   readRegistryAppPath?: () => string | undefined
   /**
+   * 「外部安装可达性」的解析点（issue #334）。注入它就能在任何宿主上测 WSL 分支：
+   * 凭据在 Windows 侧、SDK 是 Windows 原生模块、worker 得由桌面端 exe 起。
+   */
+  host?: HostEnvironment
+  /**
    * 桌面端 `configure` 的第 4 参 `keychainStorageEnabled`。macOS 的原生 binding
    * 会校验它必须是 boolean（缺了它直接报 `keychainStorageEnabled must be a
    * boolean`），Windows 的老副本多收一个参数无害——所以这里**永远传布尔**。
@@ -624,6 +740,7 @@ export function createTuringSdk(options: {
   const arch = options.arch ?? process.arch
   const env = options.env ?? process.env
   const exists = options.exists ?? existsSync
+  const host = options.host ?? resolveHostEnvironment({ platform, env })
   const bundle = bundledSdkBundleId(platform, arch)
   /**
    * SDK 目录的**解析器**，不是一个常量（作者意见 #1）。
@@ -648,6 +765,7 @@ export function createTuringSdk(options: {
       env,
       exists,
       readRegistryAppPath: options.readRegistryAppPath,
+      host,
     }) ?? ''
   }
   const channelId = options.channelId ?? env[TURING_CHANNEL_ID_ENV] ?? '109144'
@@ -724,7 +842,7 @@ export function createTuringSdk(options: {
       // binding 坏了"（可修）。
       info = missingInfo(dir)
     } else {
-      const answer = await runWorker('probe', { dir, worker, channelId, productName, productVersion, timeoutMs: 15_000, keychainStorage })
+      const answer = await runWorker('probe', { dir, worker, channelId, productName, productVersion, timeoutMs: 15_000, keychainStorage, host })
       const supported = answer.ok === true && answer.supported === true
       info = {
         state: supported ? 'ready' : answer.ok === true ? 'unsupported' : 'error',
@@ -781,7 +899,7 @@ export function createTuringSdk(options: {
     }
     // 目录取 probe 刚刚解析出的那一个，不重新解析：两次解析之间用户可能又改了一次
     // 设置，那样 token 会从 A 目录取、状态却按 B 目录报告。
-    const answer = await runWorker('token', { dir: info.path, worker, channelId, productName, productVersion, keychainStorage })
+    const answer = await runWorker('token', { dir: info.path, worker, channelId, productName, productVersion, keychainStorage, host })
     const token = typeof answer.token === 'string' ? answer.token.trim() : ''
     if (answer.ok !== true || token === '') {
       lastFailure = answer.message ?? answer.reason ?? 'sdk returned no token'

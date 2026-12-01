@@ -54,6 +54,42 @@ Windows 在本项目里不是「顺带能跑」的平台，而是**有专属分�
 - 因此**测试的期望值也必须用 `win32.*` 构造**：用 `join()` 拼 Windows 期望值时，生产与测试会一起漂移，CI 在 ubuntu 上照样绿——这正是上一条「断言的是宿主而非逻辑」的同一种错，只是方向相反。
 - 判断标准很简单：**这个字符串里出现 `\` 或盘符了吗？**有 → `win32.*`；是 POSIX 绝对路径或拼接本机路径 → 用 `join`。
 
+### 1.1 WSL：Linux 进程 + Windows 生态（issue #334）
+
+WSL 不是第四个平台，而是**执行平台与宿主环境分离**的第一个组合：进程是 Linux，
+桌面端装在 Windows 侧。这一格不落在 Windows / macOS / Linux 任何一行的语义里，
+所以历史上从未被考虑——`doctor` 报「未安装桌面端」，而它就装在另一个操作系统上。
+
+解析点只有一个：`src/host-environment.ts`。它回答「外部安装是否可达、该用哪个运行时
+执行它们」，**不**回答文件与进程语义（rename 重试、`windowsHide`、`ps` 还是
+PowerShell 仍跟随 `process.platform`）。把这两类判断交给同一个变量，正是这个问题的成因：
+在 Windows 与 macOS 上两者恒等，所以共用了十几年也不出错。
+
+四条硬约束：
+
+1. **挂载点不许写死 `/mnt/c`，且要按 proc(5) 解码**。盘符与挂载点从 `/proc/mounts`
+   的 `aname=drvfs;path=X:` 解析，覆盖 `/etc/wsl.conf` 改过 automount 根、以及多块盘。
+   挂载点里的空格/制表/换行/反斜杠在 `/proc/mounts` 里是 `\040` / `\011` / `\012` /
+   `\134`，必须解码：`root = /windows drives` 这种带空格的 automount 根不解码就会
+   拿字面量 `\040` 去 `readdir`，凭据、可执行文件与 SDK 全部**静默**降级成空。
+2. **worker 运行时是可替换的**。Windows 的 `turing_sdk.node` 不能被 Linux 的 Node
+   dlopen，但桌面端 exe 自己就是一个完整的 Windows Node 运行时
+   （`ELECTRON_RUN_AS_NODE=1`）。`workerSpawnPlan()` 负责挑选运行时，并把传给它的
+   SDK 目录转成 `C:/…` 形式、worker 脚本转成 `\\wsl.localhost\<发行版>\…`。
+3. **跨 interop 的变量必须列进 `WSLENV`**。WSL 默认不把 Linux 进程的环境变量传给
+   Windows 子进程；漏掉 `ELECTRON_RUN_AS_NODE` 的后果是 exe 按 GUI 启动、把日志写进
+   stdout、密钥载荷解析失败——而报错看起来像「桌面端没登录」。
+4. **测试不许读本机 `/proc`**。注入的 `env` 是夹具时不触发宿主探测，否则同一份断言
+   在 CI 上绿、在开发者自己的 WSL 上红（同 §2 的证据分级与 RELEASING.md §2.5）。
+
+守卫：`tests/host-environment.spec.ts` 与 `tests/wsl-runtime.spec.ts`（含变异验证）。
+
+**UNC 前缀的版本前提**：worker 脚本经 `\\wsl.localhost\<发行版>\…` 交给 Windows 进程。
+这个别名在较新的 Windows 11 上可用，Win10 早期只认 `\\wsl$\<发行版>\…`；当前实现
+只用前者。真机上若遇到 Win10 的解析失败（表现为 worker `no-output`/`error`），
+把 `uncPathOf()` 换成 `\\wsl$` 或做一次回退即可——这是**未在旧版 Win10 上验证**的
+登记项，不是已验证的缺陷。
+
 ## 2. 证据分级（写结论时必须用对档位）
 
 | 档位 | 含义 | 实例 |

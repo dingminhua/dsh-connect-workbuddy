@@ -35,6 +35,7 @@ import { dirname, join, posix, resolve } from 'node:path'
 import { resolveDshHome, withFileLock, writeFileAtomic } from './host-peers.ts'
 import { isEncryptedFieldWrapper, openEncryptedField, readAtRestKey, WORKBUDDY_APP_EXECUTABLE_ENV } from './at-rest.ts'
 import { protectCredentialDirectory } from './windows-acl.ts'
+import { resolveHostEnvironment, type HostEnvironment } from './host-environment.ts'
 import { isCredentialRejectedError, regionOf, type WorkBuddyRefreshOutcome, type WorkBuddyRegion } from './upstream.ts'
 
 /** Normalized WorkBuddy credential, timestamps in epoch milliseconds. */
@@ -682,11 +683,17 @@ const OPENHARMONY_USER_HOME = '/storage/Users/currentUser'
  *
  * `platform`, `home`, and `env` are injectable so the platform branches are
  * testable on any host without touching a real machine.
+ *
+ * `host` 是「外部安装可达性」的解析点（issue #334）。WSL 里执行平台是 Linux，
+ * 而桌面端装在 Windows 侧，凭据目录也就不在 Linux 的 XDG 目录里。既有分支保持
+ * 原样，宿主侧候选**追加在它们之后**：非 WSL 机器上一个字节都不变，WSL 机器上
+ * 先看 Linux 目录、再看 Windows 目录。
  */
 export function defaultDesktopAuthDirs(
   platform: DesktopAuthPlatform = process.platform,
   home: string = homedir(),
   env: NodeJS.ProcessEnv = process.env,
+  host: HostEnvironment = resolveHostEnvironment({ platform, env }),
 ): string[] {
   if (platform === 'darwin') {
     return [join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
@@ -738,10 +745,14 @@ export function defaultDesktopAuthDirs(
      */
     const config = nonEmptyEnv(env['XDG_CONFIG_HOME']) ?? join(home, '.config')
     const data = nonEmptyEnv(env['XDG_DATA_HOME']) ?? join(home, '.local', 'share')
-    return [
+    const dirs = [
       join(config, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
       join(data, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ]
+    // WSL：桌面端在 Windows 侧，凭据也写在那边的 CodeBuddyExtension 目录里。
+    // 非 WSL 时 `host` 是 native，这里追加的是空数组。
+    dirs.push(...host.desktopAuthDirs())
+    return dirs
   }
   return []
 }

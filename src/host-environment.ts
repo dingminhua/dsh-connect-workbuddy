@@ -1,0 +1,291 @@
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, posix } from 'node:path'
+
+/**
+ * 「这个进程能使用哪些外部安装、该用哪个运行时执行它们」的唯一解析点（issue #334）。
+ *
+ * ## 为什么需要这一层
+ *
+ * `process.platform` 回答的是**执行平台**——这台机器上的文件与进程语义：rename
+ * 会不会被占用、子进程要不要 `windowsHide`、进程起始时间取自 `ps` 还是 PowerShell。
+ * 这些判断跟随执行平台是对的。
+ *
+ * 另一类判断问的是**外部安装是否可达**：已登录凭据在哪、哪个可执行文件能解密钥、
+ * SDK 的 `.node` 由谁加载。这类跟随的是**宿主环境**。在 Windows 与 macOS 上两者
+ * 恰好恒等，所以历史上各处沿用了同一个判断；WSL 第一次把它们拆开——进程是 Linux，
+ * WorkBuddy 桌面端却装在 Windows 侧——于是三个地方各自答错一次。
+ *
+ * 本模块只回答第二类问题。文件语义那类**不要**搬进来。
+ *
+ * ## 输入全部来自系统自身
+ *
+ * WSL 的宿主信息不需要用户配置：`WSL_DISTRO_NAME` / `WSL_INTEROP` 判定宿主种类，
+ * `/proc/mounts` 里的 `aname=drvfs;path=X:` 给出盘符与挂载点（自定义 automount 根、
+ * 多块盘都覆盖），Windows 用户目录由挂载点下的 `Users/*` 推出。
+ *
+ * ## 注入约定
+ *
+ * 所有探测参数都可注入，测试不钉住跑测试的机器（RELEASING.md §2.5）。宿主种类**只**
+ * 由注入的 `env` 里的标记决定，不读 `/proc/sys/kernel/osrelease`：读它会让「这台机器
+ * 是不是 WSL」成为断言的隐含输入——同一份测试在 CI 上绿、在开发者自己的 WSL 上红。
+ * 因此 `vitest.config.ts` 会把两个标记清空，测试里的宿主一律由 `host` 参数显式给出。
+ */
+
+/** Windows 桌面端可能使用的可执行文件名，按优先级排列。 */
+export const APP_EXECUTABLE_NAMES: readonly string[] = ['WorkBuddy.exe', 'WorkBuddyAI.exe']
+
+/**
+ * `%LOCALAPPDATA%` 之下桌面端的安装子目录。
+ *
+ * 每个目录与两个可执行文件名**交叉**展开，而不是假定某个版本的目录名与二进制名
+ * 一致（issue #68）：这一层漏一个候选是**静默**的，表现为"凭据读不出"，而不是
+ * "可执行文件没找到"。
+ */
+export const WINDOWS_APP_SUBDIRECTORIES: readonly (readonly string[])[] = [
+  ['Programs', 'WorkBuddy'],
+  ['WorkBuddy'],
+  ['Programs', 'WorkBuddyAI'],
+  ['WorkBuddyAI'],
+]
+
+/** Windows 盘符在 WSL 里的挂载点。 */
+export interface DriveMount {
+  readonly drive: string
+  readonly mount: string
+}
+
+export type HostKind = 'native' | 'wsl'
+
+/**
+ * 宿主环境描述。
+ *
+ * `native` 表示执行平台即宿主：这里的一切「额外」能力都返回空，具体平台分支仍在
+ * 各自的旧位置（Windows / macOS / 鸿蒙 / Linux 的既有逻辑一个字节都不改）。
+ */
+export interface HostEnvironment {
+  readonly kind: HostKind
+  /** Windows 侧桌面端的凭据目录；`native` 恒为空。 */
+  desktopAuthDirs(): string[]
+  /** Windows 侧已安装的桌面端可执行文件；`native` 恒为空。 */
+  appExecutableCandidates(): string[]
+  /** 从某个可执行文件推出它那套 SDK 目录；不适用时 `undefined`。 */
+  sdkDirFromExecutable(executable: string): string | undefined
+  /** POSIX 路径 → Windows 路径（`/mnt/c/x` → `C:/x`）。 */
+  windowsPathOf(path: string): string | undefined
+  /** WSL 内路径 → Windows 进程可读的 UNC 路径。 */
+  uncPathOf(path: string): string | undefined
+  /** 跨 interop 需要显式列进 `WSLENV` 的变量；`native` 返回 `undefined`。 */
+  crossBoundaryEnv(names: readonly string[]): NodeJS.ProcessEnv | undefined
+}
+
+/** 这些目录不是某个用户的 profile，扫进去只会浪费时间与误判。 */
+const SKIPPED_WINDOWS_USER_DIRS = new Set([
+  'Public',
+  'Default',
+  'Default User',
+  'All Users',
+  'defaultuser0',
+])
+
+const NATIVE_HOST: HostEnvironment = {
+  kind: 'native',
+  desktopAuthDirs: () => [],
+  appExecutableCandidates: () => [],
+  sdkDirFromExecutable: () => undefined,
+  windowsPathOf: () => undefined,
+  uncPathOf: () => undefined,
+  crossBoundaryEnv: () => undefined,
+}
+
+/** 执行平台即宿主时的环境描述。 */
+export function nativeHostEnvironment(): HostEnvironment {
+  return NATIVE_HOST
+}
+
+/**
+ * 解码 proc(5) 的字段转义。
+ *
+ * `/proc/mounts` 会把挂载点里的空格、制表、换行与反斜杠写成 `\040` / `\011` /
+ * `\012` / `\134`。自定义 automount 根带空格时（`/etc/wsl.conf` 的
+ * `root = /windows drives`），不做解码就会拿字面量 `\040` 去 `readdir` 与做前缀
+ * 匹配，结果是凭据、可执行文件、SDK 全部**静默**降级成空——正是这个模块要解决的
+ * 那类故障。
+ */
+function unescapeMountField(field: string): string {
+  return field.replace(/\\([0-7]{3})/gu, (_match, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)))
+}
+
+/**
+ * 从 `/proc/mounts` 的内容里取出 Windows 盘符。
+ *
+ * WSL2 的条目形如 `C:\134 /mnt/c 9p … aname=drvfs;path=C:\;uid=1000;…`，
+ * `\134` 是挂载源里 `\` 的八进制转义。挂载点取自第二个字段（先按 proc(5) 的
+ * 转义规则解码），盘符取自 `aname=drvfs;path=` —— 两者一起才能覆盖自定义
+ * automount 根（`/etc/wsl.conf`）与非 C 盘。
+ */
+export function parseDrvfsMounts(mountsFile: string): DriveMount[] {
+  const mounts: DriveMount[] = []
+  for (const line of mountsFile.split('\n')) {
+    const marker = /aname=drvfs;path=([A-Za-z]):/u.exec(line)
+    if (marker === null) continue
+    const fields = line.trim().split(/\s+/u)
+    const rawMount = fields[1]
+    if (rawMount === undefined) continue
+    const mount = unescapeMountField(rawMount)
+    if (!mount.startsWith('/')) continue
+    mounts.push({ drive: marker[1]!.toUpperCase(), mount })
+  }
+  return mounts
+}
+
+/** 挂载点下 `Users/*` 里的用户 profile 目录。 */
+export function windowsUserHomes(
+  mounts: readonly DriveMount[],
+  readDir: (path: string) => string[],
+): string[] {
+  const homes: string[] = []
+  for (const { mount } of mounts) {
+    let names: string[]
+    try {
+      names = readDir(join(mount, 'Users'))
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      if (SKIPPED_WINDOWS_USER_DIRS.has(name)) continue
+      homes.push(join(mount, 'Users', name))
+    }
+  }
+  return homes
+}
+
+/** 用已经探好的数据构造 WSL 宿主描述；测试直接喂这两个数组即可。 */
+export function createWslHostEnvironment(input: {
+  env: NodeJS.ProcessEnv
+  driveMounts: readonly DriveMount[]
+  userHomes: readonly string[]
+}): HostEnvironment {
+  const { env, driveMounts, userHomes } = input
+  const distro = (env['WSL_DISTRO_NAME'] ?? '').trim()
+  return {
+    kind: 'wsl',
+    desktopAuthDirs() {
+      const dirs: string[] = []
+      for (const home of userHomes) {
+        for (const base of ['Local', 'Roaming']) {
+          dirs.push(join(home, 'AppData', base, 'CodeBuddyExtension', 'Data', 'Public', 'auth'))
+        }
+      }
+      return dirs
+    },
+    appExecutableCandidates() {
+      const candidates: string[] = []
+      // 系统级安装：`C:\Program Files\WorkBuddy\WorkBuddy.exe` 这类。
+      for (const { mount } of driveMounts) {
+        for (const programFiles of ['Program Files', 'Program Files (x86)']) {
+          for (const name of APP_EXECUTABLE_NAMES) {
+            candidates.push(join(mount, programFiles, 'WorkBuddy', name))
+            candidates.push(join(mount, programFiles, 'WorkBuddyAI', name))
+          }
+        }
+      }
+      // 用户级安装：`%LOCALAPPDATA%\Programs\WorkBuddy\…`。
+      for (const home of userHomes) {
+        const local = join(home, 'AppData', 'Local')
+        for (const subdirectory of WINDOWS_APP_SUBDIRECTORIES) {
+          for (const name of APP_EXECUTABLE_NAMES) candidates.push(join(local, ...subdirectory, name))
+        }
+      }
+      return candidates
+    },
+    sdkDirFromExecutable(executable) {
+      return posix.join(posix.dirname(executable), 'resources', 'app.asar.unpacked', 'native', 'turing-sdk')
+    },
+    windowsPathOf(path) {
+      for (const { drive, mount } of driveMounts) {
+        const prefix = mount.endsWith('/') ? mount : `${mount}/`
+        if (path === mount) return `${drive}:/`
+        if (path.startsWith(prefix)) return `${drive}:/${path.slice(prefix.length)}`
+      }
+      return undefined
+    },
+    uncPathOf(path) {
+      if (distro === '') return undefined
+      return `\\\\wsl.localhost\\${distro}${path.split('/').join('\\')}`
+    },
+    crossBoundaryEnv(names) {
+      // WSL 的 interop 默认**不**把 Linux 进程的环境变量传给 Windows 子进程；
+      // 只有列进 WSLENV 的名字才会过边界。空列表时不生成这个变量。
+      return names.length === 0 ? undefined : { WSLENV: names.join(':') }
+    },
+  }
+}
+
+/** 探测参数；全部可注入。 */
+export interface HostEnvironmentOptions {
+  platform?: NodeJS.Platform | (string & {}) | undefined
+  env?: NodeJS.ProcessEnv | undefined
+  readFile?: ((path: string) => string) | undefined
+  readDir?: ((path: string) => string[]) | undefined
+}
+
+/**
+ * 生产路径的缓存：只看「是不是当前进程的平台与环境」。
+ *
+ * 探测一次会 `readdir` 每个挂载点下的 `Users/`，在 9p 上是一笔真实开销（本机实测
+ * 首次约 0.3 s），而调用方（凭据目录扫描、可执行文件发现）是每个请求都会问的。
+ * 只有平台与 env 都指向当前进程时才复用：注入参数的调用（测试）一律现算。
+ */
+let cachedDefault: HostEnvironment | undefined
+
+/**
+ * 解析当前进程的宿主环境。
+ *
+ * 宿主种类只看标记：`WSL_DISTRO_NAME` / `WSL_INTEROP` 任一非空即 WSL，否则 native。
+ * 不读 `/proc/sys/kernel/osrelease`——那会让断言取决于「跑测试的机器是不是 WSL」。
+ * 注入 `platform` 或 `env` 的调用一律现算、不共享缓存（缓存只服务生产路径）。
+ */
+export function resolveHostEnvironment(options: HostEnvironmentOptions = {}): HostEnvironment {
+  const platform = options.platform ?? process.platform
+  const env = options.env ?? process.env
+  const isProcessIdentity = platform === process.platform && env === process.env
+  if (isProcessIdentity && cachedDefault !== undefined) return cachedDefault
+
+  const host = looksLikeWsl(platform, env) ? detectWslHost(env, options) : NATIVE_HOST
+
+  if (isProcessIdentity) cachedDefault = host
+  return host
+}
+
+function looksLikeWsl(
+  platform: NodeJS.Platform | (string & {}),
+  env: NodeJS.ProcessEnv,
+): boolean {
+  if (platform !== 'linux') return false
+  /**
+   * 只认 WSL 自己注入的标记，不读 `/proc/sys/kernel/osrelease`。
+   *
+   * 读 `/proc` 会把「这台机器是不是 WSL」变成断言的隐含输入：宿主的测试机就是 WSL
+   * 时，一份"Linux 上没有 Windows 候选"的断言会莫名其妙拿到 `/mnt/c` 下的候选，
+   * 于是 CI 绿、开发者本机红（RELEASING.md §2.5）。标记缺失时按 native 处理；
+   * 需要时仍可用 `WORKBUDDY_AUTH_FILE` / `WORKBUDDY_APP_EXECUTABLE` /
+   * `WORKBUDDY_TURING_SDK_DIR` 显式覆盖。
+   */
+  return (env['WSL_DISTRO_NAME'] ?? '').trim() !== '' || (env['WSL_INTEROP'] ?? '').trim() !== ''
+}
+
+function detectWslHost(env: NodeJS.ProcessEnv, options: HostEnvironmentOptions): HostEnvironment {
+  const readFile = options.readFile ?? ((path: string): string => readFileSync(path, 'utf8'))
+  const readDir = options.readDir ?? ((path: string): string[] => readdirSync(path))
+  let mounts: DriveMount[] = []
+  try {
+    mounts = parseDrvfsMounts(readFile('/proc/mounts'))
+  } catch {
+    mounts = []
+  }
+  return createWslHostEnvironment({
+    env,
+    driveMounts: mounts,
+    userHomes: windowsUserHomes(mounts, readDir),
+  })
+}

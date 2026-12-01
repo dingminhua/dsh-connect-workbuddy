@@ -30,7 +30,7 @@ import {
   workbuddyOwnAuthPath,
   workbuddyVaultDir,
 } from './auth.ts'
-import { WORKBUDDY_APP_EXECUTABLE_ENV, findWorkbuddyAppExecutableWithSource } from './at-rest.ts'
+import { WORKBUDDY_APP_EXECUTABLE_ENV, findWorkbuddyAppExecutableWithSource, readAtRestKey } from './at-rest.ts'
 import type { WorkBuddyCredential } from './auth.ts'
 import { describeDeviceState } from './device-state.ts'
 import type { WorkBuddyDeviceReport } from './device-state.ts'
@@ -327,6 +327,20 @@ async function doctor(jsonOutput: boolean): Promise<number> {
   // off-default-layout fallback is what saved them.
   const discoveredApp = findWorkbuddyAppExecutableWithSource()
   const appExecutable = discoveredApp?.executable
+  /**
+   * 可用性必须是**实测**的（issue #334）。
+   *
+   * 过去这里只写 `appExecutable !== undefined`，也就是"找到 exe 就算可用"。在
+   * exe 找得到、密钥却取不到的机器上（WSL：`ELECTRON_RUN_AS_NODE` 在 interop
+   * 边界上被丢掉），报告说 available，而解密每次都失败——一个不可能失败的诊断项
+   * 没有诊断价值，还会把用户引向"去桌面端登录一次"这种无关的方向。
+   *
+   * 取密钥本身带进程级缓存（成功永久、失败 60 秒），所以正常路径上这次实测只是
+   * 一次缓存读；只有第一次会多花约 130 ms。
+   */
+  const atRestAvailable = appExecutable === undefined
+    ? false
+    : await readAtRestKey().then(key => key !== undefined, () => false)
   const regionLists = await Promise.all(REGIONS.map(async region => ({
     region,
     accounts: await makeStore(region).accounts(),
@@ -497,10 +511,13 @@ async function doctor(jsonOutput: boolean): Promise<number> {
       present: desktopPresent,
     },
     /**
-     * Whether the encrypted-credential path is available. The desktop app
-     * encrypts token fields on Windows builds; opening them needs that same
-     * app, so an install location is exactly what this records. No key
-     * material is read or reported here.
+     * Whether the encrypted-credential path is **可用**，实测口径。
+     *
+     * 桌面端在 Windows 构建上把 token 字段加密，打开它们需要同一个 App，所以
+     * "装在哪"是必要条件——但不再是充要条件：exe 找得到、密钥却取不到的机器是
+     * 存在的（WSL 上 `ELECTRON_RUN_AS_NODE` 过不了 interop 边界），旧口径会在那种
+     * 机器上答 available，而解密每次都失败。现在 `available` 只在 `readAtRestKey()`
+     * 真的推出密钥时为 true。密钥本身仍然**不**读进报告、不打印。
      */
     atRestDecryption: {
       appExecutable: appExecutable ?? `(not found; set ${WORKBUDDY_APP_EXECUTABLE_ENV})`,
@@ -511,7 +528,7 @@ async function doctor(jsonOutput: boolean): Promise<number> {
        * the mechanism instead of telling every user to set the env var.
        */
       appExecutableSource: discoveredApp?.source,
-      available: appExecutable !== undefined,
+      available: atRestAvailable,
     },
     ownAuthFiles: {
       cn: workbuddyOwnAuthPath('cn'),

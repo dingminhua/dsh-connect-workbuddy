@@ -41,6 +41,12 @@ import { createDecipheriv, createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, win32 } from 'node:path'
+import {
+  APP_EXECUTABLE_NAMES,
+  WINDOWS_APP_SUBDIRECTORIES,
+  resolveHostEnvironment,
+  type HostEnvironment,
+} from './host-environment.ts'
 
 /** A `{$wbEncrypted:1,envelope}` field wrapper, the only shape this module opens. */
 export interface WorkBuddyEncryptedField {
@@ -77,42 +83,13 @@ export const WORKBUDDY_APP_EXECUTABLE_ENV = 'WORKBUDDY_APP_EXECUTABLE'
 const KEY_FETCH_TIMEOUT_MS = 10_000
 
 /**
- * File names the WorkBuddy desktop executable goes by on Windows.
- *
- * `WorkBuddy.exe` is the domestic build. The international build ships as
- * **`WorkBuddyAI.exe` under a `WorkBuddyAI` directory** (issue #68), and the
- * probe list below carries no candidate that matched it — so a machine with only
- * the international app installed could not find the key payload's source and
- * reported the credentials as unreadable, which the UI then described as a
- * wrong-region sign-in.
- *
- * Kept as a LIST rather than a second constant because the same name test is
- * used in two places that must agree: the directory joiners below, and the
- * registry-value validator (`normalizeRegistryExecutable`), which must accept a
- * `DisplayIcon` pointing at either binary. The first entry is the canonical one
- * used when a directory is known to hold the domestic build.
+ * 可执行文件名与 Windows 安装子目录的候选表住在 `host-environment.ts`：它们同时
+ * 服务 Windows 分支、WSL 宿主探测与注册表值的校验（`normalizeRegistryExecutable`
+ * 必须接受 `DisplayIcon` 指向任一二进制）。拆开定义会让"目录拼法"与"名字校验"
+ * 漂移，而这一层漏一个候选是**静默**的。
  */
-const APP_EXECUTABLE_NAMES: readonly string[] = ['WorkBuddy.exe', 'WorkBuddyAI.exe']
-
 /** The canonical executable name; the rest of {@link APP_EXECUTABLE_NAMES}. */
 const APP_EXECUTABLE_NAME = APP_EXECUTABLE_NAMES[0]!
-
-/**
- * Windows install directories the desktop app is observed to use, in probe
- * order, relative to a base such as `%LOCALAPPDATA%` or `%ProgramFiles%`.
- *
- * `Programs\WorkBuddy` is the common per-user layout; `WorkBuddy` is the flatter
- * one some installers produce. The `WorkBuddyAI` pair is the international
- * build's layout (issue #68) — both spellings are carried because the directory
- * and the binary were observed to agree, but a future build could pair either
- * way, and a miss here is invisible (it surfaces as "unreadable credentials").
- */
-const WINDOWS_APP_SUBDIRECTORIES: readonly (readonly string[])[] = [
-  ['Programs', 'WorkBuddy'],
-  ['WorkBuddy'],
-  ['Programs', 'WorkBuddyAI'],
-  ['WorkBuddyAI'],
-]
 
 /**
  * macOS bundles the desktop app may be installed as, in probe order.
@@ -480,6 +457,7 @@ export function workbuddyAppExecutableCandidates(
   home: string = homedir(),
   env: NodeJS.ProcessEnv = process.env,
   readBundleExecutable: (bundle: string) => string | undefined = macosBundleExecutable,
+  host: HostEnvironment = resolveHostEnvironment({ platform, env }),
 ): string[] {
   const candidates: (string | undefined)[] = [env[WORKBUDDY_APP_EXECUTABLE_ENV]?.trim()]
   if (platform === 'win32') {
@@ -517,6 +495,10 @@ export function workbuddyAppExecutableCandidates(
         readBundleExecutable(join(home, 'Applications', name)),
       )
     }
+  } else if (platform === 'linux') {
+    // WSL：桌面端装在 Windows 侧（issue #334），那边的安装形状由宿主环境给出。
+    // 非 WSL 时 `host` 是 native，这里追加的是空数组——Linux 既有行为不变。
+    candidates.push(...host.appExecutableCandidates())
   }
   return candidates.filter((candidate): candidate is string => candidate !== undefined && candidate !== '')
 }
@@ -715,7 +697,10 @@ export function findWorkbuddyAppExecutable(
  * build that wrote the file. The child is given no stdin and a hard timeout,
  * and its stdout is the only thing read.
  */
-export function fetchAtRestKeyPayload(executable: string): Promise<string> {
+export function fetchAtRestKeyPayload(
+  executable: string,
+  host: HostEnvironment = resolveHostEnvironment(),
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const source = "try{process.stdout.write(process._linkedBinding('electron_browser_workbuddy_storage').loggerGet())}"
       + "catch(e){process.exitCode=3;process.stderr.write(String(e&&e.message||e))}"
@@ -723,7 +708,7 @@ export function fetchAtRestKeyPayload(executable: string): Promise<string> {
       executable,
       ['-e', source],
       {
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        env: atRestSpawnEnv(executable, host),
         timeout: KEY_FETCH_TIMEOUT_MS,
         windowsHide: true,
         maxBuffer: 1024 * 1024,
@@ -742,6 +727,21 @@ export function fetchAtRestKeyPayload(executable: string): Promise<string> {
       },
     )
   })
+}
+
+/**
+ * 取密钥子进程的环境变量（issue #334）。
+ *
+ * 导出成纯函数是为了能在任何宿主上钉住 WSL 那一支：exe 在 Windows 侧时
+ * `ELECTRON_RUN_AS_NODE` 必须同时出现在 `WSLENV` 里，否则它过不了 interop 边界，
+ * exe 会按 GUI 方式启动、把日志写进 stdout——密钥载荷解析失败，而现象看起来
+ * 像"桌面端没登录"。
+ */
+export function atRestSpawnEnv(executable: string, host: HostEnvironment): NodeJS.ProcessEnv {
+  const crossBoundary = host.windowsPathOf(executable) === undefined
+    ? undefined
+    : host.crossBoundaryEnv(['ELECTRON_RUN_AS_NODE'])
+  return { ...process.env, ELECTRON_RUN_AS_NODE: '1', ...crossBoundary }
 }
 
 /** Process-lifetime cache of the derived key; never persisted. */
