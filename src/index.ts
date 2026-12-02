@@ -2902,7 +2902,7 @@ export function apply(ctx: Context, config: Config): void {
   const mediaFailover = (optIn: ToolOptIn) => async (
     failed: WorkBuddyCredential,
     code: string,
-    triedUids: readonly string[] = [],
+    triedAccountIds: readonly string[] = [],
   ): Promise<WorkBuddyCredential | undefined> => {
     const region = regionOf(failed.domain)
     if (!regionEnabled(current(), region) || regionStateOf(current(), region)[optIn] !== true) {
@@ -2915,9 +2915,13 @@ export function apply(ctx: Context, config: Config): void {
     const message = code === 'OUT_OF_CREDIT'
       ? 'code 14018: 额度用尽，请购买加量包'
       : 'HTTP 429: soft rate limit'
-    await recordAccountFailure(region, failed.uid, { status, kind, message })
+    // #358：账号池的账号标识是 vault id，不是 credential.uid（UUID）。用 uid 会让
+    // recordAccountFailure 的 members 校验与 failoverAccountFor 的 tried 比对全部落空，
+    // 池首失败账号永远换不走。与聊天路径统一用 workbuddyAccountId。
+    const failedAccountId = workbuddyAccountId(failed)
+    await recordAccountFailure(region, failedAccountId, { status, kind, message })
     // 传全部已试过的账号，避免两个都额度耗尽时 A→B→A 无限轮换。
-    return failoverAccountFor(region, triedUids)
+    return failoverAccountFor(region, triedAccountIds)
   }
 
   // 生图工具：任一「开着 + 显式授权」的区有生图模型就注册。两区单价不同，工具

@@ -24,7 +24,7 @@ import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import type { WorkBuddyCredential } from './auth.ts'
+import { workbuddyAccountId, type WorkBuddyCredential } from './auth.ts'
 import {
   MAX_INPUT_IMAGE_BYTES,
   imageDataUrl,
@@ -122,7 +122,7 @@ export interface VideoToolDeps {
   readonly resolveNextCredential?: (
     failed: WorkBuddyCredential,
     code: string,
-    triedUids: readonly string[],
+    triedAccountIds: readonly string[],
   ) => Promise<WorkBuddyCredential | undefined>
   /** 读该凭据所属区的产品配置，返回该区**全部**媒体模型（调用方按 tag 分组）。 */
   readonly listMediaModels: (
@@ -349,6 +349,12 @@ function failoverCodeOf(error: unknown): string | undefined {
 }
 
 /** 提交阶段用池内账号重试（issue #351）；`resolveNextCredential` 缺席时退化成单次。 */
+/**
+ * Failover 的绝对上限：即便账号标识在某处错配（issue #358 那类），也不能让
+ * 工具在 A→A 之间无限循环、把调用方挂死。正常池成员数远低于此值。
+ */
+const MAX_MEDIA_FAILOVER_ATTEMPTS = 32
+
 async function withSubmitFailover<T>(
   credential: WorkBuddyCredential,
   run: (credential: WorkBuddyCredential) => Promise<T>,
@@ -357,14 +363,17 @@ async function withSubmitFailover<T>(
   let current = credential
   const tried: string[] = []
   for (;;) {
+    // 防御性上限：tried 每次失败都增长，达到上限即放弃，绝不无限轮换。
+    if (tried.length >= MAX_MEDIA_FAILOVER_ATTEMPTS) throw new Error(`workbuddy: media failover exhausted after ${MAX_MEDIA_FAILOVER_ATTEMPTS} accounts`)
     try {
       return await run(current)
     } catch (error: unknown) {
       const code = failoverCodeOf(error)
       if (code === undefined || deps.resolveNextCredential === undefined) throw error
-      tried.push(current.uid)
+      // #358：与生图路径同口径——账号池标识是 vault id，不是 credential.uid。
+      tried.push(workbuddyAccountId(current))
       const next = await deps.resolveNextCredential(current, code, tried)
-      if (next === undefined || tried.includes(next.uid)) throw error
+      if (next === undefined || tried.includes(workbuddyAccountId(next))) throw error
       current = next
     }
   }

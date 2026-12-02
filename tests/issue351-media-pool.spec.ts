@@ -8,7 +8,7 @@
  * on another account — that would spend credits twice.
  */
 import { describe, expect, it, vi } from 'vitest'
-import type { WorkBuddyCredential } from '../src/auth.ts'
+import { workbuddyAccountId, type WorkBuddyCredential } from '../src/auth.ts'
 import {
   WorkBuddyImageError,
   describeImageFailure,
@@ -87,8 +87,11 @@ describe('image tool account failover (#351)', () => {
     const tool = createImageTool(imageDeps({ generateImage, resolveNextCredential }))
     const value = await tool.execute(imageArgs, {})
     expect(value['url']).toBe('https://cos.example/b.png')
+    // #358：tried 用的是 vault id（workbuddyAccountId），不是 credential.uid。
+    // 这两者必定不同（前者是 sha256(workbuddy\0uid).slice(0,24)），旧代码用 uid
+    // 会让池的 tried/members 比对全部落空，池首失败号永远换不走。
     expect(resolveNextCredential).toHaveBeenCalledWith(
-      expect.objectContaining({ uid: 'a' }), 'OUT_OF_CREDIT', ['a'],
+      expect.objectContaining({ uid: 'a' }), 'OUT_OF_CREDIT', [workbuddyAccountId(credential('a'))],
     )
     expect(generateImage).toHaveBeenCalledTimes(2)
     expect(generateImage.mock.calls[1]?.[0].uid).toBe('b')
@@ -130,11 +133,32 @@ describe('image tool account failover (#351)', () => {
     // A naive hook always returns the other account; the tool must stop once every
     // account has been tried, rather than ping-ponging A→B→A forever.
     const resolveNextCredential = vi.fn(async (_failed: WorkBuddyCredential, _code: string, tried: readonly string[]) => {
-      return tried.includes('b') ? undefined : credential('b')
+      // #358：hook 拿到的 tried 是 vault id，不是 uid。
+      return tried.includes(workbuddyAccountId(credential('b'))) ? undefined : credential('b')
     })
     const tool = createImageTool(imageDeps({ generateImage, resolveNextCredential }))
     await expect(tool.execute(imageArgs, {})).rejects.toBeInstanceOf(WorkBuddyImageError)
     expect(generateImage).toHaveBeenCalledTimes(2)
+  })
+
+  it('#358: tried and de-dup use the vault id, never credential.uid', async () => {
+    // The pool keys accounts by workbuddyAccountId (a 24-hex derivation), not by
+    // the UUID in credential.uid. A naive hook that returns the FIRST account
+    // again must be stopped by the tool's own de-dup — which only works if both
+    // sides use the same identity. Before #358 this ping-ponged A→A forever.
+    const generateImage = vi.fn().mockRejectedValue(new WorkBuddyImageError('14018', 'OUT_OF_CREDIT'))
+    // Bounded hook: returns the SAME account a few times then gives up. Bounded so
+    // a regression fails fast with "called N times" instead of hanging in A→A.
+    let offers = 0
+    const resolveNextCredential = vi.fn(async () => (++offers <= 3 ? credential('a') : undefined))
+    const tool = createImageTool(imageDeps({ generateImage, resolveNextCredential }))
+    await expect(tool.execute(imageArgs, {})).rejects.toBeInstanceOf(WorkBuddyImageError)
+    expect(generateImage).toHaveBeenCalledTimes(1)
+    expect(resolveNextCredential).toHaveBeenCalledWith(
+      expect.objectContaining({ uid: 'a' }), 'OUT_OF_CREDIT', [workbuddyAccountId(credential('a'))],
+    )
+    // The two identities must actually differ, or this test proves nothing.
+    expect(workbuddyAccountId(credential('a'))).not.toBe('a')
   })
 
   it('keeps the single-account behaviour when no failover hook is provided', async () => {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.36.1 (2026-12-02)
+
+### 媒体工具换号改用 vault id，修池首失败账号永远换不走（#358）
+
+#351 的媒体换号路径用 `credential.uid`（UUID）当账号标识，而账号池其它部分用 `workbuddyAccountId(credential)`（vault 里那个 24 位 id）——两者不同。结果：失败账号的 `recordAccountFailure` 因 id 不在 members 里而被丢弃（池测量不记录），`failoverAccountFor` 又拿 vault id 去比 uid 的 tried（永远比不上），于是池首报 14018 的账号会被反复选回，换号永远不生效。聊天路径没有这个问题。
+
+媒体路径现在与聊天路径统一用 vault id：`tried` 的写入与判重、`mediaFailover` 的 `recordAccountFailure` 与 `failoverAccountFor` 全部改用 `workbuddyAccountId(credential)`；`triedUids` 参数更名 `triedAccountIds`。另加了一道防御性上限（32 次）：即便日后标识再错配，也不会在工具层 A→A 无限循环挂死调用方。
+
+**测试**：`tests/issue351-media-pool.spec.ts` 新增 #358 专项（hook 反复返回同一账号时必须一次即停）+ 既有两条改用 vault id 口径，共 12 项；变异（把 tried 写回 uid）使 3 条变红。全量 `pnpm run check` 4108 项通过。
+
 ## 5.36.0 (2026-12-02)
 
 ### WSL：自动发现 Windows 宿主侧的桌面端（#334 / #341）

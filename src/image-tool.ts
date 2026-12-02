@@ -19,7 +19,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import type { WorkBuddyCredential } from './auth.ts'
+import { workbuddyAccountId, type WorkBuddyCredential } from './auth.ts'
 import { pruneTempDir, TEMP_MEDIA_KEEP } from './temp-files.ts'
 import { regionOf } from './upstream.ts'
 import {
@@ -132,7 +132,7 @@ export interface ImageToolDeps {
   readonly resolveNextCredential?: (
     failed: WorkBuddyCredential,
     code: string,
-    triedUids: readonly string[],
+    triedAccountIds: readonly string[],
   ) => Promise<WorkBuddyCredential | undefined>
   /** 读该凭据所属区的产品配置，返回该区**全部**媒体模型（调用方按 tag 分组）。 */
   readonly listMediaModels: (
@@ -486,6 +486,12 @@ function failoverCodeOf(error: unknown): string | undefined {
  * `resolveNextCredential` 由宿主提供，内部负责写回池测量、跳过试过的账号；工具
  * 只拿下一个凭据。缺席（老宿主/单测）时退化成单次调用，行为完全不变。
  */
+/**
+ * Failover 的绝对上限：即便账号标识在某处错配（issue #358 那类），也不能让
+ * 工具在 A→A 之间无限循环、把调用方挂死。正常池成员数远低于此值。
+ */
+const MAX_MEDIA_FAILOVER_ATTEMPTS = 32
+
 async function withAccountFailover<T>(
   credential: WorkBuddyCredential,
   run: (credential: WorkBuddyCredential) => Promise<T>,
@@ -494,14 +500,18 @@ async function withAccountFailover<T>(
   let current = credential
   const tried: string[] = []
   for (;;) {
+    // 防御性上限：tried 每次失败都增长，达到上限即放弃，绝不无限轮换。
+    if (tried.length >= MAX_MEDIA_FAILOVER_ATTEMPTS) throw new Error(`workbuddy: media failover exhausted after ${MAX_MEDIA_FAILOVER_ATTEMPTS} accounts`)
     try {
       return await run(current)
     } catch (error: unknown) {
       const code = failoverCodeOf(error)
       if (code === undefined || deps.resolveNextCredential === undefined) throw error
-      tried.push(current.uid)
+      // #358：账号池的标识是 vault id（workbuddyAccountId），不是 credential.uid。
+      // 用 uid 会让失败账号与 tried/members 全部比不上，池首失败号永远换不走。
+      tried.push(workbuddyAccountId(current))
       const next = await deps.resolveNextCredential(current, code, tried)
-      if (next === undefined || tried.includes(next.uid)) throw error
+      if (next === undefined || tried.includes(workbuddyAccountId(next))) throw error
       current = next
     }
   }
