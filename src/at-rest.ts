@@ -43,10 +43,32 @@ import { homedir } from 'node:os'
 import { join, win32 } from 'node:path'
 import {
   APP_EXECUTABLE_NAMES,
+  VERSIONED_EXECUTABLE_NAMES,
   WINDOWS_APP_SUBDIRECTORIES,
   resolveHostEnvironment,
+  resolveVersionedWindowsExecutable,
   type HostEnvironment,
 } from './host-environment.ts'
+
+/**
+ * 把一个 Windows 候选路径校正为版本化布局里的真 Electron 本体（issue #355）。
+ * 根目录的 `WorkBuddy.exe` 在 5.12.x 只是个 .NET 引导器，注册表仍指向它；直接
+ * 采用会「存在但解不出密钥」，静默变成「没登录」。非 Windows、非 stub 都原样返回。
+ */
+function correctVersionedExecutable(platform: string, executable: string): string {
+  if (platform !== 'win32') return executable
+  return resolveVersionedWindowsExecutable(executable, {
+    exists: path => {
+      try { return existsSync(path) } catch { return false }
+    },
+    readFile: path => {
+      try { return readFileSync(path, 'utf8') } catch { return undefined }
+    },
+    readDir: path => {
+      try { return readdirSync(path) } catch { return [] }
+    },
+  }) ?? executable
+}
 
 /** A `{$wbEncrypted:1,envelope}` field wrapper, the only shape this module opens. */
 export interface WorkBuddyEncryptedField {
@@ -382,7 +404,9 @@ export function normalizeRegistryExecutable(value: string): string | undefined {
   // registry value naming the international app must not be rejected as "some
   // other product's binary" and sent on to be launched.
   const base = win32.basename(withoutIndex).toLowerCase()
-  if (!APP_EXECUTABLE_NAMES.some(name => name.toLowerCase() === base)) return undefined
+  // 版本化布局的注册表值可能直接指向 versions\<ver>\WorkBuddy-app.exe（#355），
+  // 它也必须当作合法目标，否则发现流程会在文件名校验这一步就把它丢掉。
+  if (!VERSIONED_EXECUTABLE_NAMES.some(name => name.toLowerCase() === base)) return undefined
   return withoutIndex
 }
 
@@ -612,15 +636,22 @@ export function findWorkbuddyAppExecutableWithSource(
     }
     // `env` is reported separately because the user set it deliberately: a
     // hand-set override is the answer to "why is it using THAT binary?", and
-    // reporting it as a default-layout hit would hide the override.
+    // reporting it as a default-layout hit would hide the override. A manual
+    // override is left UNCORRECTED (#355): if the user pointed at a stub, doctor
+    // must say so rather than silently substituting a different binary.
     const isEnv = fromEnv !== undefined && fromEnv !== '' && candidate === fromEnv
-    return { executable: candidate, source: isEnv ? 'env' : 'default-layout' }
+    return {
+      executable: isEnv ? candidate : correctVersionedExecutable(platform, candidate),
+      source: isEnv ? 'env' : 'default-layout',
+    }
   }
   if (platform === 'win32') {
     const fromRegistry = readRegistryAppPath()
     if (fromRegistry !== undefined) {
       try {
-        if (existsSync(fromRegistry)) return { executable: fromRegistry, source: 'registry' }
+        if (existsSync(fromRegistry)) {
+          return { executable: correctVersionedExecutable(platform, fromRegistry), source: 'registry' }
+        }
       } catch {
         // Unreadable: fall through.
       }
@@ -644,7 +675,7 @@ export function findWorkbuddyAppExecutable(
 ): string | undefined {
   for (const candidate of workbuddyAppExecutableCandidates(platform, home, env)) {
     try {
-      if (existsSync(candidate)) return candidate
+      if (existsSync(candidate)) return correctVersionedExecutable(platform, candidate)
     } catch {
       // Unreadable candidate: try the next one.
     }
@@ -664,7 +695,7 @@ export function findWorkbuddyAppExecutable(
     const fromRegistry = readRegistryAppPath()
     if (fromRegistry !== undefined) {
       try {
-        if (existsSync(fromRegistry)) return fromRegistry
+        if (existsSync(fromRegistry)) return correctVersionedExecutable(platform, fromRegistry)
       } catch {
         // Unreadable: fall through to undefined.
       }

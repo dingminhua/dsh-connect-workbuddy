@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { join, posix } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 
 /**
  * 「这个进程能使用哪些外部安装、该用哪个运行时执行它们」的唯一解析点（issue #334）。
@@ -33,6 +33,71 @@ import { join, posix } from 'node:path'
 
 /** Windows 桌面端可能使用的可执行文件名，按优先级排列。 */
 export const APP_EXECUTABLE_NAMES: readonly string[] = ['WorkBuddy.exe', 'WorkBuddyAI.exe']
+
+/**
+ * WorkBuddy 5.12.x 的 Windows 版本化安装布局（issue #355）。
+ *
+ * 安装根目录的 `WorkBuddy.exe` 这时只是一个约 0.5 MB 的 .NET 引导器（stub），
+ * 真正的 Electron 本体（约 196 MB）在 `versions\<ver>\WorkBuddy-app.exe`。注册表
+ * 的 `DisplayIcon` 仍指向根目录的 stub，文件名校验也会通过，于是发现流程会命中
+ * 一个「存在但解不出密钥」的二进制——静默失败成「没登录」。
+ *
+ * 判据是「旁边有没有 `resources\app.asar`」：真本体旁边有，stub 没有。命中 stub
+ * 时从系统自己写的两个文件解析版本（不猜）：
+ *   - `activation.record`：逐行格式，第 4 行是当前健康版本号；
+ *   - `versions\*\.versioned-layout-complete.json`：`{ version, executable }`。
+ * 两者都试，先得到可用路径者胜出。
+ *
+ * 所有 IO 都注入，测试不依赖本机是否装了 WorkBuddy（RELEASING.md §2.5）。
+ */
+export interface VersionedExecutableProbe {
+  readonly exists: (path: string) => boolean
+  readonly readFile?: (path: string) => string | undefined
+  readonly readDir?: (path: string) => readonly string[]
+}
+
+/** 把可能的 stub 路径校正为版本化布局里的真 Electron 本体；非 stub 原样返回。 */
+export function resolveVersionedWindowsExecutable(
+  executable: string,
+  probe: VersionedExecutableProbe,
+): string | undefined {
+  const install = win32.dirname(executable)
+  // 真本体旁边就有 asar——不是 stub，无需校正。
+  if (probe.exists(win32.join(install, 'resources', 'app.asar'))) return executable
+  const versionsDir = win32.join(install, 'versions')
+
+  // 路线一：activation.record 的第 4 行是健康版本号。
+  const record = probe.readFile?.(win32.join(install, 'activation.record'))
+  if (record !== undefined) {
+    const version = record.split(/\r?\n/u)[3]?.trim()
+    if (version !== undefined && /^\d[\w.\-+]*$/u.test(version)) {
+      for (const name of VERSIONED_EXECUTABLE_NAMES) {
+        const candidate = win32.join(versionsDir, version, name)
+        if (probe.exists(candidate)) return candidate
+      }
+    }
+  }
+
+  // 路线二：枚举 versions\*\.versioned-layout-complete.json 读 version + executable。
+  for (const entry of probe.readDir?.(versionsDir) ?? []) {
+    const layout = probe.readFile?.(win32.join(versionsDir, entry, '.versioned-layout-complete.json'))
+    if (layout === undefined) continue
+    try {
+      const parsed = JSON.parse(layout) as { version?: unknown, executable?: unknown }
+      if (typeof parsed.version !== 'string' || typeof parsed.executable !== 'string') continue
+      const name = win32.basename(parsed.executable)
+      if (!VERSIONED_EXECUTABLE_NAMES.some(allowed => allowed.toLowerCase() === name.toLowerCase())) continue
+      const candidate = win32.join(versionsDir, parsed.version, name)
+      if (probe.exists(candidate)) return candidate
+    } catch {
+      // 坏的 layout 文件跳过，不影响另一条路线。
+    }
+  }
+  return undefined
+}
+
+/** 版本目录内真正可能是 Electron 本体的文件名。 */
+export const VERSIONED_EXECUTABLE_NAMES: readonly string[] = ['WorkBuddy-app.exe', ...APP_EXECUTABLE_NAMES]
 
 /**
  * `%LOCALAPPDATA%` 之下桌面端的安装子目录。

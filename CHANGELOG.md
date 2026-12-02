@@ -8,6 +8,14 @@ DSH 跑在 WSL 里、WorkBuddy 桌面端装在 Windows 宿主侧时，插件此�
 
 复核重点：worker 形状跟随宿主而非跑测试的机器（否则 Windows/macOS CI 必红）、`/proc/mounts` 的转义解码、发现→SDK 的 WSL 端到端链路，均有与宿主无关的守卫测试并做过变异验证。
 
+### Windows 5.12.x 版本化安装的引导器校正（#355）
+
+WorkBuddy 5.12.x 在 Windows 上把安装改成版本化布局：根目录的 `WorkBuddy.exe` 只是约 0.5 MB 的 .NET 引导器，Electron 真身（约 196 MB）在 `versions\<ver>\WorkBuddy-app.exe`，而注册表 `DisplayIcon` 仍指向引导器。原发现流程命中这个"存在但解不出密钥"的二进制，`doctor` 报 available，账号却读不出来——静默失败成"没登录"。
+
+修法：`resolveVersionedWindowsExecutable()` 以"旁边有没有 `resources\app.asar`"区分真本体与引导器；命中引导器时从系统自己写的 `activation.record`（第 4 行版本号）或 `versions\*\.versioned-layout-complete.json`（`version` + `executable`）解析真身。默认布局与注册表命中都校正，用户显式设的 `WORKBUDDY_APP_EXECUTABLE` 保持原样（doctor 如实报告来源）。版本化可执行文件名单纳入注册表文件名校验。
+
+**测试**：`tests/issue355-versioned-layout.spec.ts` 8 项（真本体原样、activation.record 路线、layout 路线、回退、无版本、非法 exe 名、注册表校验）；3 处变异（去掉 stub 检测、去掉版本解析、去掉名单校验对应断言）变红。
+
 ### README 改为总览 + 分章（#338）
 
 README 从 892 行精简为 126 行总览 + 导航，原详细说明按主题归档到 `docs/README/` 下 18 个分章文件（跨章节链接改指对应文件）。中文总览只留必要信息与文档索引；英文 README 保持完整单页版。站内链接 0 损坏。
