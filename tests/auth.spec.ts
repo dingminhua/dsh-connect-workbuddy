@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   authFileName,
@@ -197,16 +197,16 @@ describe('defaultDesktopAuthDirs', () => {
   it('uses XDG_CONFIG_HOME first on Linux, with the data dir appended', () => {
     const dirs = defaultDesktopAuthDirs('linux', '/home/test', { XDG_CONFIG_HOME: '/cfg', XDG_DATA_HOME: '/data' })
     expect(dirs).toEqual([
-      join('/cfg', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
-      join('/data', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      posix.join('/cfg', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      posix.join('/data', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ])
   })
 
   it('falls back to ~/.config then ~/.local/share on Linux when the XDG vars are unset', () => {
     const dirs = defaultDesktopAuthDirs('linux', '/home/test', {})
     expect(dirs).toEqual([
-      join('/home/test', '.config', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
-      join('/home/test', '.local', 'share', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      posix.join('/home/test', '.config', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      posix.join('/home/test', '.local', 'share', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ])
   })
 
@@ -215,14 +215,14 @@ describe('defaultDesktopAuthDirs', () => {
     // 相对路径 `CodeBuddyExtension/...`，扫的是进程 cwd。
     const dirs = defaultDesktopAuthDirs('linux', '/home/test', { XDG_CONFIG_HOME: ' ', XDG_DATA_HOME: '  ' })
     expect(dirs).toEqual([
-      join('/home/test', '.config', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
-      join('/home/test', '.local', 'share', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      posix.join('/home/test', '.config', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      posix.join('/home/test', '.local', 'share', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ])
   })
 
   it('uses the single Application Support path on macOS', () => {
     const dirs = defaultDesktopAuthDirs('darwin', '/Users/test', {})
-    expect(dirs).toEqual([join('/Users/test', 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')])
+    expect(dirs).toEqual([posix.join('/Users/test', 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')])
   })
 
   /**
