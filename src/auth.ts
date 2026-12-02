@@ -696,7 +696,7 @@ export function defaultDesktopAuthDirs(
   host: HostEnvironment = resolveHostEnvironment({ platform, env }),
 ): string[] {
   if (platform === 'darwin') {
-    return [join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
+    return [posix.join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
   }
   if (platform === 'win32') {
     const local = nonEmptyEnv(env['LOCALAPPDATA']) ?? join(home, 'AppData', 'Local')
@@ -743,11 +743,11 @@ export function defaultDesktopAuthDirs(
      *
      * 两个目录都不存在时与以前一致：扫不到，回落 `WORKBUDDY_AUTH_FILE`。
      */
-    const config = nonEmptyEnv(env['XDG_CONFIG_HOME']) ?? join(home, '.config')
-    const data = nonEmptyEnv(env['XDG_DATA_HOME']) ?? join(home, '.local', 'share')
+    const config = nonEmptyEnv(env['XDG_CONFIG_HOME']) ?? posix.join(home, '.config')
+    const data = nonEmptyEnv(env['XDG_DATA_HOME']) ?? posix.join(home, '.local', 'share')
     const dirs = [
-      join(config, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
-      join(data, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      posix.join(config, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      posix.join(data, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ]
     // WSL：桌面端在 Windows 侧，凭据也写在那边的 CodeBuddyExtension 目录里。
     // 非 WSL 时 `host` 是 native，这里追加的是空数组。

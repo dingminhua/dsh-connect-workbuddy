@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { join, posix, win32 } from 'node:path'
+import { posix, win32 } from 'node:path'
 
 /**
  * 「这个进程能使用哪些外部安装、该用哪个运行时执行它们」的唯一解析点（issue #334）。
@@ -212,13 +212,13 @@ export function windowsUserHomes(
   for (const { mount } of mounts) {
     let names: string[]
     try {
-      names = readDir(join(mount, 'Users'))
+      names = readDir(posix.join(mount, 'Users'))
     } catch {
       continue
     }
     for (const name of names) {
       if (SKIPPED_WINDOWS_USER_DIRS.has(name)) continue
-      homes.push(join(mount, 'Users', name))
+      homes.push(posix.join(mount, 'Users', name))
     }
   }
   return homes
@@ -238,7 +238,7 @@ export function createWslHostEnvironment(input: {
       const dirs: string[] = []
       for (const home of userHomes) {
         for (const base of ['Local', 'Roaming']) {
-          dirs.push(join(home, 'AppData', base, 'CodeBuddyExtension', 'Data', 'Public', 'auth'))
+          dirs.push(posix.join(home, 'AppData', base, 'CodeBuddyExtension', 'Data', 'Public', 'auth'))
         }
       }
       return dirs
@@ -249,16 +249,16 @@ export function createWslHostEnvironment(input: {
       for (const { mount } of driveMounts) {
         for (const programFiles of ['Program Files', 'Program Files (x86)']) {
           for (const name of APP_EXECUTABLE_NAMES) {
-            candidates.push(join(mount, programFiles, 'WorkBuddy', name))
-            candidates.push(join(mount, programFiles, 'WorkBuddyAI', name))
+            candidates.push(posix.join(mount, programFiles, 'WorkBuddy', name))
+            candidates.push(posix.join(mount, programFiles, 'WorkBuddyAI', name))
           }
         }
       }
       // 用户级安装：`%LOCALAPPDATA%\Programs\WorkBuddy\…`。
       for (const home of userHomes) {
-        const local = join(home, 'AppData', 'Local')
+        const local = posix.join(home, 'AppData', 'Local')
         for (const subdirectory of WINDOWS_APP_SUBDIRECTORIES) {
-          for (const name of APP_EXECUTABLE_NAMES) candidates.push(join(local, ...subdirectory, name))
+          for (const name of APP_EXECUTABLE_NAMES) candidates.push(posix.join(local, ...subdirectory, name))
         }
       }
       return candidates

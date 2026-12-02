@@ -8,6 +8,10 @@ DSH 跑在 WSL 里、WorkBuddy 桌面端装在 Windows 宿主侧时，插件此�
 
 复核重点：worker 形状跟随宿主而非跑测试的机器（否则 Windows/macOS CI 必红）、`/proc/mounts` 的转义解码、发现→SDK 的 WSL 端到端链路，均有与宿主无关的守卫测试并做过变异验证。
 
+### CI：windows-latest 路径分隔符回归（#334/#341 后续）
+
+#341 的 WSL 实现里，`createWslHostEnvironment()` 与 `defaultDesktopAuthDirs()` 处理 POSIX 数据路径（`/mnt/c/…`）时用了宿主 `join`——在 Windows runner 上产出 `\mnt\c\…`，使凭据目录、exe 候选与 SDK 发现全部静默降级为空，CI 的 windows-latest 腿连红三次；本地 macOS/Linux 的 `join` 恰好是 posix，测不出来。把这些位置改为 `posix.join`，并新增 `tests/path-shape-windows-ci.spec.ts`：用 `vi.mock` 把 `node:path.join` 伪造成 `win32.join`，让这类回归在任何平台都能本地抓住，不再依赖 CI 的 Windows 腿。
+
 ### Windows 5.12.x 版本化安装的引导器校正（#355）
 
 WorkBuddy 5.12.x 在 Windows 上把安装改成版本化布局：根目录的 `WorkBuddy.exe` 只是约 0.5 MB 的 .NET 引导器，Electron 真身（约 196 MB）在 `versions\<ver>\WorkBuddy-app.exe`，而注册表 `DisplayIcon` 仍指向引导器。原发现流程命中这个"存在但解不出密钥"的二进制，`doctor` 报 available，账号却读不出来——静默失败成"没登录"。
