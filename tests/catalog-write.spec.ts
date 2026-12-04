@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { healRegionsField, mergeRegionCatalog, writeRegionCatalog } from '../src/catalog-write.ts'
+import { healRegionsField, mergeRegionCatalog, writeRegionCatalog, writeRegionRepricedCatalog } from '../src/catalog-write.ts'
 import type { HostSettingsService } from '../src/catalog-write.ts'
 import type { WorkBuddyModelInfo } from '../src/catalog.ts'
 
@@ -249,5 +249,141 @@ describe('healRegionsField: the boot-time clean-up needs no upstream', () => {
       },
     }
     await expect(healRegionsField(service, 'workbuddy')).resolves.toBe(true)
+  })
+})
+
+/**
+ * Concurrent `regions` writes must not lose one another.
+ *
+ * Every writer here is a read-modify-write: `describe()` the authoritative field,
+ * merge ONE region into it, `mutate()` the whole field back. Two running at once
+ * both read the pre-write value, so the second overwrites the first — silently,
+ * with both calls resolving. The window predates the scheduled price refresh, but
+ * that feature made it reachable: it is armed at `apply` with a zero delay, so its
+ * write lands in the same turn as the startup repair's, for both regions.
+ *
+ * THE FIX IS NOT A RETRY. Serially re-running would need the caller to redo a
+ * merge whose inputs it no longer holds; queuing the writes removes the window
+ * instead. The service below makes the race deterministic by resolving
+ * `describe()` only after a tick, so unserialized writes WOULD interleave here.
+ */
+describe('writeRegionCatalog: concurrent writes are serialized', () => {
+  it('lets two overlapping region writes both land', async () => {
+    let field: Record<string, unknown> = { cn: { enabled: true }, global: { enabled: true } }
+    // Resolves only when the test says so, which is what makes the race
+    // deterministic: BOTH writes have already called `describe()` (and so hold
+    // the same pre-write value) before either `mutate()` lands.
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const service: HostSettingsService = {
+      describe: () => [{ ns: 'workbuddy', value: { regions: structuredClone(field) } }],
+      mutate: async (_ns, ops) => {
+        await gate
+        field = structuredClone(ops[0]?.value) as Record<string, unknown>
+      },
+    } as HostSettingsService
+
+    const cnRepair: WorkBuddyModelInfo[] = [{ id: 'glm-5.3', name: 'GLM', contextWindow: 1, maxTokens: 1 }]
+    const globalRepair: WorkBuddyModelInfo[] = [{ id: 'hy3', name: 'Hy3', contextWindow: 1, maxTokens: 1 }]
+    const both = Promise.all([
+      writeRegionCatalog(service, 'workbuddy', 'cn', cnRepair),
+      writeRegionCatalog(service, 'workbuddy', 'global', globalRepair),
+    ])
+    // Let the synchronous head of each write run (its `describe()`), then open
+    // the gate. Serialized, only ONE of them has reached `mutate()` by now.
+    await Promise.resolve()
+    release()
+    await both
+
+    // The lost update this pins: unserialized, the second value was built from
+    // the pre-write field, so ONE of the two repairs vanished.
+    expect((field['cn'] as Record<string, unknown>)['lastCatalog']).toEqual(cnRepair)
+    expect((field['global'] as Record<string, unknown>)['lastCatalog']).toEqual(globalRepair)
+  })
+
+  it('keeps the queue running after a write rejects', async () => {
+    // A failed write must not wedge every later one. Without the swallowed copy
+    // on the chain, the next caller's `.then()` would inherit this rejection.
+    let attempts = 0
+    const service: HostSettingsService = {
+      describe: () => [{ ns: 'workbuddy', value: { regions: { cn: { enabled: true } } } }],
+      mutate: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('locked file')
+      },
+    } as HostSettingsService
+
+    await expect(writeRegionCatalog(service, 'workbuddy', 'cn', repair)).rejects.toThrow('locked file')
+    // The next write still runs and succeeds.
+    await expect(writeRegionCatalog(service, 'workbuddy', 'cn', repair)).resolves.toBe(true)
+    expect(attempts).toBe(2)
+  })
+})
+
+describe('writeRegionRepricedCatalog: reprice reads under the SAME lock as the write (#336 P1)', () => {
+  const model = (id: string, multiplier: number): WorkBuddyModelInfo => ({
+    id, name: id, contextWindow: 100, maxTokens: 50, creditMultiplier: multiplier,
+  })
+
+  it('a startup repair landing before the queued reprice does not lose its new model', async () => {
+    // Timeline that used to drop `b`:
+    //   saved = [a@1]
+    //   startup repair write [a,b] is enqueued and mid-flight
+    //   timer reprice is enqueued, having read the STALE [a] before enqueue
+    //   repair lands [a,b]; stale reprice then overwrites with [a'] — b gone.
+    // With the fix the reprice re-reads [a,b] INSIDE the lock, so b survives.
+    let regions: Record<string, unknown> = {
+      cn: { enabled: true, lastCatalog: [model('a', 1)] },
+    }
+    let gateOpen!: () => void
+    const gate = new Promise<void>(resolve => { gateOpen = resolve })
+    let mutateCount = 0
+
+    const service: HostSettingsService = {
+      describe: () => [{ ns: 'workbuddy', value: sectionOf(regions) }],
+      mutate: async (_ns, ops) => {
+        mutateCount += 1
+        if (mutateCount === 1) await gate  // hold the startup repair mid-flight
+        const value = (ops[0]?.value) as Record<string, unknown>
+        regions = value
+      },
+    }
+
+    // 1. Startup repair adds model b — enqueued, but its mutate is held at the gate.
+    const repairDone = writeRegionCatalog(service, 'workbuddy', 'cn', [
+      model('a', 1), model('b', 1),
+    ])
+    // Let the repair's describe() + enqueue happen, then it blocks on mutate.
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // 2. Timer reprice is enqueued while the repair is in flight. It carries only
+    //    the LIVE prices, never a precomputed stale catalog — that is the fix.
+    const repriceDone = writeRegionRepricedCatalog(service, 'workbuddy', 'cn', [
+      model('a', 0.5), model('b', 0.5),
+    ])
+
+    // 3. Repair lands, then the queued reprice runs against the NEW [a,b].
+    gateOpen()
+    const changed = await repriceDone
+    await repairDone
+
+    const finalCatalog = (regions['cn'] as { lastCatalog: WorkBuddyModelInfo[] })['lastCatalog']
+    expect(finalCatalog.map(m => m.id)).toEqual(['a', 'b'])
+    expect(changed).toBe(2)
+    expect(mutateCount).toBe(2)
+  })
+
+  it('is a no write when nothing repriced, even with a pending write in the chain', async () => {
+    let writes = 0
+    const service: HostSettingsService = {
+      describe: () => [{ ns: 'workbuddy', value: sectionOf({
+        cn: { enabled: true, lastCatalog: [model('a', 1)] },
+      }) }],
+      mutate: async () => { writes += 1 },
+    }
+    const changed = await writeRegionRepricedCatalog(service, 'workbuddy', 'cn', [model('a', 1)])
+    expect(changed).toBeUndefined()
+    expect(writes).toBe(0)
   })
 })

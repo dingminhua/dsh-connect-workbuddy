@@ -34,6 +34,7 @@ import type { WorkBuddyBusyLevel } from './busy.ts'
 import type { WorkBuddyModelInfo } from './catalog.ts'
 import { applyContextBudgets } from './catalog.ts'
 import { isUnconfiguredFallbackSnapshot } from './catalog-sync.ts'
+import { serializeRegionWrite } from './catalog-write.ts'
 import { resolveCredentialRecovery } from './credential-recovery.ts'
 // Live binding only: `Config` is referenced inside request-time function
 // bodies, never at module top level, so the index<->web-status cycle is safe.
@@ -65,6 +66,7 @@ import {
   WORKBUDDY_CHECKIN_PATH,
   WORKBUDDY_MEDIA_MODELS_PATH,
   WORKBUDDY_MODELS_REFRESH_PATH,
+  WORKBUDDY_MULTIPLIERS_REFRESH_PATH,
   WORKBUDDY_OAUTH_PATH,
   WORKBUDDY_BENEFIT_CLAIM_PATH,
   WORKBUDDY_CLI_LIVE_PATH,
@@ -89,6 +91,7 @@ import type {
   WorkBuddyWebAccountCredit,
   WorkBuddyWebAutoCheckinToday,
   WorkBuddyWebGrowthToday,
+  WorkBuddyWebMultiplierRefresh,
   WorkBuddyWebCredits,
   WorkBuddyWebPool,
   WorkBuddyWebPoolAccount,
@@ -107,6 +110,7 @@ export {
   WORKBUDDY_CHECKIN_PATH,
   WORKBUDDY_MEDIA_MODELS_PATH,
   WORKBUDDY_MODELS_REFRESH_PATH,
+  WORKBUDDY_MULTIPLIERS_REFRESH_PATH,
   WORKBUDDY_OAUTH_PATH,
   WORKBUDDY_POOL_PATH,
   WORKBUDDY_PROBE_PATH,
@@ -184,6 +188,39 @@ export interface WorkBuddyStatusRouteOptions {
    * the user sees a real error instead of a stale list that looks refreshed.
    */
   persistModels?(region: WorkBuddyRegion, read: WorkBuddyCatalogRead): Promise<void>
+  /**
+   * Re-read the upstream PRICES for this region and apply them to the models it
+   * already has, answering how many saved rows changed and whether the read was
+   * partial.
+   *
+   * THE NARROW SIBLING OF {@link persistModels}, and the difference is the whole
+   * contract: that one answers "what does the upstream offer now" and may add
+   * and withdraw rows, this one answers "what do my models cost now" and must
+   * never change availability. A scheduled job pointed at the other one would
+   * rewrite the user's roster on a timer.
+   *
+   * Optional: absent means the route answers 503 rather than half-performing,
+   * the same contract as {@link persistModels}.
+   */
+  refreshMultipliers?(region: WorkBuddyRegion): Promise<{ readonly changed: number, readonly degraded: boolean }>
+  /**
+   * What the last price refresh did for this region, when the feature is on.
+   *
+   * Optional so a Host built before the feature keeps serving: its absence then
+   * reads as "nothing to report", which the card renders as no status line —
+   * never as "ran and changed nothing".
+   */
+  multiplierRefreshState?(region: WorkBuddyRegion): WorkBuddyWebMultiplierRefresh | undefined
+  /**
+   * Whether this region runs the scheduled price refresh (opt-out).
+   *
+   * Carried on the Host's answer for the same measured reason as
+   * {@link showCreditsInMainUi}: the card renders the switch and this
+   * namespace's browser settings mirror goes stale on affected deployments.
+   */
+  autoRefreshMultipliers?(region: WorkBuddyRegion): boolean
+  /** The chosen interval, in hours. Absent reads as the 6-hour default. */
+  multiplierRefreshHours?(region: WorkBuddyRegion): number
   /**
    * Whether the requested region's model directory is a PARTIAL answer
    * (issue #288) — one product document was refused and the other one
@@ -1355,6 +1392,51 @@ async function liveFigures(
 }
 
 /**
+ * The price-refresh controls and the last run's outcome, as document fields.
+ *
+ * ONE BUILDER because the document has THREE exits (the signed-in path, the
+ * "a sign-in landed mid-scan" early return, and the credential-failure early
+ * return) and every one of them must carry these fields. They used to be
+ * assembled only at the bottom of the signed-in path, so a signed-out region —
+ * the exact region whose `paused: 'signed-out'` state this feature exists to
+ * explain — got no fields at all and the card could not say anything.
+ *
+ * ON THE HOST'S ANSWER rather than the browser settings mirror, for the same
+ * measured reason the credit switches are: that mirror is documented as stale
+ * for this namespace on affected deployments, and a checkbox rendering a stale
+ * value would let the user believe a background job was off while it ran.
+ *
+ * THESE BELONG TO THE REGION DOCUMENT, NOT THE POOL BLOCK. They shipped inside
+ * `workBuddyWebPool()`'s return value once, which lands under `status.pool.*`
+ * while the card reads them off the top level (`'autoRefreshMultipliers' in
+ * status`). Nothing type-checked that, because a spread contributes no
+ * excess-property check: the card simply never saw them, so the status line
+ * could not render and the switch fell back to the stale mirror this placement
+ * was meant to avoid. They are also independent of the pool: a Host without
+ * `deps.pool` still has a price refresh, so hanging them off the pool would hide
+ * the controls there.
+ */
+function multiplierScheduleOf(
+  deps: WorkBuddyStatusRouteOptions,
+  region: WorkBuddyRegion,
+): {
+  autoRefreshMultipliers?: boolean
+  multiplierRefreshHours?: number
+  multiplierRefresh?: WorkBuddyWebMultiplierRefresh
+} {
+  const state = deps.multiplierRefreshState?.(region)
+  return {
+    ...deps.autoRefreshMultipliers === undefined
+      ? {}
+      : { autoRefreshMultipliers: deps.autoRefreshMultipliers(region) },
+    ...deps.multiplierRefreshHours === undefined
+      ? {}
+      : { multiplierRefreshHours: deps.multiplierRefreshHours(region) },
+    ...state === undefined ? {} : { multiplierRefresh: state },
+  }
+}
+
+/**
  * Assemble one region's card document. `region` is the tab the card is on;
  * the region-scoped store already answers with only that region's accounts,
  * so the document's model slots and account list are that region's by
@@ -1440,6 +1522,15 @@ export async function workBuddyWebStatus(
   // The LIVE load levels, beside the model list rather than inside it: the
   // card's list is the SAVED roster, and a saved roster has no load level.
   const busyLevels = deps.busyLevels?.(region) ?? {}
+  // Read ONCE here, above the branch that follows, because BOTH the signed-in
+  // document and the signed-out early returns need it.
+  //
+  // That was the defect this placement fixes: the price-refresh fields were only
+  // assembled at the bottom of the signed-in path, and a region nobody signed in
+  // to returns from `store.status()` far above it — so the very state that says
+  // "skipped, not signed in" was the one the card could never see, and the fix
+  // for the red line was invisible on the exact region that produced it.
+  const multiplierSchedule = multiplierScheduleOf(deps, region)
   // Whether the model directory is a PARTIAL answer (issue #288): one product
   // document was refused and the other one answered. The card shows it as a
   // notice, so the user can tell a short directory from a failed read.
@@ -1457,7 +1548,27 @@ export async function workBuddyWebStatus(
     // is only reachable when a sign-in landed between the two calls. A
     // credential just appeared: there is nothing to diagnose, and a list of
     // failed probe paths would contradict what the user is looking at.
-    return { status: 'signed-out', accounts: [], selectionExplicit, enabled, showCreditsInMainUi, showNewModelsInMainUi, imageToolEnabled, videoToolEnabled, preferredVideoModels, preferredImageModel, cliBridgeEnabled, sidebarPanelEnabled, webSearchEnabled, pollIntervalMs, cliBridgeModel, cliBridgeEffort, cliBridgeRegionOrder, busyLevels }
+    return {
+      status: 'signed-out',
+      accounts: [],
+      selectionExplicit,
+      enabled,
+      showCreditsInMainUi,
+      showNewModelsInMainUi,
+      imageToolEnabled,
+      videoToolEnabled,
+      preferredVideoModels,
+      preferredImageModel,
+      cliBridgeEnabled,
+      sidebarPanelEnabled,
+      webSearchEnabled,
+      pollIntervalMs,
+      cliBridgeModel,
+      cliBridgeEffort,
+      cliBridgeRegionOrder,
+      busyLevels,
+      ...multiplierSchedule,
+    }
   }
   let credential
   try {
@@ -1529,6 +1640,11 @@ export async function workBuddyWebStatus(
       // sign-ins DO exist (the orphaned-saved-id case), the card already has
       // the right advice and a list of failed paths would bury it.
       ...webAccounts.length === 0 ? await searchedPaths(store) : {},
+      // The price-refresh controls and last-run state travel on a signed-out
+      // document too: this is the branch that carries `paused: 'signed-out'`,
+      // and a card that could not see it would show nothing at all on the region
+      // it was written for.
+      ...multiplierSchedule,
     }
   }
   // Only user-facing identity and expiry cross to the browser. Token material
@@ -1632,6 +1748,7 @@ export async function workBuddyWebStatus(
       ...rosterSeen.versionNote === undefined ? {} : { rosterSeenVersionNote: rosterSeen.versionNote },
     },
     ...figures,
+    ...multiplierSchedule,
     // The pool is assembled last and never allowed to fail the document: it is
     // an enhancement, and a credits read that failed inside it must not take
     // the whole status route down with it (the card would then show nothing at
@@ -2182,6 +2299,26 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       })
     })
     endpointRegion({
+      path: WORKBUDDY_MULTIPLIERS_REFRESH_PATH,
+      method: 'POST',
+      // Same contract as the full refresh above, and for the same reason: a
+      // press that cannot be recorded is not a refresh. `refreshMultipliers` is
+      // the dep that owns both the read AND the write, so it is the only thing
+      // this route needs to exist.
+      ready: res => deps.refreshMultipliers === undefined
+        ? (json(res, 503, { error: 'multiplier refresh unavailable' }), false)
+        : true,
+    }, async (_req, res, region) => {
+      // POST rather than GET even though it only reads the upstream: it WRITES
+      // the repriced directory, so a GET would be a cacheable request with a
+      // side effect.
+      const result = await deps.refreshMultipliers!(region)
+      // `changed` is answered, not inferred: 0 is the useful "already current"
+      // answer, and the card shows it as such. `degraded` rides along so a
+      // partial read is reported as partial instead of as a full refresh.
+      json(res, 200, { changed: result.changed, degraded: result.degraded })
+    })
+    endpointRegion({
       path: WORKBUDDY_MEDIA_MODELS_PATH,
       method: 'POST',
       ready: res => deps.mediaModels !== undefined
@@ -2495,130 +2632,144 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
             && !(typeof field === 'string' && UPSTREAM_SWITCH_FIELDS.has(field))) {
             return json(res, 400, { error: 'field must be regions, accounts, cliBridge, usageIdentity, keepPromptLast, extraInjectedPrefixes, sessionTitle, dropForeignThinking, dropAllThinking, channelRejectContinue, sidebarPanel or webSearch' })
           }
-          const rows = settings.describe()
-          const row = rows.find((r: any) => String(r.ns).includes('workbuddy'))
-          if (row === undefined) return json(res, 503, { error: 'workbuddy namespace missing from describe()' })
-          // `row.value` is the settings service's resolved config, where a
-          // volatile field (regions / accounts) is a `{get(): T}` LIVE
-          // reference, not the plain object it looks like. Spreading that
-          // object leaks the reference function into the write payload —
-          // `{ ...{ get(){} } }` is `{ get: <function> }` — and the strict
-          // JSON-compatibility check on mutate then rejects the save with
-          // "found a function at $.ops[0].value.get". Deep-unwrap first so the
-          // merge never carries a function.
+          // EVERY field write goes through the `regions`-field write chain.
           //
-          // `regions` goes through `regionsMapOf` instead: it unwraps the same
-          // reference and additionally drops the sibling-field copies an older
-          // build wrote into the field (the "restart reset" report). Merging
-          // onto the RAW field would carry `accounts` / `cliBridge` / a nested
-          // `regions` copy back into every save — the document would never get
-          // clean even after the writer that produced the wreckage was fixed.
-          const current = field === 'regions'
-            ? regionsMapOf(row.value?.[field])
-            : unwrapVolatileDeep(row.value?.[field] ?? {}) as Record<string, unknown>
-          // Same narrowing for the posted value: a browser bundle from an
-          // earlier build still sends the dirty map as its merge base.
-          const incoming = field === 'regions'
-            ? regionsMapOf(body.value)
-            : (body.value ?? {}) as Record<string, unknown>
-          if (field === 'cliBridge') {
-            if (!isPlainRecord(incoming)) return json(res, 400, { error: 'cliBridge value must be an object' })
-            const mergedBridge = nextCliBridgeSettings(current, incoming)
-            await settings.mutate(row.ns, [{ op: 'set', path: [field], value: mergedBridge }], undefined)
-            // Answer the committed block, so the card can mirror the truth
-            // instead of re-deriving it from its (documented-stale) mirror.
-            return json(res, 200, { ok: true, value: mergedBridge })
-          }
-          // The upstream-identity switches, written as their OWN top-level
-          // fields (`usageIdentity` / `keepPromptLast` / `extraInjectedPrefixes`
-          // / `sessionTitle`). No wrapper bag and no merge base: each is a
-          // complete, independent scalar, so `set` on its own path is exactly
-          // what the schema declares and cannot clobber a sibling.
-          if (UPSTREAM_SWITCH_FIELDS.has(field)) {
-            await settings.mutate(row.ns, [{ op: 'set', path: [field], value: body.value }], undefined)
-            return json(res, 200, { ok: true, value: { [field]: body.value } })
-          }
-          // Merge TWO levels, and the second level is what stops a save from
-          // DELETING data.
+          // `regions` is a read-modify-write of one document, and this endpoint
+          // is its BUSIEST writer. It used to be the one left outside the queue
+          // (`src/catalog-write.ts`), so a save that read the document while a
+          // scheduled reprice was in flight could `mutate()` the pre-reprice
+          // bytes back over it — the price refresh would appear to have done
+          // nothing, and only on a save that overlapped it.
           //
-          // Level 1 (keys of the field) keeps sibling regions alive.
-          //
-          // Level 2 (keys of a touched region's slot) exists because the client
-          // can only send the slot it knows, and its settings mirror is
-          // explicitly documented as unreliable for this namespace (a write made
-          // through this very endpoint does not refresh it, and on 0.1.7 it can
-          // stay stale outright). A one-level `{ ...current, ...incoming }`
-          // replaces the WHOLE region slot with whatever the client happened to
-          // hold, so every field it did not mention is dropped. Measured on a
-          // real Windows profile: saving pool preferences posted `{ cn: { pool } }`,
-          // which deleted `cn.lastCatalog` (a ~6 KB model directory),
-          // `enabledModelIds`, `contextBudgets` and `enabled`. The card then
-          // resolved the saved target model against the STATIC fallback catalog,
-          // which does not contain it, and reported the model as withdrawn
-          // ("已下架") with testing disabled — a save that silently destroyed
-          // settings while reporting success.
-          //
-          // Only OMITTED keys are preserved: a field the client does send still
-          // wins, including an explicit empty array, so clearing a selection
-          // remains possible. Deliberately not deeper than the slot: a nested
-          // map such as `contextBudgets` is sent whole by its owner, and
-          // recursing further would make it impossible to remove an entry.
-          const merged: Record<string, unknown> = { ...current }
-          for (const [key, slot] of Object.entries(incoming)) {
-            const prior = current[key]
-            merged[key] = isPlainRecord(prior) && isPlainRecord(slot)
-              ? { ...prior, ...slot }
-              : slot
-          }
-          // A region slot must never be persisted without a model directory
-          // (issue #32). The merge above preserves an OMITTED `lastCatalog`, but
-          // it cannot invent one: on a profile where no write ever succeeded yet
-          // (`current` has no `cn` key at all), a partial payload such as
-          // `{cn:{imageModelIds:[]}}` created a slot with NO `lastCatalog`, and
-          // the read side then resolved that slot against the STATIC roster and
-          // overwrote the live catalog — silently deleting the user's in-use
-          // model. Seeding the directory from what this region is CURRENTLY
-          // serving keeps the first save complete, and only applies when the
-          // slot genuinely has no directory of its own: an explicit array from
-          // the caller still wins, including an empty one.
-          if (field === 'regions') {
-            // Only regions this payload actually touches: seeding a sibling the
-            // caller never mentioned would write fields the save was not about.
-            for (const key of Object.keys(incoming)) {
-              const slot = merged[key]
-              if (!isPlainRecord(slot) || key !== 'cn' && key !== 'global') continue
-              if (Array.isArray(slot.lastCatalog) && slot.lastCatalog.length > 0) continue
-              // The live roster, not `discoverModels`: a save must not depend on
-              // an upstream round-trip (and must not fail because one is down),
-              // and `displayModels` already prefers the live directory.
-              const live = deps.displayModels(key as WorkBuddyRegion)
-              if (live.length === 0) continue
-              // NEVER SEED THE STATIC FALLBACK TABLE (issue #114's root cause).
-              // `displayModels` falls back to that table whenever the upstream
-              // has not answered yet — and on a cold start, that is exactly the
-              // moment a first save happens. So the table was written into
-              // `lastCatalog` as if the user had chosen it, and the table
-              // declares NO `reasoning` block: every model in it published with
-              // `reasoning: false`, so the host offered only `Default` and
-              // `Off`. The card then saved that snapshot back, and the upstream's
-              // real tiers could never be learned — a closed loop.
-              //
-              // So a roster that IS the fallback table is not seeded. The slot
-              // simply keeps an empty directory, which the live roster fills
-              // as soon as it arrives (and `repairRegionCatalog` writes it
-              // down then).
-              if (isUnconfiguredFallbackSnapshot(live, key as WorkBuddyRegion)) continue
-              slot.lastCatalog = live
+          // The sibling branches (`cliBridge`, the upstream switches) carry no
+          // read-modify-write and need no place in the queue, but they share this
+          // `describe()` and are trivially cheap, so they ride along rather than
+          // growing a second code path with its own locking story.
+          return await serializeRegionWrite(async () => {
+            const rows = settings.describe()
+            const row = rows.find((r: any) => String(r.ns).includes('workbuddy'))
+            if (row === undefined) return json(res, 503, { error: 'workbuddy namespace missing from describe()' })
+            // `row.value` is the settings service's resolved config, where a
+            // volatile field (regions / accounts) is a `{get(): T}` LIVE
+            // reference, not the plain object it looks like. Spreading that
+            // object leaks the reference function into the write payload —
+            // `{ ...{ get(){} } }` is `{ get: <function> }` — and the strict
+            // JSON-compatibility check on mutate then rejects the save with
+            // "found a function at $.ops[0].value.get". Deep-unwrap first so the
+            // merge never carries a function.
+            //
+            // `regions` goes through `regionsMapOf` instead: it unwraps the same
+            // reference and additionally drops the sibling-field copies an older
+            // build wrote into the field (the "restart reset" report). Merging
+            // onto the RAW field would carry `accounts` / `cliBridge` / a nested
+            // `regions` copy back into every save — the document would never get
+            // clean even after the writer that produced the wreckage was fixed.
+            const current = field === 'regions'
+              ? regionsMapOf(row.value?.[field])
+              : unwrapVolatileDeep(row.value?.[field] ?? {}) as Record<string, unknown>
+            // Same narrowing for the posted value: a browser bundle from an
+            // earlier build still sends the dirty map as its merge base.
+            const incoming = field === 'regions'
+              ? regionsMapOf(body.value)
+              : (body.value ?? {}) as Record<string, unknown>
+            if (field === 'cliBridge') {
+              if (!isPlainRecord(incoming)) return json(res, 400, { error: 'cliBridge value must be an object' })
+              const mergedBridge = nextCliBridgeSettings(current, incoming)
+              await settings.mutate(row.ns, [{ op: 'set', path: [field], value: mergedBridge }], undefined)
+              // Answer the committed block, so the card can mirror the truth
+              // instead of re-deriving it from its (documented-stale) mirror.
+              return json(res, 200, { ok: true, value: mergedBridge })
             }
-          }
-          await settings.mutate(row.ns, [{ op: 'set', path: [field], value: merged }], undefined)
-          // Hand the AUTHORITATIVE merged field back to the caller. The client
-          // used to rebuild the field from its own browser mirror to refresh
-          // it, and on a scope that stores whatever it is handed that refresh
-          // WROTE THE STALE MIRROR BACK over this merge — deleting the sibling
-          // region the Host had just preserved. Returning the merged value lets
-          // the caller mirror the truth instead of re-deriving it.
-          return json(res, 200, { ok: true, value: merged })
+            // The upstream-identity switches, written as their OWN top-level
+            // fields (`usageIdentity` / `keepPromptLast` / `extraInjectedPrefixes`
+            // / `sessionTitle`). No wrapper bag and no merge base: each is a
+            // complete, independent scalar, so `set` on its own path is exactly
+            // what the schema declares and cannot clobber a sibling.
+            if (UPSTREAM_SWITCH_FIELDS.has(field)) {
+              await settings.mutate(row.ns, [{ op: 'set', path: [field], value: body.value }], undefined)
+              return json(res, 200, { ok: true, value: { [field]: body.value } })
+            }
+            // Merge TWO levels, and the second level is what stops a save from
+            // DELETING data.
+            //
+            // Level 1 (keys of the field) keeps sibling regions alive.
+            //
+            // Level 2 (keys of a touched region's slot) exists because the client
+            // can only send the slot it knows, and its settings mirror is
+            // explicitly documented as unreliable for this namespace (a write made
+            // through this very endpoint does not refresh it, and on 0.1.7 it can
+            // stay stale outright). A one-level `{ ...current, ...incoming }`
+            // replaces the WHOLE region slot with whatever the client happened to
+            // hold, so every field it did not mention is dropped. Measured on a
+            // real Windows profile: saving pool preferences posted `{ cn: { pool } }`,
+            // which deleted `cn.lastCatalog` (a ~6 KB model directory),
+            // `enabledModelIds`, `contextBudgets` and `enabled`. The card then
+            // resolved the saved target model against the STATIC fallback catalog,
+            // which does not contain it, and reported the model as withdrawn
+            // ("已下架") with testing disabled — a save that silently destroyed
+            // settings while reporting success.
+            //
+            // Only OMITTED keys are preserved: a field the client does send still
+            // wins, including an explicit empty array, so clearing a selection
+            // remains possible. Deliberately not deeper than the slot: a nested
+            // map such as `contextBudgets` is sent whole by its owner, and
+            // recursing further would make it impossible to remove an entry.
+            const merged: Record<string, unknown> = { ...current }
+            for (const [key, slot] of Object.entries(incoming)) {
+              const prior = current[key]
+              merged[key] = isPlainRecord(prior) && isPlainRecord(slot)
+                ? { ...prior, ...slot }
+                : slot
+            }          // A region slot must never be persisted without a model directory
+            // (issue #32). The merge above preserves an OMITTED `lastCatalog`, but
+            // it cannot invent one: on a profile where no write ever succeeded yet
+            // (`current` has no `cn` key at all), a partial payload such as
+            // `{cn:{imageModelIds:[]}}` created a slot with NO `lastCatalog`, and
+            // the read side then resolved that slot against the STATIC roster and
+            // overwrote the live catalog — silently deleting the user's in-use
+            // model. Seeding the directory from what this region is CURRENTLY
+            // serving keeps the first save complete, and only applies when the
+            // slot genuinely has no directory of its own: an explicit array from
+            // the caller still wins, including an empty one.
+            if (field === 'regions') {
+              // Only regions this payload actually touches: seeding a sibling the
+              // caller never mentioned would write fields the save was not about.
+              for (const key of Object.keys(incoming)) {
+                const slot = merged[key]
+                if (!isPlainRecord(slot) || key !== 'cn' && key !== 'global') continue
+                if (Array.isArray(slot.lastCatalog) && slot.lastCatalog.length > 0) continue
+                // The live roster, not `discoverModels`: a save must not depend on
+                // an upstream round-trip (and must not fail because one is down),
+                // and `displayModels` already prefers the live directory.
+                const live = deps.displayModels(key as WorkBuddyRegion)
+                if (live.length === 0) continue
+                // NEVER SEED THE STATIC FALLBACK TABLE (issue #114's root cause).
+                // `displayModels` falls back to that table whenever the upstream
+                // has not answered yet — and on a cold start, that is exactly the
+                // moment a first save happens. So the table was written into
+                // `lastCatalog` as if the user had chosen it, and the table
+                // declares NO `reasoning` block: every model in it published with
+                // `reasoning: false`, so the host offered only `Default` and
+                // `Off`. The card then saved that snapshot back, and the upstream's
+                // real tiers could never be learned — a closed loop.
+                //
+                // So a roster that IS the fallback table is not seeded. The slot
+                // simply keeps an empty directory, which the live roster fills
+                // as soon as it arrives (and `repairRegionCatalog` writes it
+                // down then).
+                if (isUnconfiguredFallbackSnapshot(live, key as WorkBuddyRegion)) continue
+                slot.lastCatalog = live
+              }
+            }
+            await settings.mutate(row.ns, [{ op: 'set', path: [field], value: merged }], undefined)
+            // Hand the AUTHORITATIVE merged field back to the caller. The client
+            // used to rebuild the field from its own browser mirror to refresh
+            // it, and on a scope that stores whatever it is handed that refresh
+            // WROTE THE STALE MIRROR BACK over this merge — deleting the sibling
+            // region the Host had just preserved. Returning the merged value lets
+            // the caller mirror the truth instead of re-deriving it.
+            return json(res, 200, { ok: true, value: merged })
+          })
         } catch (error: unknown) {
           const err = error as { name?: string, message?: string }
           return json(res, 500, { ok: false, errorName: err?.name ?? 'unknown', error: err?.message ?? String(error) })

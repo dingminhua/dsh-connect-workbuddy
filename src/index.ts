@@ -39,11 +39,25 @@ import {
   repairedCatalog,
   resolveRoster,
   rosterOfRead,
+  withLiveMultipliers,
 } from './catalog-sync.ts'
+import {
+  clampedRateLimitPauseMs,
+  emptyMultiplierRefreshState,
+  isMultiplierRefreshDue,
+  multiplierRefreshHoursOf,
+  multiplierRefreshIntervalMs,
+  multiplierRefreshFailed,
+  multiplierRefreshPaused,
+  multiplierRefreshSucceeded,
+  nextMultiplierRefreshDelayMs,
+  type MultiplierRefreshState,
+} from './multiplier-schedule.ts'
 import {
   clearRegionAccountSelection,
   healRegionsField,
   writeRegionCatalog,
+  writeRegionRepricedCatalog,
   type HostSettingsService,
 } from './catalog-write.ts'
 import { createAccountUsabilityProbe } from './credential-recovery.ts'
@@ -112,7 +126,7 @@ import type {
   BridgeToolsService,
 } from './cli-bridge/services.ts'
 import { recordBodyReport, type WorkBuddyUsageCounts } from './body-report.ts'
-import { cooldownOf, outcomeOfFailure, probeModel, redactUpstreamText, resolveProbeInputTokens } from './probe.ts'
+import { cooldownOf, outcomeOfFailure, parseUpstreamResetAt, probeModel, redactUpstreamText, resolveProbeInputTokens } from './probe.ts'
 import { measureTps } from './tps.ts'
 import type { UpstreamErrorKind, WorkBuddyCatalogRead } from './upstream.ts'
 import {
@@ -163,7 +177,7 @@ import type { GrowthCapability } from './growth-state-store.ts'
 import { createFileRosterSeenStore } from './roster-seen-store.ts'
 import type { RosterSeenStore } from './roster-seen-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { WorkBuddyUpstreamClient, APP_VERSION, knownRegionOf, regionOf, growthHostOf } from './upstream.ts'
+import { WorkBuddyUpstreamClient, APP_VERSION, knownRegionOf, regionOf, growthHostOf, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
@@ -310,6 +324,7 @@ import {
   WORKBUDDY_ACCOUNTS_REFRESH_PATH,
   WORKBUDDY_CHECKIN_PATH,
   WORKBUDDY_MODELS_REFRESH_PATH,
+  WORKBUDDY_MULTIPLIERS_REFRESH_PATH,
   WORKBUDDY_PROBE_PATH,
   WORKBUDDY_TPS_PATH,
   WORKBUDDY_REGION_PARAM,
@@ -337,6 +352,7 @@ import {
   type WorkBuddyWebCredits,
   type WorkBuddyWebGrowthToday,
   type WorkBuddyWebModel,
+  type WorkBuddyWebMultiplierRefresh,
   type WorkBuddyWebPackage,
   type WorkBuddyWebPoolExclusion,
   type WorkBuddyWebRegion,
@@ -353,6 +369,7 @@ export {
   WORKBUDDY_ACCOUNTS_REFRESH_PATH,
   WORKBUDDY_CHECKIN_PATH,
   WORKBUDDY_MODELS_REFRESH_PATH,
+  WORKBUDDY_MULTIPLIERS_REFRESH_PATH,
   WORKBUDDY_PROBE_PATH,
   WORKBUDDY_TPS_PATH,
   WORKBUDDY_REGION_PARAM,
@@ -431,6 +448,16 @@ export interface WorkBuddyRegionState {
    * row (see `syncRegionRegistration`).
    */
   enabled?: boolean
+  /**
+   * Whether this region re-reads the upstream prices on a timer (opt-OUT).
+   *
+   * Absent means ON. See `regionStateConfig`'s declaration for why this one is
+   * opt-out while every other background job here is opt-in: it is a free GET
+   * that changes nothing but the numbers already on screen.
+   */
+  autoRefreshMultipliers?: boolean
+  /** How often that refresh runs, in hours. Absent means 6. */
+  multiplierRefreshHours?: number
   /**
    * Whether this region's credit balance shows at the DSH sidebar foot.
    *
@@ -1056,6 +1083,41 @@ const regionStateConfig = z.object({
    * `×` in the sidebar, which is reachable exactly where the feature renders.
    */
   showCreditsInMainUi: z.boolean().default(true).description('Show this region\'s remaining credits at the DSH sidebar foot (opt-out; the line carries its own hide button)'),
+  /**
+   * Whether this region re-reads the upstream PRICES on a timer (opt-OUT).
+   *
+   * ON BY DEFAULT, and unlike every other background feature in this file that
+   * is the right default: this one sends a read-only GET that spends no credits,
+   * and its entire value is that it acts before the user notices a stale number.
+   * A user who never opens the card is exactly the one whose multipliers would
+   * otherwise stay frozen at whatever the last full refresh saw.
+   *
+   * WHY A STALE MULTIPLIER MATTERS is not cosmetic: the account pool picks its
+   * test target with `creditMultiplier === 0` (`src/account-pool.ts`), so a model
+   * that stopped being free is still treated as free and gets probed with real
+   * credits.
+   *
+   * It refreshes ONLY prices and promotions — never availability. See
+   * `withLiveMultipliers` for why that separation is load-bearing.
+   */
+  autoRefreshMultipliers: z.boolean().default(true).description("Re-read this region's model credit multipliers and promotion badges every few hours (opt-out). Read-only and free — it sends no chat request — and it never adds or removes a model, so the model list and your selection stay exactly as saved."),
+  /**
+   * How often that refresh runs, in HOURS, from a closed set.
+   *
+   * A closed set for the same reason as `pollIntervalMs`: this value decides
+   * upstream request volume, so the offered set IS the validation and the card's
+   * dropdown offers exactly these values. A hand-edited `0` would turn a
+   * background convenience into a poll.
+   */
+  multiplierRefreshHours: z.union([
+    z.const(1),
+    z.const(3),
+    z.const(6),
+    z.const(12),
+    z.const(24),
+  ])
+    .default(6)
+    .description('How often the automatic price refresh runs: 1, 3, 6 (default), 12 or 24 hours. It also runs once right after the harness starts. Ignored while autoRefreshMultipliers is off.'),
   /**
    * Whether the composer pill carries its "· N 新模型" segment (opt-IN, default
    * off).
@@ -2606,6 +2668,78 @@ export function apply(ctx: Context, config: Config): void {
     // class of bug being fixed here.
     await repairRegionCatalog(region, read.models, { strict: true })
   }
+
+  /**
+   * Re-read the upstream PRICES and apply them to what this region already has.
+   *
+   * THE DERIVATIVE OF A REFRESH, and the ONE implementation behind both callers:
+   * the card's "refresh now" button and the background timer. One entry point
+   * means the two cannot drift into answering different things.
+   *
+   * WHAT IT DOES NOT DO, and why that is the whole point: it never runs
+   * `repairRegionCatalog`, never merges a roster, and never writes the user's
+   * selection. {@link withLiveMultipliers} intersects the saved directory with
+   * the live answer and touches only `creditMultiplier` / `promos`, so a
+   * scheduled run cannot add a model to the picker, withdraw one the user is
+   * running, or clear a tick.
+   *
+   * A DEGRADED READ IS STILL APPLIED, deliberately. When one product document is
+   * refused (issue #288) the surviving one still publishes current prices for
+   * every row it carries, and applying those is strictly better than keeping stale
+   * ones. The models the refused document owned simply keep their saved values —
+   * `withLiveMultipliers` skips ids the answer does not mention — and the answer
+   * reports `degraded` so the card can say the refresh was partial instead of
+   * claiming a complete one.
+   *
+   * THE RUNTIME CATALOG IS REPRICED TOO, and only when it holds a LIVE roster.
+   * Re-deriving it from the saved directory would be wrong here: the runtime
+   * roster may legitimately hold rows the saved directory does not (a model the
+   * user never saved), and rebuilding it would withdraw them. Repricing it in
+   * place changes exactly the same two fields and no rows.
+   *
+   * @returns how many SAVED rows changed, and whether the answer was partial.
+   */
+  const refreshMultipliersFor = async (
+    region: WorkBuddyRegion,
+    signal?: AbortSignal,
+  ): Promise<{ readonly changed: number, readonly degraded: boolean }> => {
+    const read = await discoverModels(region, signal)
+    if (read.models.length === 0) return { changed: 0, degraded: read.degraded !== undefined }
+    // #336 P1: read + reprice + write happen under ONE region lock. Reading
+    // `saved` here and computing `repriced` before enqueuing used to race a
+    // startup repair: a newly added model could land between the read and the
+    // enqueued write, and the stale reprice would overwrite (drop) it.
+    // The writer now re-reads the latest catalog inside the lock and returns
+    // the actual changed count. Not `strict`: a scheduled refresh that could
+    // not persist has still repriced the running process — a settings-file
+    // problem must not fail a background tick.
+    let changed = 0
+    try {
+      changed = await writeRegionRepricedCatalog(hostSettings(), settingsNs, region, read.models) ?? 0
+    } catch (error: unknown) {
+      ctx.logger.warn(
+        `dsh-connect-workbuddy: could not save the ${region} repriced model directory`,
+        error,
+      )
+    }
+    const catalog = stacks[region].catalog
+    if (catalog.hasLiveRoster()) {
+      const runtime = catalog.current()
+      if (runtime.length > 0) {
+        const runtimeRepriced = withLiveMultipliers(runtime, read.models)
+        if (runtimeRepriced !== runtime) {
+          // `origin: 'derived'` — NOT `'upstream'`. This is a reprice of the
+          // roster already on screen, not a new upstream answer: it must not
+          // claim the roster is complete (a saved-only row is still in it) and
+          // must not clear a degradation an earlier read established. `derived`
+          // leaves both facts exactly as they were.
+          catalog.set(runtimeRepriced, 'derived')
+          invalidateCatalog()
+        }
+      }
+    }
+    return { changed, degraded: read.degraded !== undefined }
+  }
   /**
    * The region's MEDIA models, cached briefly for the card's read-only roster.
    *
@@ -3463,6 +3597,71 @@ export function apply(ctx: Context, config: Config): void {
     // card — which renders `displayModels()` — kept showing the saved
     // directory's prices while the reply carried the upstream's.
     persistModels: persistRefreshedModels,
+    /**
+     * The card's "refresh prices now" action, and the SAME function the
+     * background timer calls — one implementation, two entry points, so a manual
+     * press and a scheduled tick cannot answer differently.
+     *
+     * Reports what happened rather than throwing away the outcome: `changed` is
+     * how many saved rows were repriced (`0` — "the prices were already current"
+     * — is a real answer the card shows), and `degraded` marks a PARTIAL upstream
+     * answer (issue #288), where the rows the refused document published kept
+     * their saved values.
+     */
+    refreshMultipliers: async (region: WorkBuddyRegion) => {
+      const result = await refreshMultipliersFor(region)
+      // Record the manual run in the same state the timer maintains, so the
+      // card's "last refreshed" line reflects the press instead of claiming the
+      // last scheduled time. `multiplierRefreshSucceeded` rather than a literal
+      // so a manual press also CLEARS a backoff ladder and a 429 pause: the user
+      // just proved the upstream answers, and leaving the timer in a wait the
+      // evidence no longer supports would keep the schedule slower than reality.
+      multiplierState[region] = multiplierRefreshSucceeded(result.changed, result.degraded, Date.now())
+      return result
+    },
+    /**
+     * What the last price refresh did, for the card's status line.
+     *
+     * Answers from the runner's own memory, so the card never has to guess, and
+     * `undefined` when the switch is off or nothing has run yet — which the card
+     * renders as no status line rather than as "0 rows changed".
+     */
+    multiplierRefreshState: (region: WorkBuddyRegion) => {
+      if (!multiplierRefreshEnabled(region)) return undefined
+      const state = multiplierState[region]
+      if (state === undefined) return undefined
+      // A PAUSED region has no attempt to report, and that is the answer: the
+      // card gets `paused` alone instead of a fabricated timestamp. Without this
+      // branch the untouched `lastAttemptAtMs` would be absent and the whole
+      // state would vanish, leaving the user with no clue why prices stopped.
+      if (state.lastAttemptAtMs === undefined) {
+        return state.paused === undefined
+          ? undefined
+          : { changed: state.changed, degraded: state.degraded, paused: state.paused }
+      }
+      return {
+        lastAttemptAtMs: state.lastAttemptAtMs,
+        changed: state.changed,
+        degraded: state.degraded,
+        ...state.lastError === undefined ? {} : { lastError: state.lastError },
+        // Reported as an ABSOLUTE time rather than a remaining count, so the
+        // card's line does not need a clock of its own to stay right while the
+        // user watches it. `paused` rides along because the two states are
+        // mutually exclusive and the card prefers the specific one.
+        ...state.rateLimitedUntilMs === undefined ? {} : { rateLimitedUntilMs: state.rateLimitedUntilMs },
+        ...state.paused === undefined ? {} : { paused: state.paused },
+      }
+    },
+    /**
+     * The SAVED price-refresh choices, on the Host's answer.
+     *
+     * The card renders these controls, and this namespace's browser settings
+     * mirror goes stale on affected deployments — the same measured reason the
+     * credit switches travel here (see `showCreditsInMainUi`).
+     */
+    autoRefreshMultipliers: (region: WorkBuddyRegion) =>
+      regionStateOf(current(), region).autoRefreshMultipliers !== false,
+    multiplierRefreshHours: (region: WorkBuddyRegion) => multiplierRefreshHours(region),
     /**
      * Whether this region's directory is a PARTIAL answer (issue #288).
      *
@@ -5022,6 +5221,239 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => () => { stopAutoCheckin() })
 
   /* ---------------------------------------------------------------------- *
+   * Scheduled PRICE refresh: multipliers + promotion badges, per region.
+   *
+   * Same timer shape as auto check-in (a re-arming one-shot, because the delay
+   * changes with the user's interval and with the outcome of each tick), but a
+   * much simpler payload: the tick does ONE read-only GET and applies it to the
+   * rows already saved. Nothing spends credits, nothing adds or withdraws a
+   * model, and nothing writes the user's selection.
+   *
+   * WHY IT RUNS IMMEDIATELY AT STARTUP. `lastAttemptAtMs` starts absent, and
+   * `isMultiplierRefreshDue` answers "due" for that state — so the first tick
+   * fires at once. That is not redundant with the startup catalog read: the
+   * startup read is a FULL directory refresh whose result is the runtime
+   * catalog, while this is the narrow "reprice what is saved" answer whose
+   * outcome the card reports. The user asked for the prices to be current the
+   * moment the harness is, not six hours later.
+   *
+   * The state is IN MEMORY ONLY (`MultiplierRefreshState`): a restart
+   * necessarily re-reads anyway, so a persisted timestamp would only let a new
+   * process skip its own first refresh.
+   * ---------------------------------------------------------------------- */
+  const multiplierTimers: Partial<Record<WorkBuddyRegion, ReturnType<typeof setTimeout>>> = {}
+  const multiplierState: Partial<Record<WorkBuddyRegion, MultiplierRefreshState>> = {}
+  const multiplierRunning: Partial<Record<WorkBuddyRegion, boolean>> = {}
+  /**
+   * The interval the CURRENT timer was armed with.
+   *
+   * Needed because the tick reads the interval only when it runs: without this a
+   * user who went from 24h to 1h would keep waiting out the old 24 hours.
+   * Tracked per region because the two regions can hold different values.
+   */
+  const multiplierArmedHours: Partial<Record<WorkBuddyRegion, number>> = {}
+
+  /** Whether the user asked for the scheduled price refresh on this region. */
+  function multiplierRefreshEnabled(region: WorkBuddyRegion): boolean {
+    return regionStateOf(current(), region).autoRefreshMultipliers !== false
+  }
+
+  /** The interval the user chose, coerced onto the offered set. */
+  function multiplierRefreshHours(region: WorkBuddyRegion): number {
+    return multiplierRefreshHoursOf(regionStateOf(current(), region).multiplierRefreshHours)
+  }
+
+  /**
+   * One tick: decide, run, record, re-arm.
+   *
+   * Never throws — a background feature that could take down `apply` or a later
+   * tick over a disk or network error would be worse than not having it.
+   */
+  async function multiplierRefreshTick(region: WorkBuddyRegion): Promise<void> {
+    if (multiplierRunning[region] === true) return
+    multiplierRunning[region] = true
+    // THIS TIMER HAS ALREADY FIRED, so its handle is dead. Dropping it here —
+    // before any branch can return — is what keeps every exit path honest, and it
+    // is load-bearing rather than tidy: `syncMultiplierRefresh` treats a present
+    // handle as "a tick is already scheduled" and skips arming. A branch that
+    // returned without clearing it left a ghost behind, and the next switch-on
+    // then saw `multiplierTimers[region] !== undefined` and armed nothing at all —
+    // the timer never fired again for the rest of the session.
+    delete multiplierTimers[region]
+    delete multiplierArmedHours[region]
+    try {
+      // Read the switch EVERY tick, not once at `apply`: turning it off must
+      // stop the next tick, and the settings object is live.
+      //
+      // NEITHER DISARMING BRANCH RE-ARMS. `syncMultiplierRefresh` is the only
+      // thing that seeds a timer, and every switch that can reach these branches
+      // is volatile, so it runs again the moment the user changes one — which is
+      // the only event that could make another tick worth having. Re-arming here
+      // instead is what produced the 0 ms spin: the due-delay helper answers 0
+      // for a never-run state, so a region that was off before its FIRST tick
+      // kept resetting a zero-length timer.
+      if (!multiplierRefreshEnabled(region)) return
+      const hours = multiplierRefreshHours(region)
+      const state = multiplierState[region] ?? emptyMultiplierRefreshState()
+      if (!isMultiplierRefreshDue(state, hours, Date.now())) {
+        armMultiplierTimer(region, nextMultiplierRefreshDelayMs(state, hours, Date.now()))
+        return
+      }
+      // A switched-off region advertises nothing to price, and its route is
+      // withdrawn — the read would be pure waste. Nothing to re-arm either: see
+      // the note above.
+      if (!regionEnabled(current(), region)) return
+      // The first tick is armed at `apply`, which runs BEFORE the shim's
+      // listeners hold their port and before the credential store has scanned.
+      // Waiting here rather than failing means the startup refresh warms up
+      // instead of recording an error the card would show for six hours.
+      await stacks[region].shim.ready
+      // NOBODY SIGNED IN IS NOT A FAILURE. A region the user does not use still
+      // carries `enabled: true` by default, so every cycle would throw
+      // "no signed-in account" and the card would paint it red forever — the
+      // report that produced this branch. Asking `current()` first separates the
+      // two facts (`resolve()` throws for both "no account" and "the upstream
+      // refused"), and an ENCRYPTED credential file is deliberately NOT skipped
+      // here: that is a real problem the user must act on, and it surfaces from
+      // `resolve()` below through the ordinary error path.
+      const signedIn = await stacks[region].store.current() !== undefined
+      if (!signedIn) {
+        multiplierState[region] = multiplierRefreshPaused(state)
+        // A HEARTBEAT, not a re-arm for an attempt: nothing is owed, but the
+        // timer must come back or a later sign-in would never be noticed —
+        // credentials live in files, and a file appearing sends no
+        // `loader/volatile-update`. The normal interval keeps this at the
+        // cadence the user chose rather than adding a second clock.
+        armMultiplierTimer(region, multiplierRefreshIntervalMs(multiplierRefreshHours(region)))
+        return
+      }
+      const attemptedAt = Date.now()
+      let next: MultiplierRefreshState
+      try {
+        const result = await refreshMultipliersFor(region)
+        next = multiplierRefreshSucceeded(result.changed, result.degraded, Date.now())
+      } catch (error: unknown) {
+        // A FAILED ATTEMPT STILL COUNTS AS AN ATTEMPT, so the next one is a
+        // backoff step away instead of a spin. The reason rides along for the
+        // card.
+        //
+        // A 429 becomes a PAUSE rather than a backoff step: the upstream named a
+        // time in its response body, and guessing a shorter one would just ask
+        // again to be refused. `clampedRateLimitPauseMs` owns the bounds,
+        // including the case where the stated time is the MONTHLY quota reset
+        // weeks out.
+        next = multiplierRefreshFailed(
+          state,
+          error instanceof Error ? error.message : String(error),
+          Date.now(),
+          rateLimitPauseOf(error, attemptedAt, multiplierRefreshHours(region)),
+        )
+      }
+      multiplierState[region] = next
+      // RE-READ THE INTERVAL rather than reusing the one read at the top: this
+      // tick awaited a network read, and the user can change the interval while
+      // it is in flight. `armMultiplierTimer` records whatever it armed with, so
+      // arming on a stale value would make the next `syncMultiplierRefresh`
+      // believe the new interval was already in effect and leave it unapplied.
+      if (!multiplierRefreshEnabled(region)) return
+      armMultiplierTimer(region, nextMultiplierRefreshDelayMs(next, multiplierRefreshHours(region), Date.now()))
+    } catch (error: unknown) {
+      // A throw here is OUR fault (a settings read), not the upstream's: log it
+      // and re-arm on the default interval so one bad tick cannot stop the
+      // feature.
+      ctx.logger.warn(`dsh-connect-workbuddy: multiplier refresh tick failed (${region})`, error)
+      armMultiplierTimer(region, multiplierRefreshHoursOf(undefined) * 60 * 60_000)
+    } finally {
+      multiplierRunning[region] = false
+    }
+  }
+
+  /**
+   * How long a failed read should pause this region, when the upstream said.
+   *
+   * `undefined` for every failure that is not a 429 — a transport error, a
+   * refused document, an empty roster — so those fall to the ordinary backoff
+   * ladder. A 429 is different in kind: it is the upstream TELLING us when to
+   * come back, and `parseUpstreamResetAt` is the same reader the probe path uses
+   * for the identical body (`{"code":6004,"msg":"…将在 X 重置…"}`), so the two
+   * features cannot disagree about what the gateway said.
+   *
+   * The stated time is passed through `clampedRateLimitPauseMs` rather than used
+   * raw: this gateway's 429 body is also where the MONTHLY quota reset point can
+   * appear, and honouring that verbatim was the difference between "wait five
+   * minutes" and "wait until next month".
+   */
+  function rateLimitPauseOf(
+    error: unknown,
+    nowMs: number,
+    hours: number,
+  ): number | undefined {
+    if (!(error instanceof WorkBuddyUpstreamError) || error.status !== 429) return undefined
+    return clampedRateLimitPauseMs(
+      parseUpstreamResetAt(upstreamBodyOf(error)),
+      multiplierRefreshIntervalMs(hours),
+      nowMs,
+    )
+  }
+
+  /** Arm the next tick, replacing any pending one. */
+  function armMultiplierTimer(region: WorkBuddyRegion, delayMs: number): void {
+    const existing = multiplierTimers[region]
+    if (existing !== undefined) clearTimeout(existing)
+    const timer = setTimeout(() => { void multiplierRefreshTick(region) }, delayMs)
+    // A pending refresh must not hold the host process open.
+    timer.unref?.()
+    multiplierTimers[region] = timer
+    multiplierArmedHours[region] = multiplierRefreshHours(region)
+  }
+
+  /**
+   * Arm or disarm every region to match the saved switches.
+   *
+   * Called once at `apply` and again on every settings change, so flipping the
+   * switch or changing the interval takes effect without a restart. Disarming
+   * CLEARS the timer rather than leaving it to notice.
+   *
+   * AN INTERVAL CHANGE RE-ARMS. The tick reads the interval only when it runs,
+   * so a timer armed for 24 hours would honour the OLD value until it fired —
+   * switching from 24h to 1h would appear to do nothing for a day. Re-arming on
+   * the new interval is what makes the dropdown's effect immediate.
+   */
+  function syncMultiplierRefresh(): void {
+    for (const region of REGION_KEYS) {
+      if (multiplierRefreshEnabled(region)) {
+        const hours = multiplierRefreshHours(region)
+        if (multiplierTimers[region] === undefined) {
+          armMultiplierTimer(region, 0)
+          continue
+        }
+        if (multiplierArmedHours[region] !== hours) {
+          const state = multiplierState[region] ?? emptyMultiplierRefreshState()
+          armMultiplierTimer(region, nextMultiplierRefreshDelayMs(state, hours, Date.now()))
+        }
+        continue
+      }
+      stopMultiplierTimer(region)
+    }
+  }
+
+  /** Clear one region's pending tick, if any. */
+  function stopMultiplierTimer(region: WorkBuddyRegion): void {
+    const timer = multiplierTimers[region]
+    if (timer !== undefined) clearTimeout(timer)
+    delete multiplierTimers[region]
+    delete multiplierArmedHours[region]
+  }
+
+  /** Stop every timer; called on unload. */
+  function stopMultiplierRefresh(): void {
+    for (const region of REGION_KEYS) stopMultiplierTimer(region)
+  }
+
+  syncMultiplierRefresh()
+  ctx.effect(() => () => { stopMultiplierRefresh() })
+
+  /* ---------------------------------------------------------------------- *
    * Background growth tasks (issue #286): streak redeem + active-today.
    *
    * Same timer shape as auto-check-in, but keyed by (capability, region) so the
@@ -5269,6 +5701,9 @@ export function apply(ctx: Context, config: Config): void {
       // The two growth switches (issue #286) are volatile siblings; re-arm or
       // disarm their timers on the same update so a toggle takes effect at once.
       refreshGrowthSchedules()
+      // The price-refresh switch and its interval are volatile siblings of the
+      // same slot: turning either one changes when the next tick is armed.
+      syncMultiplierRefresh()
       // 总开关同样是 volatile：不重挂，所以预热链要在这里跟随，否则关着启动的
       // 进程打开开关后永远没有定时器（只有一次请求才偶尔取到 token）。
       syncDeviceSdk()

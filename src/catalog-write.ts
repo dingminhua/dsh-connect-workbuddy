@@ -45,6 +45,7 @@ import {
   regionsMapOf,
   unwrapVolatileDeep,
 } from './status-paths.ts'
+import { withLiveMultipliers } from './catalog-sync.ts'
 import type { WorkBuddyModelInfo } from './catalog.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 
@@ -59,6 +60,47 @@ import type { WorkBuddyRegion } from './upstream.ts'
 export interface HostSettingsService {
   describe(): readonly { ns: string; value?: unknown }[]
   mutate(ns: string, ops: readonly { op: 'set'; path: readonly string[]; value: unknown }[], expectedRevision?: number): Promise<void>
+}
+
+/**
+ * The `regions` field's writes, serialized.
+ *
+ * EVERY WRITER OF THIS FIELD IS A READ-MODIFY-WRITE: `describe()` the authoritative
+ * value, merge one region into it, `mutate()` the whole field back. Two of them
+ * running at once both read the pre-write value, so whichever lands second
+ * silently undoes the first — a lost update, with no error anywhere. That window
+ * was always there (the startup repair and the account-removal cleanup can
+ * overlap), but the scheduled price refresh made it easy to hit: it is armed at
+ * `apply` with a zero delay, so its `describe()` lands in the same tick as the
+ * startup repair's, on both regions.
+ *
+ * Chaining is the fix rather than `expectedRevision`: the CAS would need a retry
+ * loop around a merge that is already cheap, and these writes are rare (once a
+ * boot, once an interval). Serializing them costs nothing and removes the window
+ * entirely.
+ *
+ * Nothing is rejected down the chain: a failed write must not become the next
+ * one's failure, so the chain carries a swallowed copy while the real rejection
+ * still reaches the caller.
+ */
+let regionWrites: Promise<unknown> = Promise.resolve()
+
+/**
+ * Run one `regions`-field write after every write already queued.
+ *
+ * EXPORTED because the `__save` route is the other read-modify-write of this
+ * field, and it was the one left outside the chain: it `describe()`s the whole
+ * document, merges the posted slot, and `mutate()`s — so a save overlapping a
+ * scheduled reprice could put the pre-reprice directory bytes back. The window is
+ * the same one this chain was introduced for, and leaving the busier writer out
+ * of it fixed the symptom in the quiet path only.
+ *
+ * @param write The read-modify-write to serialize; its rejection is the caller's.
+ */
+export async function serializeRegionWrite<T>(write: () => Promise<T>): Promise<T> {
+  const run = regionWrites.then(write)
+  regionWrites = run.catch(() => undefined)
+  return await run
 }
 
 /**
@@ -106,12 +148,57 @@ export async function writeRegionCatalog(
   catalog: readonly WorkBuddyModelInfo[],
 ): Promise<boolean> {
   if (service === undefined) return false
-  const row = service.describe().find(entry => entry.ns === ns)
-  if (row === undefined) return false
-  const current = unwrapVolatileDeep(row.value ?? {}) as Record<string, unknown>
-  const next = mergeRegionCatalog(current, region, catalog)
-  await service.mutate(ns, [{ op: 'set', path: ['regions'], value: next }], undefined)
-  return true
+  return await serializeRegionWrite(async () => {
+    const row = service.describe().find(entry => entry.ns === ns)
+    if (row === undefined) return false
+    const current = unwrapVolatileDeep(row.value ?? {}) as Record<string, unknown>
+    const next = mergeRegionCatalog(current, region, catalog)
+    await service.mutate(ns, [{ op: 'set', path: ['regions'], value: next }], undefined)
+    return true
+  })
+}
+
+/**
+ * Reprice a region's saved catalog FROM WITHIN the region write lock (issue #336 P1).
+ *
+ * The timer used to read `saved` and compute `repriced` BEFORE enqueuing the
+ * write (`refreshMultipliersFor`), while the enqueued writer re-read the field
+ * inside the lock. A startup repair that added model `b` could land between
+ * those two reads: the timer's stale `[a]` would then overwrite `[a,b]` and
+ * silently DROP `b`. Reading + re-computing + writing under ONE lock removes
+ * the window — the reprice always starts from whatever the last writer landed.
+ *
+ * Returns the number of models whose multiplier/promos changed, or `undefined`
+ * when nothing changed (no write, no settings round-trip).
+ */
+export async function writeRegionRepricedCatalog(
+  service: HostSettingsService | undefined,
+  ns: string,
+  region: WorkBuddyRegion,
+  live: readonly WorkBuddyModelInfo[],
+): Promise<number | undefined> {
+  if (service === undefined) return undefined
+  return await serializeRegionWrite(async () => {
+    const row = service.describe().find(entry => entry.ns === ns)
+    if (row === undefined) return undefined
+    const current = unwrapVolatileDeep(row.value ?? {}) as Record<string, unknown>
+    const stored = regionsMapOf(current)[region]
+    const slot = typeof stored === 'object' && stored !== null && !Array.isArray(stored)
+      ? stored as Record<string, unknown>
+      : {}
+    const saved = Array.isArray(slot['lastCatalog'])
+      ? slot['lastCatalog'] as WorkBuddyModelInfo[]
+      : []
+    const repriced = withLiveMultipliers(saved, live)
+    if (repriced === saved) return undefined
+    const changed = repriced.reduce(
+      (count, model, index) => count + (model === saved[index] ? 0 : 1),
+      0,
+    )
+    const next = mergeRegionCatalog(current, region, repriced)
+    await service.mutate(ns, [{ op: 'set', path: ['regions'], value: next }], undefined)
+    return changed
+  })
 }
 
 /**
@@ -139,14 +226,16 @@ export async function healRegionsField(
   ns: string,
 ): Promise<boolean> {
   if (service === undefined) return false
-  const row = service.describe().find(entry => entry.ns === ns)
-  if (row === undefined) return false
-  const section = row.value ?? {}
-  // Ask the FIELD, not the section: the section legitimately carries `accounts`
-  // and `cliBridge` beside `regions`, so the question would always be "dirty".
-  if (!regionsFieldIsCorrupt((section as Record<string, unknown>)['regions'])) return false
-  await service.mutate(ns, [{ op: 'set', path: ['regions'], value: regionsMapOf(section) }], undefined)
-  return true
+  return await serializeRegionWrite(async () => {
+    const row = service.describe().find(entry => entry.ns === ns)
+    if (row === undefined) return false
+    const section = row.value ?? {}
+    // Ask the FIELD, not the section: the section legitimately carries `accounts`
+    // and `cliBridge` beside `regions`, so the question would always be "dirty".
+    if (!regionsFieldIsCorrupt((section as Record<string, unknown>)['regions'])) return false
+    await service.mutate(ns, [{ op: 'set', path: ['regions'], value: regionsMapOf(section) }], undefined)
+    return true
+  })
 }
 
 /**
