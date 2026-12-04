@@ -746,8 +746,33 @@ const VIDEO_POLL_INTERVAL_MS = 5_000
  * 掐断，于是用户只看到 `tool call timed out after 600000ms`（issue #187）。
  */
 const VIDEO_POLL_TIMEOUT_MS = 540_000
+/**
+ * 轮询的瞬时传输错误重试（issue #369）：任务已经提交、可能已扣费，一次
+ * `fetch failed` / `ECONNRESET` 就丢单、且错误不带 task id，用户无法事后取回。
+ * 有限三次、1s/2s/4s 退避，且必须在轮询总预算内；调用方 abort 时不重试。
+ */
+const VIDEO_POLL_TRANSIENT_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000]
 /** 单条视频下载超时（官方 CLI 用 120s）。 */
 const VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000
+
+/** 可被 signal 中断的 sleep；abort 时以 POLL_TIMEOUT 抛出，绝不吞掉取消。 */
+function sleepForPoll(ms: number, signal: AbortSignal, taskId: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new WorkBuddyVideoError(`workbuddy video: 轮询被取消或超时（task ${taskId}）。`, 'POLL_TIMEOUT'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(new WorkBuddyVideoError(`workbuddy video: 轮询被取消或超时（task ${taskId}）。`, 'POLL_TIMEOUT'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 
 /**
@@ -6637,9 +6662,10 @@ export class WorkBuddyUpstreamClient {
     const combined = signal === undefined
       ? ownSignal
       : AbortSignal.any([signal, AbortSignal.timeout(VIDEO_TIMEOUT_MS)])
+    let transientFailures = 0
     for (;;) {
       if (combined.aborted) {
-        throw new WorkBuddyVideoError('workbuddy video: 轮询被取消或超时。', 'POLL_TIMEOUT')
+        throw new WorkBuddyVideoError(`workbuddy video: 轮询被取消或超时（task ${taskId}）。`, 'POLL_TIMEOUT')
       }
       if (Date.now() - startedAt > VIDEO_POLL_TIMEOUT_MS) {
         throw new WorkBuddyVideoError(
@@ -6661,15 +6687,41 @@ export class WorkBuddyUpstreamClient {
           payload = JSON.parse(text) as unknown
         } catch {
           throw new WorkBuddyVideoError(
-            `workbuddy video: 轮询响应不是 JSON（HTTP ${response.status}）: ${text.slice(0, 200)}`,
+            `workbuddy video: 轮询响应不是 JSON（task ${taskId}, HTTP ${response.status}）: ${text.slice(0, 200)}`,
             'UPSTREAM',
           )
         }
       } catch (error: unknown) {
-        // 轮询中的瞬时错误也算"已经花钱"的真实失败（任务已经提交）。
-        if (error instanceof WorkBuddyVideoError) throw error
+        // 调用方取消优先于任何传输错误：不能把用户的 abort 包装成 UPSTREAM
+        // 让工具层误判成账号故障进冷却（issue #369）。
+        if (combined.aborted) {
+          throw new WorkBuddyVideoError(`workbuddy video: 轮询被取消或超时（task ${taskId}）。`, 'POLL_TIMEOUT')
+        }
+        // 轮询中的瞬时错误也算"已经花钱"的真实失败（任务已经提交）——但一次
+        // 网络抖动就丢单、且错误不带 task id 是无法接受的（issue #369）。明确的
+        // 业务拒绝（AUTH / RATE_LIMIT / NO_ROUTE / TASK_FAILED / POLL_TIMEOUT 等）
+        // 不重试；只有传输错误与 5xx / 残缺响应（UPSTREAM）在预算内有限退避重试。
+        const transient = error instanceof WorkBuddyVideoError
+          ? error.code === 'UPSTREAM'
+          : true
+        const backoff = VIDEO_POLL_TRANSIENT_BACKOFF_MS[transientFailures]
+        if (transient && !combined.aborted && backoff !== undefined
+          && Date.now() - startedAt + backoff <= VIDEO_POLL_TIMEOUT_MS) {
+          transientFailures += 1
+          await sleepForPoll(backoff, combined, taskId)
+          continue
+        }
+        if (error instanceof WorkBuddyVideoError) {
+          // 业务拒绝（AUTH/RATE_LIMIT/NO_ROUTE/TASK_FAILED…）不带 task id 时补上，
+          // 让调用方任何失败都能凭 id 查任务（issue #369）。
+          if (error.code === 'UPSTREAM' || error.message.includes(`task ${taskId}`)) throw error
+          throw new WorkBuddyVideoError(
+            `workbuddy video: 轮询失败（task ${taskId}）：${error.message}。任务已提交，可能已扣费。`,
+            error.code,
+          )
+        }
         throw new WorkBuddyVideoError(
-          `workbuddy video: 轮询请求失败：${error instanceof Error ? error.message : String(error)}`,
+          `workbuddy video: 轮询请求失败（task ${taskId}）：${error instanceof Error ? error.message : String(error)}。任务已提交，可能已扣费，请凭 task id 查询。`,
           'UPSTREAM',
         )
       }
@@ -6677,7 +6729,7 @@ export class WorkBuddyUpstreamClient {
       if (result.status === 'completed') {
         if (result.videos.length === 0) {
           throw new WorkBuddyVideoError(
-            'workbuddy video: 任务完成但没有返回任何视频 URL。',
+            `workbuddy video: 任务完成但没有返回任何视频 URL（task ${taskId}）。`,
             'EMPTY_RESULT',
           )
         }
@@ -6698,11 +6750,7 @@ export class WorkBuddyUpstreamClient {
           'TASK_FAILED',
         )
       }
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, VIDEO_POLL_INTERVAL_MS)
-        const onAbort = (): void => { clearTimeout(timer); reject(new WorkBuddyVideoError('workbuddy video: 轮询被取消。', 'POLL_TIMEOUT')) }
-        combined.addEventListener('abort', onAbort, { once: true })
-      })
+      await sleepForPoll(VIDEO_POLL_INTERVAL_MS, combined, taskId)
     }
   }
 
