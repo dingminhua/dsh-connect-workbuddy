@@ -43,7 +43,7 @@
 | 项 | 值 |
 | --- | --- |
 | 名称 | `workbuddy_draw_video` |
-| 参数 | `prompt`（必填，非空字符串、≤2500 字）、`image`（可选，见「图生视频」）、`model`（可选）、`seconds`（可选，默认 5、须在模型 `[min,max]` 内）、`resolution`（可选，须在模型 `resolutions` 内）、`aspect_ratio`（可选，仅文生视频，`16:9`/`9:16`/`1:1`）、`negative_prompt`（可选，≤2500 字）、`enable_audio`（可选，默认 true）。除 `prompt` 外的可选参数一律「不填（省略/null/空串）或类型正确」：填错类型（`seconds: "10"`、`model: [...]`、`enable_audio: "true"`、`image: 123`）直接 `INVALID_ARGS` 且**一条请求都不发**，不会静默丢参、回落默认或切换模式——`image` 的单元素字符串数组与字符串等价是唯一例外。**schema 里没有的字段同样 `INVALID_ARGS`**（`size` / `ratio` / `n` / `return_base64` / `quality` 这类从生图工具、agnes 串过来的写法）：`additionalProperties: false` 只是写给模型看的，宿主把 `parameters` 原样投影、不代校验，执行层必须自己挡（`rejectUnknownArgs`） |
+| 参数 | `prompt`（必填，非空字符串、≤2500 字）、`image` / `last_image`（可选，首尾帧，见「图生视频」）、`reference_images` / `reference_videos` / `reference_audios`（可选，参考模式，见「参考模式」）、`model`（可选）、`seconds`（可选，默认 5、须在模型 `[min,max]` 内）、`resolution`（可选，须在模型 `resolutions` 内）、`aspect_ratio`（可选，仅文生视频，`16:9`/`9:16`/`1:1`）、`negative_prompt`（可选，≤2500 字）、`enable_audio`（可选，默认 true）。除 `prompt` 外的可选参数一律「不填（省略/null/空串）或类型正确」：填错类型（`seconds: "10"`、`model: [...]`、`enable_audio: "true"`、`image: 123`）直接 `INVALID_ARGS` 且**一条请求都不发**，不会静默丢参、回落默认或切换模式——`image` 的单元素字符串数组与字符串等价是唯一例外。**schema 里没有的字段同样 `INVALID_ARGS`**（`size` / `ratio` / `n` / `return_base64` / `quality` 这类从生图工具、agnes 串过来的写法）：`additionalProperties: false` 只是写给模型看的，宿主把 `parameters` 原样投影、不代校验，执行层必须自己挡（`rejectUnknownArgs`） |
 | 输出 | `videos`（本地 `file://` 路径数组）、`mode`、`model`、`prompt`、`seconds`、`resolution`、`hint` 必填；`credit` 可选 |
 | 超时 | 570 000 ms（`VIDEO_TOOL_TIMEOUT_MS`）。**必须小于宿主的 600 000 ms 工具上限**，见下面「超时的层级」 |
 | 执行模式 | 独占（不声明 `isConcurrencySafe`） |
@@ -62,7 +62,7 @@
 | --- | --- |
 | `prompt` 长度 | ≤ 2500 字符，超出报 `INVALID_ARGS` |
 | `negative_prompt` 长度 | ≤ 2500 字符，超出报 `INVALID_ARGS` |
-| `aspect_ratio`（仅文生视频） | 只接受 `16:9` / `9:16` / `1:1`，非法报 `INVALID_ARGS`；图生视频不校验、且不传该字段 |
+| `aspect_ratio` | 文生视频：只接受 `16:9` / `9:16` / `1:1`，非法报 `INVALID_ARGS`；参考模式：显式给了才校验并传，清单优先用目录的 `aspectRatios`；首尾帧模式不校验、且不传该字段 |
 | `seconds` | 默认 `DEFAULT_VIDEO_SECONDS = 5`；拿到模型 `minSeconds`/`maxSeconds`（目录给的，或上游上一次拒绝时自报并被记下的）时越界报 `INVALID_ARGS`，否则原样透传 |
 | `resolution` | 拿到模型 `resolutions[]` 时：在列内（**大小写不敏感**，命中后发目录的拼写）原样采纳，不在列内回落 `defaultResolution` 并给 `warnings`；**没拿到这份清单时原样透传**，交给上游判（与 `seconds` 同一条判据） |
 | `enable_audio` | 默认 `DEFAULT_VIDEO_ENABLE_AUDIO = true` |
@@ -79,6 +79,31 @@
 
 `model` 的校验按当次模式的标签组做：拿文生视频模型去图生视频会直接报
 「目录里没有图生视频模型「xxx」。可用：…」，不会把不匹配的 id 发上去换一个上游 404。
+
+## 参考模式（reference_images / reference_videos / reference_audios）
+
+> 取证：WorkBuddy 桌面端内置 CLI（`codebuddy-lite-wb.mjs`）的 `VideoGen` 工具已带
+> `last_image` / `reference_images` / `reference_videos` / `reference_audios` 四个参数，
+> `VideoService.submitTask` 仍打同一个 `POST /v2/videos/generations`，只是多带几个字段；
+> 国内区目录里 `minimax-video-h3` 的 `videoGeneration` 声明了 `maxReferenceImages: 9`、
+> `maxReferenceVideos: 3`、`maxReferenceAudios: 3`、`maxReferenceMaterials: 12`、
+> `allowMixedReferenceMaterials: true`、`framesExclusiveWithReferenceMaterials: true`。
+
+首尾帧和参考素材是两种用法：首尾帧锁住**画面本身**（视频从这张图动起来）；参考素材锁住
+**主体外观**（角色图、场景图、道具图一起喂进去，画面由 prompt 决定）。以前要把多张参考
+合成一张首帧再图生视频，现在可以直接交给视频模型。
+
+| 项 | 处理 |
+| --- | --- |
+| 选模型的标签 | 首尾帧、参考图、参考视频任一在 → `image-to-video`（与桌面端内置 CLI 同一判据；只有参考音频不算视觉输入） |
+| 请求体 | `reference_images: [{image_url}]`、`reference_videos: [{video_url}]`、`reference_audios: [{audio_url}]`（每项包一层，与首帧的裸 `image_url` 不同） |
+| 参考图形态 | 同 `image`：五种形态全部归一成 data URL，单张上限 8 MB |
+| 参考视频 / 音频形态 | 照抄桌面端 `processMediaInput`：http(s) 原样传；`data:video/` / `data:audio/` 校验后原样传；本地路径或 `file://` 按扩展名（视频 `.mp4/.mov/.webm/.mkv`，音频 `.mp3/.wav/.m4a/.aac/.ogg`）编成 data URL |
+| 能力校验 | `validateVideoReferences()` 逐条照抄桌面端：每类张数、合计、混用、首帧 / 尾帧支持、尾帧要首帧、首尾帧与参考互斥、参考音频要视觉素材 |
+| 目录没声明参考能力 | **本地拒**（`INVALID_ARGS`，不发请求）。与时长 / 分辨率「没声明就透传」不同：参考素材发给不支持的模型可能被静默忽略后照常扣费；桌面端 CLI 在这里同样按 0 处理 |
+| `aspect_ratio` | 参考模式没有首帧决定比例：显式给了才传（按目录 `aspectRatios` 校验），不给交给模型默认 |
+
+以上全部发生在「发请求」之前：不合声明、读不到文件、扩展名不认识都不花积分、不进冷却。
 
 ### `image` 收哪几种形态
 
@@ -143,8 +168,9 @@
 请求体**完全照抄官方 CLI 的 `submitTask`**（`buildVideoBody()`）：
 
 - 公共：`{prompt, model, seconds, negative_prompt, watermark: true}`
-- 图生视频：额外 `image_url`（或 `last_image_url`）——**不传 `aspect_ratio`**
-- `extra_parameters`：`{resolution, enable_audio}`；**仅文生视频**附带 `aspect_ratio`
+- 首尾帧模式：额外 `image_url`（或 `last_image_url`）——**不传 `aspect_ratio`**
+- 参考模式：额外 `reference_images` / `reference_videos` / `reference_audios`（见「参考模式」）
+- `extra_parameters`：`{resolution, enable_audio}`；文生视频附带 `aspect_ratio`，参考模式只在显式给了时附带
 
 响应解析（`parseVideoSubmission()`）：先看信封 `code`（HTTP 200 也可能 `code !== 0`），
 再取 `data.id` 作 `taskId`。无 `id` 或 `code !== 0` 报 `EMPTY_RESULT` / `UPSTREAM`。
@@ -318,6 +344,11 @@
   目录 `videoGeneration` 拦下 1 秒（`submitVideo` 一次都没被调用）、区间内的时长放行、
   提交阶段 400 之后**下一次调用仍然会真的发请求**（不进冷却）、上游自报区间被记住后第二次
   在本地就被拦下（`submitVideo` 调用次数不增）、`UPSTREAM` 这种可能真扣过钱的失败照旧冷却。
+- `tests/video-reference-materials.spec.ts` 11 条：参考素材请求体形状（每项包一层）、参考模式 /
+  首尾帧模式的 `aspect_ratio` 分支、`readVideoGeneration` 读新能力字段且两份读取器同答案、
+  `validateVideoReferences` 的张数 / 合计 / 混用 / 互斥 / 尾帧要首帧 / 参考音频要视觉素材 /
+  目录没声明就拒、工具端到端（参考图归一成 data URL、参考视频 URL 原样与本地文件编码、
+  不合声明零请求且不进冷却、`last_image` 带到 `submitVideo`）。
 - `tests/video-tool-optin.spec.ts` 19 条：`regionVideoToolEnabledOf` 仅显式 true、
   `nextRegionVideoToolEnabled` 仅改单 flag、配置默认 OFF、`videoToolRegionOf` 两区优先级、
   「区关着时勾选不算授权」、卡片含 `dsm-workbuddy-video-tool-check` 视频开关与按模式
