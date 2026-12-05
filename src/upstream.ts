@@ -43,6 +43,7 @@ import type { DeviceTokenReader } from './device-token.ts'
 import type { TuringTokenSource } from './turing-sdk.ts'
 import { isRouterModelId } from './native-modality.ts'
 import { PRIVATE_DATA_HEADER, privateDataValue } from './private-data.ts'
+import type { PrivateDataValue } from './private-data.ts'
 import { pruneTempDir, TEMP_MEDIA_KEEP } from './temp-files.ts'
 import { parseQueueAnswer } from './queue.ts'
 import {
@@ -1959,19 +1960,11 @@ function legacyCommonHeaders(credential: WorkBuddyCredential): Record<string, st
  * 目前只有 chat 一条路径用它（`chatStream` 与 `probeChat`，两者是同一个合同）。
  * 元数据读与维护跳走 `legacyCommonHeaders`，见那条注释里的边界说明。
  *
- * ## 唯一的非身份头：`X-Private-Data`
- *
- * 它答的不是"谁在说话"，而是"这段对话能不能拿去改进模型"，所以它**不受
- * `wireProfile` 分档影响**——`conservative` 也会发。
- *
- * 这一档的契约是「逐字节等于 5.16.0」，加这个头确实是那条契约的例外，是有意的：
- * 回退档回退的是**客户端身份**（发给网关看的自称），而隐私声明是**用户对上游的
- * 许可**。让一个为了排查 11128 而切到回退档的用户顺手放弃自己关掉的开关，等于
- * 把一次调试变成一个他不知情的授权；反过来说，多一个取值只有 `true` / `false`
- * 的头也不会制造"回退了但没完全回退"那种形状歧义——它不参与任何身份比对。
- *
- * 只在带用户正文的路径上发（chat 家族与生图）。refresh / billing / 元数据读不带：
- * 那些请求里没有一句用户的话，声明它们是"私有对话"只是在制造噪音。
+ * `X-Private-Data` 也在这里发，且**不受 `wireProfile` 分档影响**：它答的不是
+ * "谁在说话"，而是"这段对话能不能拿去改进模型"。`conservative` 档的契约是客户端
+ * 身份逐字节还原，而这条是用户对上游的许可——为排查 11128 切回退档的人不该顺手
+ * 放弃自己关掉的开关。只在带用户正文的路径上发（chat 家族、生图）；refresh /
+ * billing / 元数据读不带。
  */
 function commonHeaders(
   credential: WorkBuddyCredential,
@@ -1985,7 +1978,7 @@ function commonHeaders(
     headers['Accept-Language'] = acceptLanguageOf(credential)
   }
   // 隐私声明与档位无关，见上面那段。
-  headers[PRIVATE_DATA_HEADER] = identity.privateData ?? privateDataValue()
+  headers[PRIVATE_DATA_HEADER] = privateDataValue(identity.privateData)
   return headers
 }
 
@@ -2020,15 +2013,10 @@ function commonHeaders(
  * alongside `X-Conversation-ID` (that one alone still fails), and each of the
  * extras is satisfied by the triple without it. Hence exactly three.
  *
- * `X-Private-Data` IS SENT AGAIN, ON A DIFFERENT ARGUMENT — not from here.
- * "Not required by the gate" answers whether a request is ADMITTED; it says
- * nothing about what the upstream may do with the text afterwards. That header
- * is a user's permission about model improvement, so it now rides on every
- * request that carries user words (chat family and image), built by
- * {@link commonHeaders} and documented in `src/private-data.ts`. The bisect
- * result above still holds and is deliberately left in place: it is why the
- * triple is three headers, and re-measuring it as a regression would cost
- * another day for the same answer.
+ * `X-Private-Data` rides again, from {@link commonHeaders}, on a different
+ * argument: "not required by the gate" is about admission, not about what the
+ * upstream may do with the text afterwards. The bisect above still holds — it
+ * is why the triple is three headers.
  *
  * VALUES. The gateway does not verify where these ids come from — any well-formed
  * UUID passes — so nothing here is a secret and nothing is persisted.
@@ -2330,13 +2318,10 @@ export interface WorkBuddyWireIdentity {
    */
   stableConversationId?: boolean
   /**
-   * 隐私声明头的值（{@link PRIVATE_DATA_HEADER}），见 `src/private-data.ts`。
-   *
-   * 缺席 = 现读本机设置（30 秒缓存）。这是**测试注入口**，不是开关：真开关是桌面端
-   * 的「体验优化计划」与 `DSH_WORKBUDDY_PRIVATE_DATA`；生产调用方一律不传，传了
-   * 就等于在代码里另写一处隐私策略。
+   * 隐私声明头（{@link PRIVATE_DATA_HEADER}）的钉死值，见 `src/private-data.ts`。
+   * 缺席即现读本机设置。这是测试注入口，不是开关。
    */
-  privateData?: string
+  privateData?: PrivateDataValue
   /**
    * 出站头档位，缺省 {@link DEFAULT_WIRE_PROFILE}。
    *
@@ -2716,9 +2701,8 @@ function imageHeaders(
     ...attributionHeaders(identity),
     ...deviceHeaders(credential, identity),
     ...conversationHeaders('image', identity),
-    // 隐私声明：生图提示词也是用户内容，所以这条跟着走。它答的不是"谁在说话"，
-    // 而是"这段内容能不能拿去训练"，与上面那段自我描述的边界无关。
-    [PRIVATE_DATA_HEADER]: identity.privateData ?? privateDataValue(),
+    // 生图提示词也是用户内容，同样需要这条隐私声明。
+    [PRIVATE_DATA_HEADER]: privateDataValue(identity.privateData),
   }
 }
 

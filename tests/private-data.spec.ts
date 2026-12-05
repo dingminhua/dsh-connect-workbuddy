@@ -227,4 +227,22 @@ describe('the header is wired into the requests that carry user words', () => {
       }))
     expect(seen[PRIVATE_DATA_HEADER]).toBe('false')
   })
+
+  it('ignores a pinned value it does not recognise', async () => {
+    // 运行时的脏值（空串、拼错的字面量）必须退回现读，而不是发出一个空头或一个
+    // 上游看不懂的值：头一旦发出去就收不回来了。
+    const seen: Record<string, string> = {}
+    vi.stubGlobal('fetch', async (_url: string, init: { headers: Record<string, string> }) => {
+      Object.assign(seen, init.headers)
+      return new Response('data: [DONE]\n\n', { status: 200 })
+    })
+    process.env[PRIVATE_DATA_ENV] = 'off'
+    resetPrivateDataCache()
+    await new WorkBuddyUpstreamClient(undefined, { privateData: 'yes' as unknown as 'true' })
+      .chatStream(credential(), JSON.stringify({
+        model: 'hy4free',
+        messages: [{ role: 'system', content: 'You are a helpful assistant.' }, { role: 'user', content: 'hi' }],
+      }))
+    expect(seen[PRIVATE_DATA_HEADER]).toBe('false')
+  })
 })

@@ -10,7 +10,7 @@
 
 边界：`conservative` 档**也发**。那一档的契约是「客户端身份逐字节等于 5.16.0」，而这条头是**用户对上游的许可**，不是身份自称，不参与任何身份比对——让一个为了排查 11128 而切到回退档的人顺手放弃自己关掉的开关，等于把一次调试变成一次不知情的授权。refresh / billing / 元数据读不发：那些请求里没有一句用户的话，声明它们是「私有对话」只是噪音。
 
-**测试**：`tests/private-data.spec.ts` 14 项（语义映射、读盘与缓存、env 覆盖、与 `describeRequestHeaderNames` 及真实 `chatStream` 的接线）。两处变异验证变红：把映射改成「未显式开启即发 `false`」红 2 条；删掉 `commonHeaders` 里的赋值红 4 条。
+**测试**：`tests/private-data.spec.ts` 15 项（语义映射、读盘与缓存、env 覆盖、钉死值白名单、与 `describeRequestHeaderNames` 及真实 `chatStream` 的接线）。两处变异验证变红：把映射改成「未显式开启即发 `false`」红 2 条；删掉 `commonHeaders` 里的赋值红 5 条。
 
 ## 5.37.0 (2026-12-04)
 
