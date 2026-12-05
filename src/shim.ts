@@ -1670,6 +1670,31 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
    */
   let channelNeedsPerturbation = false
 
+  /**
+   * Whether this process has PROVEN that the gateway needs the neutral head on
+   * the SYSTEM opening before it accepts a body (issue #374).
+   *
+   * Same discover-by-failing problem as `channelNeedsPerturbation`, one rung
+   * earlier: rung 1 (`forceSystemHead`) moves the refused `system` opening
+   * behind the neutral head, and when that is what makes the request succeed,
+   * the current code remembers NOTHING — so EVERY later request pays a refused
+   * round trip (~1.7s measured) before the same rescue. Learning this rung
+   * lets the next request start from the system-forced form.
+   *
+   * SYSTEM ONLY, NEVER THE ALL-ROLE HEAD. `forceNeutralHead` also plants the
+   * persona line in ASSISTANT history, which the model copies into its own
+   * answers and the host persists (issue #297/#311). That is why rung 4 stays
+   * unlearned: a "forced-head worked" flag that remembered the blind head
+   * would reintroduce exactly the pollution #297 removed. `forceSystemHead`
+   * touches only system/developer messages and is idempotent (a body that
+   * already starts with the head is left alone), so starting from it is safe.
+   *
+   * Same lifecycle as the perturbation flag: process-local (the gateway rule
+   * can be withdrawn), and self-correcting — a refused system-forced body
+   * clears the flag and falls back to the plain form.
+   */
+  let channelNeedsSystemHead = false
+
   /** Constant-time bearer check; absent or mismatched bearers are rejected. */
   function bearerOk(req: IncomingMessage): boolean {
     const header = req.headers.authorization
@@ -1928,11 +1953,28 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
      * spaces and changes no word the model reads, so starting from it is not a
      * behaviour change, only a saved round trip.
      */
+    // #374: once a request has PROVEN the gateway needs the system opening
+    // behind the neutral head (rung 1 of the ladder), start from that form so
+    // the next request skips the doomed plain first attempt. `forceSystemHead`
+    // touches only system/developer messages and is idempotent, so this never
+    // plants the persona line in assistant history (#297/#311). The ALL-role
+    // head is NOT learned here — that would reintroduce exactly the pollution
+    // #297 removed.
+    const systemHeaded = channelNeedsSystemHead ? forceSystemHead(prepared) ?? prepared : prepared
     const startPerturbed = channelPerturbation === 'always' || channelNeedsPerturbation
     const preferred = startPerturbed
-      ? perturbChannelFingerprints(prepared, channelPerturbation === 'always') ?? prepared
-      : prepared
+      ? perturbChannelFingerprints(systemHeaded, channelPerturbation === 'always') ?? systemHeaded
+      : systemHeaded
     let result = await client.chatStream(credential, preferred, controller.signal, sessionConversationId)
+    // A refused system-forced body means the rule changed under us: clear the
+    // learned rung and re-send the PLAIN form so the ladder can rediscover what
+    // works. Without this a withdrawn rule could leave the plugin stuck
+    // head-forcing every prompt forever. Mirrors the perturbation self-reset.
+    if (channelNeedsSystemHead && !result.ok && result.kind === 'channel_reject') {
+      channelNeedsSystemHead = false
+      logger?.warn('dsh-connect-workbuddy: a system-forced body was refused too; clearing the learned head preference and retrying from the plain form')
+      result = await client.chatStream(credential, prepared, controller.signal, sessionConversationId)
+    }
     // A refused PERTURBED body means the rule changed under us: fall back to the
     // plain ladder and let it rediscover what works. Without this the plugin
     // could keep sending a shape that no longer helps, forever. `always` is the
@@ -2024,6 +2066,12 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         // rescued. Only a repeated channel_reject means this transform failed
         // against the gate and should not be retried on the final answer.
         retriedWithSystemHead = !current.ok && current.kind === 'channel_reject'
+        // #374: THE SYSTEM HEAD IS WHAT WORKED, so remember it — the next
+        // request starts from `forceSystemHead(prepared)` and skips this doomed
+        // plain first attempt. Only on SUCCESS, and only the system-only head:
+        // learning the all-role head would plant the persona line in assistant
+        // history (#297/#311). Idempotent, so the next request cannot double-add.
+        if (current.ok) channelNeedsSystemHead = true
       }
       if (!current.ok && current.kind === 'channel_reject' && !controller.signal.aborted) {
         const rescued = perturbChannelFingerprints(forced ?? prepared)

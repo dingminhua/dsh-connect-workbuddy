@@ -1,5 +1,17 @@
 # Changelog
 
+## 5.38.2 (2026-12-05)
+
+### 渠道门救援成功后记住 system 头形态，不再每请求白付一次被拒往返（#374）
+
+报告者实测：在「首发 plain 必被 11128、forced-head 重发即 200」的网关上，救援阶梯的 system 头成功级什么都不记，于是 97 步会话里 gate refused 109 次（≈1.1 次/步），每步白付约 1.7s、占 ttft 的 12%。
+
+新增进程内学习标志 `channelNeedsSystemHead`：当 rung 1（`forceSystemHead`，只碰 system/developer、幂等）救回一个 `11128` 时置位，下一个请求直接从 system-forced 形态首发，跳过那次必被拒的往返；若首发 system-forced 又被拒，清标志并回退 plain 重新发现（与扰动标志同生命周期：进程内、可自纠、重启遗忘）。**刻意不记忆 all-role 的 `forceNeutralHead`**：它会在 assistant 历史里植入 persona 行、被模型模仿并被宿主持久化，正是 #297/#311 剥除的东西；报告者的本地补丁记忆的正是这一级，故不采纳，只取其中安全的一半。
+
+**测试**：`tests/issue374-system-head-memory.spec.ts` 3 项（下次首发已带 system 头且只发一次、规则失效后清除回退、plain 通过时不学）；变异（去掉置位）使 2 条变红。全量 `pnpm run check` 4190 项通过。
+
+另在功能特性文档补一段：桌面端换号 / 登出会吊销从它导入的服务端会话（#366 的定性结论），说明边界与应对。
+
 ## 5.38.1 (2026-12-05)
 
 ### 批量路径按需刷新过期 token，不再拿过期凭据打上游（#373）
