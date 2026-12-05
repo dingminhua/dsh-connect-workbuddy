@@ -63,9 +63,9 @@ export interface WorkBuddyPoolTarget {
 /** What the batch runner needs from the Host, injected so it stays testable. */
 export interface WorkBuddyPoolRunnerDeps {
   /**
-   * The stored credential for one account, WITHOUT changing the region's
-   * selection. Resolving through `credentialFor` is what lets a batch address
-   * every account while the user's chosen account keeps serving traffic.
+   * The credential for one account, refreshed on demand (#373) WITHOUT changing
+   * the region's selection. That is what lets a batch address every account
+   * with a usable token while the user's chosen account keeps serving traffic.
    */
   credentialFor(accountId: string): Promise<WorkBuddyCredential | undefined>
   /** Today's check-in state for one credential. */

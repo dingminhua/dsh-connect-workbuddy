@@ -4,8 +4,9 @@
  * Mirrors `account-pool-run.ts`'s check-in batch: one row per account, serial
  * with a small gap, every failure captured on its own row so one bad account
  * never hides the others. The account's credential is fetched via
- * `credentialFor(id)` — NEVER `resolve()` — so a batch never changes which
- * account bills the user's live traffic.
+ * `credentialForUse(id)` — refreshed on demand (#373) but NEVER `resolve()` —
+ * so an expired token is not sent to the edge, while the batch still never
+ * changes which account bills the user's live traffic.
  *
  * Two capabilities, each with its own dependency seam so it is testable with
  * no Host and no network:

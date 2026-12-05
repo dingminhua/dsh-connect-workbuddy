@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.38.1 (2026-12-05)
+
+### 批量路径按需刷新过期 token，不再拿过期凭据打上游（#373）
+
+#366 / #356 里「同一分钟部分账号 401、部分 200」有一类可完全归因、与风控无关的成因：**池内非选中账号的 accessToken 已过期，但批量路径（自动签到、池探活、连签兑换、积分卡、failover）走 `credentialFor()`——只读、从不刷新，带着过期 token 打上游，被边缘用 HTML 401 拒掉**；而只有当前选中账号的 `resolve()` 会判 `needsRefresh()` 并刷新。本地文件里明明有过期时间和 refreshToken，却把可预判的过期留给上游拒。
+
+新增 `credentialForUse(accountId)`：取指定账号凭据，若已过期就 `refreshNow()` 并写回**该账号**的 vault 条目，不改 `accounts.<region>` 的选中值（批量不能切号的契约不变）；per-account inflight map 去重并发刷新。所有会拿凭据打上游的批量路径从 `credentialFor` 切到 `credentialForUse`；刷新失败仍由各调用点既有的 try/catch 记成单账号失败，不影响其它成员。读 uid / 设备设置等不需要刷新的地方保留纯 `credentialFor`。
+
+**测试**：`tests/issue373-batch-token-refresh.spec.ts` 4 项（过期即刷新而只读 accessor 不刷新、未过期不刷新、并发去重、刷新不改选中）；变异（去掉刷新）使 2 条变红。全量 `pnpm run check` 4187 项通过。
+
 ## 5.38.0 (2026-12-05)
 
 ### 恢复默认模型勾选：全部取消后可以保存（#371）

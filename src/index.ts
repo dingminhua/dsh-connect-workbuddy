@@ -3979,7 +3979,7 @@ export function apply(ctx: Context, config: Config): void {
           if (await isDoneToday('checkin', region, account.id)) {
             return [account.id, true] as const
           }
-          const credential = await store.credentialFor(account.id).catch(() => undefined)
+          const credential = await store.credentialForUse(account.id).catch(() => undefined)
           if (credential === undefined) return undefined
           const status = await client.fetchCheckinStatus(credential).catch(() => undefined)
           // Personal accounts can also have no active check-in campaign.
@@ -4031,7 +4031,7 @@ export function apply(ctx: Context, config: Config): void {
           if (cached !== undefined && now - cached.atMs < BENEFIT_CACHE_MS) {
             return [account.id, cached.views] as const
           }
-          const credential = await store.credentialFor(account.id).catch(() => undefined)
+          const credential = await store.credentialForUse(account.id).catch(() => undefined)
           if (credential === undefined) return undefined
           // Upstream's read endpoints advertise campaigns for enterprise/education
           // members while every WRITE answers `10001 企业账号不支持该操作`. The UI
@@ -4246,7 +4246,7 @@ export function apply(ctx: Context, config: Config): void {
         const target = regionTargetModel(region)
         if (target === undefined) return undefined
         const store = stacks[region].store
-        const credential = await store.credentialFor(accountId).catch(() => undefined)
+        const credential = await store.credentialForUse(accountId).catch(() => undefined)
         if (credential === undefined) {
           return {
             accountId,
@@ -4365,7 +4365,7 @@ export function apply(ctx: Context, config: Config): void {
         const records: WorkBuddyTransferRecord[] = []
         for (const account of accounts) {
           if (!wanted.has(account.id)) continue
-          const credential = await store.credentialFor(account.id).catch(() => undefined)
+          const credential = await store.credentialForUse(account.id).catch(() => undefined)
           if (credential === undefined) continue
           records.push(transferRecordOf(credential, {
             auth: {
@@ -4455,9 +4455,11 @@ export function apply(ctx: Context, config: Config): void {
    * The pool switch gates this: off means the user's account serves every
    * request and a failure is reported as-is, exactly as before the pool existed.
    *
-   * Reads the candidate through `credentialFor()`, never `resolve()`: the saved
-   * selection and the store's runtime state stay untouched, so this is
-   * per-request borrowing rather than a silent change of who pays.
+   * Reads the candidate through `credentialForUse()` — refreshed on demand
+   * (#373) but never `resolve()`: the saved selection and the store's runtime
+   * rotation state stay untouched, so this is per-request borrowing rather
+   * than a silent change of who pays. A token the local file says is expired
+   * is refreshed first, never sent to the edge as-is.
    *
    * Uses `localPoolMembers`, NOT `poolMembersOf`. This runs on the failure path
    * of a request the user is already waiting on, and `poolMembersOf` fetches
@@ -4488,7 +4490,7 @@ export function apply(ctx: Context, config: Config): void {
       // just limited would burn a round trip to learn what we already recorded.
       if (row.excludedBy !== undefined) continue
       if (tried.has(row.account.id)) continue
-      const credential = await stacks[region].store.credentialFor(row.account.id)
+      const credential = await stacks[region].store.credentialForUse(row.account.id)
       if (credential !== undefined) return credential
     }
     return undefined
@@ -4624,7 +4626,7 @@ export function apply(ctx: Context, config: Config): void {
       depletedRefreshAt[region] = Date.now() + 60_000
       task = (async () => {
         const readings = await Promise.all(depleted.map(async member => {
-          const credential = await stacks[region].store.credentialFor(member.account.id).catch(() => undefined)
+          const credential = await stacks[region].store.credentialForUse(member.account.id).catch(() => undefined)
           if (credential === undefined) return undefined
           const startedAtMs = Date.now()
           const credits = await client.fetchCredits(credential).catch(() => undefined)
@@ -4740,7 +4742,7 @@ export function apply(ctx: Context, config: Config): void {
     // refresh point to find — paying for that read would spend a request to
     // learn nothing.
     const quotaRefreshAtMs = outcome === 'out-of-credit'
-      ? await stacks[region].store.credentialFor(accountId)
+      ? await stacks[region].store.credentialForUse(accountId)
         .then(credential => credential === undefined ? undefined : quotaRefreshOf(region, credential))
         .catch(() => undefined)
       : undefined
@@ -4858,11 +4860,11 @@ export function apply(ctx: Context, config: Config): void {
    * Only CHECKED accounts: an unchecked account is not a candidate to bill, so
    * it must not reach the ranking that decides who serves.
    *
-   * Read through `credentialFor()` — never `resolve()` — so no account's
-   * selection state is touched: a batch must measure every member without
-   * changing which one is billing. Credits are fetched per account and a
-   * failure degrades to "unknown" for that row only — one unreadable balance
-   * must not blank the whole pool.
+   * Read through `credentialForUse()` — refreshed on demand (#373) but never
+   * `resolve()` — so no account's selection state is touched: a batch must
+   * measure every member without changing which one is billing. Credits are
+   * fetched per account and a failure degrades to "unknown" for that row only
+   * — one unreadable balance must not blank the whole pool.
    */
   async function poolMembersOf(region: WorkBuddyRegion): Promise<WorkBuddyPoolMember[]> {
     const store = stacks[region].store
@@ -4870,7 +4872,7 @@ export function apply(ctx: Context, config: Config): void {
     const recordedProbes = await readPoolProbes(region)
     const creditReadings: { accountId: string, startedAtMs: number, total: number }[] = []
     const rows = await Promise.all(accounts.map(async account => {
-      const credential = await store.credentialFor(account.id).catch(() => undefined)
+      const credential = await store.credentialForUse(account.id).catch(() => undefined)
       const startedAtMs = Date.now()
       const credits = credential === undefined
         ? undefined
@@ -5034,15 +5036,18 @@ export function apply(ctx: Context, config: Config): void {
   /**
    * The two actions' shared dependency set.
    *
-   * `credentialFor` — never `resolve()` — is what makes a batch possible at
+   * `credentialForUse` — never `resolve()` — is what makes a batch possible at
    * all: it fetches any account's credential WITHOUT changing the region's
    * selection, so testing every account cannot switch the account that bills
-   * the user's live traffic.
+   * the user's live traffic. Unlike plain `credentialFor`, it refreshes an
+   * EXPIRED token on demand (#373): a batch must never send a token the local
+   * file already says is dead. The refresh writes that account's vault entry,
+   * never the region's selected account.
    */
   function poolRunnerDeps(region: WorkBuddyRegion): WorkBuddyPoolRunnerDeps {
     const store = stacks[region].store
     return {
-      credentialFor: accountId => store.credentialFor(accountId),
+      credentialFor: accountId => store.credentialForUse(accountId),
       fetchCheckinStatus: credential => client.fetchCheckinStatus(credential),
       claimDailyCheckin: credential => client.claimDailyCheckin(credential),
       probe: async (credential, modelId) => {
@@ -5513,14 +5518,14 @@ export function apply(ctx: Context, config: Config): void {
     const store = stacks[region].store
     if (cap === 'growth-redeem') {
       return redeemGrowthAll(targets, {
-        credentialFor: id => store.credentialFor(id),
+        credentialFor: id => store.credentialForUse(id),
         readStreak: credential => client.fetchGrowthStreak(credential as WorkBuddyCredential),
         redeem: (credential, tier) => client.redeemGrowthTier(credential as WorkBuddyCredential, tier),
       })
     }
     const model = growthAcpModel(region)
     return activateGrowthAll(targets, async accountId => {
-      const credential = await store.credentialFor(accountId)
+      const credential = await store.credentialForUse(accountId)
       if (credential === undefined) return { status: 'failed', reason: 'no stored credential' }
       // One host derivation for both the console API and its Origin/Referer,
       // following the credential's own region — never a region argument.

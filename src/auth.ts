@@ -1968,6 +1968,39 @@ export class WorkBuddyCredentialStore {
     return credentials.find(credential => workbuddyAccountId(credential) === accountId)
   }
 
+  /**
+   * A credential for ONE account, usable for an upstream call: refreshed on
+   * demand, WITHOUT changing the region's selection (issue #373).
+   *
+   * `credentialFor()` is deliberately read-only (recovery probes need to test
+   * another account without touching the selected one), and `resolve()` only
+   * ever refreshes the CURRENT account. Batch paths (check-in, pool probe,
+   * growth redeem, credits) address arbitrary members through `credentialFor`,
+   * so an EXPIRED token was sent straight upstream and refused at the edge —
+   * while the local file already carried the expiry and a refresh token. This
+   * seam adds "refreshed on demand" without the selection side effect: a
+   * refresh writes the vault entry for THAT account, never `accounts.<region>`.
+   *
+   * Per-account inflight de-dupes concurrent refreshes of the same account; it
+   * is a MAP, not `resolve()`'s single slot, because a batch can refresh many
+   * accounts at once. A refresh failure rejects here — callers already wrap the
+   * read in try/catch and file it as that one account's failed row.
+   */
+  private readonly refreshByAccount = new Map<string, Promise<WorkBuddyCredential>>()
+
+  async credentialForUse(accountId: string): Promise<WorkBuddyCredential | undefined> {
+    const credential = await this.credentialFor(accountId)
+    if (credential === undefined || !this.needsRefresh(credential)) return credential
+    let task = this.refreshByAccount.get(accountId)
+    if (task === undefined) {
+      task = this.refreshNow(credential).finally(() => {
+        this.refreshByAccount.delete(accountId)
+      })
+      this.refreshByAccount.set(accountId, task)
+    }
+    return await task
+  }
+
   /** The credential to send upstream: {@link current}, refreshed on demand. */
   async resolve(): Promise<WorkBuddyCredential> {
     const credential = await this.current()
