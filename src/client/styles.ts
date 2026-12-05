@@ -456,6 +456,9 @@ export const WORKBUDDY_CARD_CSS = `
 .dsm-workbuddy-models-head>div:first-child{min-width:0}
 .dsm-workbuddy-models-title-row{display:flex;align-items:center;gap:6px;min-width:0}
 .dsm-workbuddy-models-title{margin:0;color:var(--dsw-alias-label-primary,#e6e6e6);font-size:14px;font-weight:600;line-height:20px}
+/* #371: one quiet line under the title saying an empty selection saves as
+   "all models" (the semantic deriveCatalog already implements). */
+.dsm-workbuddy-models-empty-hint{margin:2px 0 0;color:var(--dsw-alias-text-secondary,#9aa0a6);font-size:11px;line-height:16px}
 /* Unsaved-changes marker. It sits in the HEADER rather than beside the save
    buttons at the foot of the list, so a pending edit is visible without
    scrolling to the end of a long model list. */

@@ -1562,8 +1562,13 @@ describe('WorkBuddyUpstreamClient.fetchModels', () => {
     const error = await new WorkBuddyUpstreamClient()
       .fetchModels(credential('www.codebuddy.cn'))
       .then(() => undefined, (reason: unknown) => reason as Error)
-    expect(error?.message).toContain('rejected by the upstream gateway')
-    expect(error?.message).toContain('Re-sign in')
+    // #366: a bare HTML 401 is NOT proof of revocation (#305: the same page on
+    // a token that answered 200 elsewhere; the reporter got it anonymously too).
+    // Explain it as a gateway refusal — do NOT tell the user to re-sign in, and
+    // do NOT echo the markup. It must also NOT be filed as a permanent credential
+    // rejection (that is what the separate issue366 spec pins).
+    expect(error?.message).toContain('gateway auth rejection')
+    expect(error?.message).not.toContain('Re-sign in')
     expect(error?.message).not.toContain('<html>')
   })
 

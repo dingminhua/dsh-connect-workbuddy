@@ -42,6 +42,8 @@ import { createDeviceTokenReader } from './device-token.ts'
 import type { DeviceTokenReader } from './device-token.ts'
 import type { TuringTokenSource } from './turing-sdk.ts'
 import { isRouterModelId } from './native-modality.ts'
+import { PRIVATE_DATA_HEADER, privateDataValue } from './private-data.ts'
+import type { PrivateDataValue } from './private-data.ts'
 import { pruneTempDir, TEMP_MEDIA_KEEP } from './temp-files.ts'
 import { parseQueueAnswer } from './queue.ts'
 import {
@@ -1957,6 +1959,12 @@ function legacyCommonHeaders(credential: WorkBuddyCredential): Record<string, st
  *
  * 目前只有 chat 一条路径用它（`chatStream` 与 `probeChat`，两者是同一个合同）。
  * 元数据读与维护跳走 `legacyCommonHeaders`，见那条注释里的边界说明。
+ *
+ * `X-Private-Data` 也在这里发，且**不受 `wireProfile` 分档影响**：它答的不是
+ * "谁在说话"，而是"这段对话能不能拿去改进模型"。`conservative` 档的契约是客户端
+ * 身份逐字节还原，而这条是用户对上游的许可——为排查 11128 切回退档的人不该顺手
+ * 放弃自己关掉的开关。只在带用户正文的路径上发（chat 家族、生图）；refresh /
+ * billing / 元数据读不带。
  */
 function commonHeaders(
   credential: WorkBuddyCredential,
@@ -1969,6 +1977,8 @@ function commonHeaders(
     headers['X-CodeBuddy-Request'] = '1'
     headers['Accept-Language'] = acceptLanguageOf(credential)
   }
+  // 隐私声明与档位无关，见上面那段。
+  headers[PRIVATE_DATA_HEADER] = privateDataValue(identity.privateData)
   return headers
 }
 
@@ -2002,6 +2012,11 @@ function commonHeaders(
  * those is required: `X-Conversation-Request-ID` and `-Message-ID` are needed
  * alongside `X-Conversation-ID` (that one alone still fails), and each of the
  * extras is satisfied by the triple without it. Hence exactly three.
+ *
+ * `X-Private-Data` rides again, from {@link commonHeaders}, on a different
+ * argument: "not required by the gate" is about admission, not about what the
+ * upstream may do with the text afterwards. The bisect above still holds — it
+ * is why the triple is three headers.
  *
  * VALUES. The gateway does not verify where these ids come from — any well-formed
  * UUID passes — so nothing here is a secret and nothing is persisted.
@@ -2302,6 +2317,11 @@ export interface WorkBuddyWireIdentity {
    * 使用者仍可在配置里设为 `false` 恢复原形状。
    */
   stableConversationId?: boolean
+  /**
+   * 隐私声明头（{@link PRIVATE_DATA_HEADER}）的钉死值，见 `src/private-data.ts`。
+   * 缺席即现读本机设置。这是测试注入口，不是开关。
+   */
+  privateData?: PrivateDataValue
   /**
    * 出站头档位，缺省 {@link DEFAULT_WIRE_PROFILE}。
    *
@@ -2681,6 +2701,8 @@ function imageHeaders(
     ...attributionHeaders(identity),
     ...deviceHeaders(credential, identity),
     ...conversationHeaders('image', identity),
+    // 生图提示词也是用户内容，同样需要这条隐私声明。
+    [PRIVATE_DATA_HEADER]: privateDataValue(identity.privateData),
   }
 }
 
@@ -5348,7 +5370,22 @@ async function readEnvelope(
     parsed = JSON.parse(text)
   } catch {
     if (isGatewayAuthRejection(response.status, text)) {
-      throw new WorkBuddyCredentialRejectedError(response.status, provenance)
+      // #366: a bare APISIX/openresty HTML 401 is NOT proof the credential was
+      // revoked — #305 measured the same page on a token that answered 200 on
+      // other routes, and the reporter measured an ANONYMOUS request getting
+      // the byte-identical page. Filing it as WorkBuddyCredentialRejectedError
+      // benched the account permanently on the JSON routes (credits/check-in)
+      // while the chat probe filed the very same page as a transient
+      // `gateway_auth` failure. Carry the raw body through WorkBuddyUpstreamError
+      // so `outcomeOfFailure` classifies it identically on EVERY route. A real
+      // revocation is a business JSON `12153` on the REFRESH hop — never HTML.
+      throw new WorkBuddyUpstreamError(
+        response.status,
+        text,
+        `workbuddy upstream gateway auth rejection (http ${response.status}): refused at the edge before the business API;`
+        + ' this page carries no account or parameter verdict and must not be read as a credential revocation.',
+        provenance,
+      )
     }
     throw new Error(`workbuddy upstream returned non-JSON (http ${response.status}): ${text.slice(0, 160)}`)
   }

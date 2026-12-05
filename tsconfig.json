@@ -75,6 +75,7 @@
     "tests/poll-interval.spec.tsx",
     "tests/optin-policy.spec.tsx",
     "tests/issue261-gate-hint.spec.tsx",
-    "tests/card-catalog-degraded.spec.tsx"
+    "tests/card-catalog-degraded.spec.tsx",
+    "tests/issue371-restore-default-models.spec.tsx"
   ]
 }

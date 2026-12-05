@@ -4340,6 +4340,9 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                                   : null}
                               </h3>
                             </div>
+                            {/* #371: say out loud that an empty selection is a
+                                saved default, not "no models at all". */}
+                            <p className="dsm-workbuddy-models-empty-hint">{t('row.modelsEmptyHint')}</p>
                           </div>
                           <div className="dsm-workbuddy-models-head-actions">
                             <button
@@ -4841,7 +4844,13 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                           <button type="button" className="dsm-btn dsm-btn-outline" disabled={!dirty || saving || poolBusy || togglingRegion !== undefined} onClick={discardModels}>
                             {t('row.discard')}
                           </button>
-                          <button type="button" className="dsm-btn dsm-btn-primary" disabled={!dirty || saving || poolBusy || togglingRegion !== undefined || activeEnabledIds.size === 0} onClick={() => { void saveModels() }}>
+                          {/* #371: an empty selection is a MEANINGFUL saved state —
+                              `deriveCatalog` reads an empty set as "all models,
+                              including new ones from upstream". The old
+                              `size === 0` guard made it impossible to save your
+                              way back to that default, trapping the picker in a
+                              non-empty selection forever. */}
+                          <button type="button" className="dsm-btn dsm-btn-primary" disabled={!dirty || saving || poolBusy || togglingRegion !== undefined} onClick={() => { void saveModels() }}>
                             {saving ? t('row.saving') : t('row.save')}
                           </button>
                         </div>
