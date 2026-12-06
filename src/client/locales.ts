@@ -133,6 +133,8 @@ export const en = {
   'row.diagToken': 'Sign-in expires',
   'row.diagCatalog': 'Models in the catalog',
   'row.diagEnabled': 'Enabled models',
+  // #377: show the EFFECTIVE count when no explicit selection is saved.
+  'row.diagEnabledAll': 'All models ({count})',
   'row.diagPool': 'Account pool',
   'row.diagPoolOn': 'on · {count} accounts',
   'row.diagPoolOff': 'off',
@@ -997,6 +999,9 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.diagToken': '登录有效期至',
   'row.diagCatalog': '目录中的模型',
   'row.diagEnabled': '已启用的模型',
+  // #377: an empty selection means "all models", so printing 0 contradicts
+  // the picker's hint. Show the effective count instead of the raw field.
+  'row.diagEnabledAll': '全部模型（{count}）',
   'row.diagPool': '账号池',
   'row.diagPoolOn': '开启 · {count} 个账号',
   'row.diagPoolOff': '关闭',

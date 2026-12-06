@@ -6620,7 +6620,8 @@ export class WorkBuddyUpstreamClient {
    *
    * 端点与请求体照抄官方 CLI 的 `VideoService.submitTask`：`POST /v2/videos/generations`，
    * 请求体由 `buildVideoBody` 拼（prompt / model / seconds / negative_prompt /
-   * watermark:true / 图生视频时的 image_url / extra_parameters）。响应取
+   * watermark:true / 首尾帧模式的 image_url、last_image_url / 参考模式的
+   * reference_images、reference_videos、reference_audios / extra_parameters）。响应取
    * `data.id` 作为 task id 返回，真正的视频要再轮询 `/v2/videos/tasks` 才拿得到。
    *
    * 这是一次**花钱**的请求（与生图一样），所以失败分类交给 {@link describeVideoFailure}：
@@ -6636,13 +6637,18 @@ export class WorkBuddyUpstreamClient {
       readonly negativePrompt?: string | undefined
       readonly image?: string | undefined
       readonly lastImage?: string | undefined
+      readonly referenceImages?: readonly string[] | undefined
+      readonly referenceVideos?: readonly string[] | undefined
+      readonly referenceAudios?: readonly string[] | undefined
       readonly resolution?: string | undefined
       readonly aspectRatio?: string | undefined
       readonly enableAudio?: boolean | undefined
     },
     signal?: AbortSignal,
   ): Promise<WorkBuddyVideoSubmission> {
+    // 与桌面端内置 CLI 同一判据：任何视觉输入（首尾帧、参考图、参考视频）都算图生视频。
     const isImageToVideo = request.image !== undefined || request.lastImage !== undefined
+      || (request.referenceImages?.length ?? 0) > 0 || (request.referenceVideos?.length ?? 0) > 0
     const body = buildVideoBody(
       {
         model: request.model,
@@ -6651,6 +6657,9 @@ export class WorkBuddyUpstreamClient {
         negativePrompt: request.negativePrompt,
         image: request.image,
         lastImage: request.lastImage,
+        referenceImages: request.referenceImages,
+        referenceVideos: request.referenceVideos,
+        referenceAudios: request.referenceAudios,
         resolution: request.resolution,
         aspectRatio: request.aspectRatio,
         enableAudio: request.enableAudio,

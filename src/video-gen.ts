@@ -79,6 +79,23 @@ export interface WorkBuddyVideoModelConfig {
   readonly defaultSeconds?: number
   readonly minSeconds?: number
   readonly maxSeconds?: number
+  /**
+   * 以下是参考素材 / 首尾帧的能力声明（WorkBuddy 桌面端内置 CLI 的 `VideoService`
+   * 按这几项做本地校验，字段名与上游目录一致）。例如国内区 `minimax-video-h3`
+   * 目录里写的是最多 9 张参考图、3 段参考视频、3 段参考音频、合计 12 个，
+   * 允许混合，参考素材与首尾帧互斥。缺席就是上游没给，不补默认值。
+   */
+  readonly aspectRatios?: readonly string[]
+  readonly supportsFirstFrame?: boolean
+  readonly supportsFirstLastFrame?: boolean
+  readonly lastFrameRequiresFirstFrame?: boolean
+  readonly maxReferenceImages?: number
+  readonly maxReferenceVideos?: number
+  readonly maxReferenceAudios?: number
+  readonly maxReferenceMaterials?: number
+  readonly allowMixedReferenceMaterials?: boolean
+  readonly framesExclusiveWithReferenceMaterials?: boolean
+  readonly referenceAudioRequiresVisualMaterial?: boolean
 }
 
 /**
@@ -104,6 +121,12 @@ export interface WorkBuddyVideoRequest {
   readonly prompt: string
   readonly image?: string | undefined
   readonly lastImage?: string | undefined
+  /** 参考图（data URL）。与首尾帧是两种模式：参考图锁住主体外观，首尾帧锁住画面本身。 */
+  readonly referenceImages?: readonly string[] | undefined
+  /** 参考视频（http(s) URL 或 data URL），用于动作 / 运镜 / 结构参考。 */
+  readonly referenceVideos?: readonly string[] | undefined
+  /** 参考音频（http(s) URL 或 data URL），用于音色等声音参考。 */
+  readonly referenceAudios?: readonly string[] | undefined
   readonly negativePrompt?: string | undefined
   readonly resolution?: string | undefined
   readonly aspectRatio?: string | undefined
@@ -174,10 +197,31 @@ function asFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+function asBoolean(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined
+}
+
+/** `readVideoGeneration` 里布尔 / 数字能力字段的名字（两份读取器共用同一张表）。 */
+const VIDEO_CAPABILITY_BOOLEANS = [
+  'supportsFirstFrame',
+  'supportsFirstLastFrame',
+  'lastFrameRequiresFirstFrame',
+  'allowMixedReferenceMaterials',
+  'framesExclusiveWithReferenceMaterials',
+  'referenceAudioRequiresVisualMaterial',
+] as const
+const VIDEO_CAPABILITY_NUMBERS = [
+  'maxReferenceImages',
+  'maxReferenceVideos',
+  'maxReferenceAudios',
+  'maxReferenceMaterials',
+] as const
+
 /**
  * 把目录条目上的 `videoGeneration` 读成已知字段的配置对象。
  *
- * 只搬我们真的会用的字段（分辨率清单、默认值、时长上下限），缺哪个就是 undefined
+ * 只搬我们真的会用的字段（分辨率清单、默认值、时长上下限、比例清单，以及参考素材 /
+ * 首尾帧的能力声明），缺哪个就是 undefined
  * ——尤其是 `minSeconds`/`maxSeconds`：**没有就不校验**，把判断交给上游，而不是
  * 猜一个区间去拦用户。
  */
@@ -189,12 +233,24 @@ export function readVideoGeneration(raw: unknown): WorkBuddyVideoModelConfig | u
   const defaultSeconds = asFiniteNumber(record['defaultSeconds'])
   const minSeconds = asFiniteNumber(record['minSeconds'])
   const maxSeconds = asFiniteNumber(record['maxSeconds'])
+  const aspectRatios = stringList(record['aspectRatios'])
+  const capabilities: Record<string, boolean | number> = {}
+  for (const key of VIDEO_CAPABILITY_BOOLEANS) {
+    const value = asBoolean(record[key])
+    if (value !== undefined) capabilities[key] = value
+  }
+  for (const key of VIDEO_CAPABILITY_NUMBERS) {
+    const value = asFiniteNumber(record[key])
+    if (value !== undefined) capabilities[key] = value
+  }
   const config: WorkBuddyVideoModelConfig = {
     ...(resolutions.length === 0 ? {} : { resolutions }),
     ...(defaultResolution === undefined ? {} : { defaultResolution }),
     ...(defaultSeconds === undefined ? {} : { defaultSeconds }),
     ...(minSeconds === undefined ? {} : { minSeconds }),
     ...(maxSeconds === undefined ? {} : { maxSeconds }),
+    ...(aspectRatios.length === 0 ? {} : { aspectRatios }),
+    ...capabilities,
   }
   return Object.keys(config).length === 0 ? undefined : config
 }
@@ -298,13 +354,15 @@ export function pickVideoModel(
  * 把一次生视频请求组装成上游 `POST /v2/videos/generations` 的请求体。
  *
  * 完全照抄官方 CLI 的 `submitTask`：`prompt` / `model` / `seconds` /
- * `negative_prompt` / `watermark:true`，图生视频时带 `image_url` 或
- * `last_image_url`，`extra_parameters` 里放 `resolution` / `enable_audio` /
- * 以及仅文生视频的 `aspect_ratio`。
+ * `negative_prompt` / `watermark:true`，首尾帧模式带 `image_url` /
+ * `last_image_url`，参考模式带 `reference_images` / `reference_videos` /
+ * `reference_audios`，`extra_parameters` 里放 `resolution` / `enable_audio` /
+ * `aspect_ratio`（文生视频总带；参考模式只在调用方显式给了时带；首尾帧模式不带）。
  *
  * `config` 来自该模型的 `videoGeneration` 字段，用于回落默认值与约束校验
  * （见 {@link resolveVideoParams}）。`isImageToVideo` 由调用方（工具层）按
- * "有没有给 image" 唯一决定，与 image 工具"不给 image 就是文生图"的约定一致。
+ * "有没有给任何视觉输入（首帧 / 尾帧 / 参考图 / 参考视频）" 决定，与桌面端内置 CLI
+ * 判定 image-to-video 的条件一致。
  */
 export function buildVideoBody(
   request: WorkBuddyVideoRequest,
@@ -319,6 +377,17 @@ export function buildVideoBody(
   }
   if (request.image !== undefined) body['image_url'] = request.image
   if (request.lastImage !== undefined) body['last_image_url'] = request.lastImage
+  // 参考素材的形状照抄桌面端内置 CLI 的 `buildConfiguredRequest`：每一项包一层
+  // `{image_url}` / `{video_url}` / `{audio_url}`，与首帧的裸 `image_url` 不同。
+  if (request.referenceImages !== undefined && request.referenceImages.length > 0) {
+    body['reference_images'] = request.referenceImages.map(url => ({ image_url: url }))
+  }
+  if (request.referenceVideos !== undefined && request.referenceVideos.length > 0) {
+    body['reference_videos'] = request.referenceVideos.map(url => ({ video_url: url }))
+  }
+  if (request.referenceAudios !== undefined && request.referenceAudios.length > 0) {
+    body['reference_audios'] = request.referenceAudios.map(url => ({ audio_url: url }))
+  }
 
   // 分辨率已经由 resolveVideoParams 校验/回落过，这里直接信任；不再二次推导，
   // 否则在拿不到 videoGeneration 配置时会把自定义分辨率静默丢掉。
@@ -326,25 +395,100 @@ export function buildVideoBody(
     resolution: request.resolution,
     enable_audio: request.enableAudio ?? DEFAULT_VIDEO_ENABLE_AUDIO,
   }
-  // 图生视频时输入图已经决定了宽高比，上游不接受 aspect_ratio；只有文生视频才带。
+  // 首尾帧模式下输入图已经决定了宽高比，上游不接受 aspect_ratio；文生视频总带。
+  // 参考模式没有首帧去决定比例：调用方显式给了（已由 resolveVideoParams 校验）才带，
+  // 不给就交给模型默认（如 H3 的 adaptive）。
   if (!isImageToVideo) {
     const aspectRatio = request.aspectRatio ?? DEFAULT_VIDEO_ASPECT_RATIO
     extra['aspect_ratio'] = aspectRatio
+  } else if (request.image === undefined && request.lastImage === undefined && request.aspectRatio !== undefined) {
+    extra['aspect_ratio'] = request.aspectRatio
   }
   body['extra_parameters'] = extra
   return body
+}
+
+function referenceCount(list: readonly string[] | undefined): number {
+  return list?.length ?? 0
+}
+
+/** 有没有给参考图或参考视频（参考音频不算视觉输入，见桌面端内置 CLI 的判定）。 */
+export function hasVisualReferences(request: WorkBuddyVideoRequest): boolean {
+  return referenceCount(request.referenceImages) + referenceCount(request.referenceVideos) > 0
+}
+
+/**
+ * 按目录的能力声明校验首尾帧与参考素材，规则逐条照抄 WorkBuddy 桌面端内置 CLI
+ * `VideoService` 的本地校验（`buildCompatibleRequest` / `validateVideoParameters`）：
+ *
+ * - 每类参考素材的张数不超过 `maxReferenceImages` / `maxReferenceVideos` /
+ *   `maxReferenceAudios`，合计不超过 `maxReferenceMaterials`；
+ * - 混用两类以上参考素材要 `allowMixedReferenceMaterials`；
+ * - 首帧要 `supportsFirstFrame` 不为 false，尾帧要 `supportsFirstLastFrame` 不为 false，
+ *   `lastFrameRequiresFirstFrame` 时尾帧必须配首帧；
+ * - `framesExclusiveWithReferenceMaterials` 时首尾帧与参考素材不能同时给；
+ * - `referenceAudioRequiresVisualMaterial` 时只给参考音频不行。
+ *
+ * ## 为什么参考素材缺声明就拒、而时长 / 分辨率缺声明就透传
+ *
+ * 时长和分辨率填错，上游会在建任务前 4xx 退回（`REJECTED`，不扣积分）。参考素材
+ * 不一样：目录没声明支持的模型收到 `reference_images`，有可能**静默忽略**后照常建任务、
+ * 扣积分，出来一条和参考毫无关系的片子。官方 CLI 在这里也是按 0 处理
+ * （`maxReferenceImages ?? 0`），所以跟它走：没声明就当不支持，一条请求都不发。
+ */
+export function validateVideoReferences(
+  request: WorkBuddyVideoRequest,
+  config?: WorkBuddyVideoModelConfig | undefined,
+): void {
+  const images = referenceCount(request.referenceImages)
+  const videos = referenceCount(request.referenceVideos)
+  const audios = referenceCount(request.referenceAudios)
+  const total = images + videos + audios
+  const model = request.model
+  const fail = (message: string): never => {
+    throw new WorkBuddyVideoError(`workbuddy video: ${message}`, 'INVALID_ARGS')
+  }
+  const checkCount = (label: string, count: number, max: number | undefined): void => {
+    if (count === 0) return
+    const limit = max ?? 0
+    if (limit <= 0) fail(`模型 ${model} 在目录里没有声明支持参考${label}（收到 ${count} 个）。`)
+    if (count > limit) fail(`模型 ${model} 最多收 ${limit} 个参考${label}，收到 ${count} 个；不会静默丢掉多出的那几个。`)
+  }
+  checkCount('图', images, config?.maxReferenceImages)
+  checkCount('视频', videos, config?.maxReferenceVideos)
+  checkCount('音频', audios, config?.maxReferenceAudios)
+  if (config?.maxReferenceMaterials !== undefined && total > config.maxReferenceMaterials) {
+    fail(`模型 ${model} 的参考素材合计最多 ${config.maxReferenceMaterials} 个，收到 ${total} 个。`)
+  }
+  if ([images, videos, audios].filter(count => count > 0).length > 1 && config?.allowMixedReferenceMaterials !== true) {
+    fail(`模型 ${model} 不允许混用参考图、参考视频、参考音频。`)
+  }
+  const hasFirst = request.image !== undefined
+  const hasLast = request.lastImage !== undefined
+  if (hasFirst && config?.supportsFirstFrame === false) fail(`模型 ${model} 不支持首帧。`)
+  if (hasLast && config?.supportsFirstLastFrame === false) fail(`模型 ${model} 不支持尾帧。`)
+  if (hasLast && !hasFirst && config?.lastFrameRequiresFirstFrame === true) {
+    fail(`模型 ${model} 给尾帧时必须同时给首帧（image）。`)
+  }
+  if ((hasFirst || hasLast) && total > 0 && config?.framesExclusiveWithReferenceMaterials === true) {
+    fail(`模型 ${model} 的首尾帧与参考素材不能同时给：要锁住画面用 image / last_image，要锁住主体外观用 reference_images。`)
+  }
+  if (audios > 0 && config?.referenceAudioRequiresVisualMaterial === true && !hasFirst && !hasLast && images === 0 && videos === 0) {
+    fail(`模型 ${model} 给参考音频时还需要至少一个视觉素材（首帧、参考图或参考视频）。`)
+  }
 }
 
 /**
  * 校验并回落一次生视频请求的可选参数（时长 / 分辨率 / 宽高比）。
  *
  * 集中处理"该模型支持哪些值"的判断，让工具层只需把用户给的值递进来。
- * 返回：最终要用的 `seconds` / `resolution` / `aspectRatio`（图生视频时
- * `aspectRatio` 为 undefined，因为由输入图决定），以及一条非致命告警列表
- * （例如用户给的分辨率模型不支持、被回落成默认值）。
+ * 返回：最终要用的 `seconds` / `resolution` / `aspectRatio`（首尾帧模式时
+ * `aspectRatio` 为 undefined，因为由输入图决定；参考模式只在调用方显式给了时有值），
+ * 以及一条非致命告警列表（例如用户给的分辨率模型不支持、被回落成默认值）。
  *
  * 抛 `WorkBuddyVideoError`('INVALID_ARGS') 的情况：prompt 超长、宽高比非法、
- * 模型不支持自定义时长却给了时长、时长越界。
+ * 模型不支持自定义时长却给了时长、时长越界、首尾帧 / 参考素材不合目录声明
+ * （见 {@link validateVideoReferences}）。
  */
 export function resolveVideoParams(
   request: WorkBuddyVideoRequest,
@@ -369,7 +513,10 @@ export function resolveVideoParams(
       'INVALID_ARGS',
     )
   }
-  const isImageToVideo = request.image !== undefined || request.lastImage !== undefined
+  const hasFrames = request.image !== undefined || request.lastImage !== undefined
+  const referenceOnly = !hasFrames && hasVisualReferences(request)
+  const isImageToVideo = hasFrames || referenceOnly
+  validateVideoReferences(request, config)
 
   // 时长
   const minSeconds = config?.minSeconds
@@ -418,9 +565,21 @@ export function resolveVideoParams(
     }
   }
 
-  // 宽高比（仅文生视频）
+  // 宽高比：文生视频照旧；参考模式没有首帧决定比例，显式给了才校验并带上
+  // （清单优先用目录的 `aspectRatios`）；首尾帧模式由输入图决定，不带。
   let aspectRatio: string | undefined
-  if (!isImageToVideo) {
+  if (referenceOnly) {
+    if (request.aspectRatio !== undefined) {
+      const allowed = config?.aspectRatios ?? VIDEO_ASPECT_RATIOS
+      if (!allowed.includes(request.aspectRatio)) {
+        throw new WorkBuddyVideoError(
+          `workbuddy video: 模型 ${request.model} 的 aspect_ratio 只能是 ${allowed.join('、')} 之一（给定 ${request.aspectRatio}）。`,
+          'INVALID_ARGS',
+        )
+      }
+      aspectRatio = request.aspectRatio
+    }
+  } else if (!isImageToVideo) {
     const ar = request.aspectRatio ?? DEFAULT_VIDEO_ASPECT_RATIO
     if (!VIDEO_ASPECT_RATIOS.includes(ar)) {
       throw new WorkBuddyVideoError(

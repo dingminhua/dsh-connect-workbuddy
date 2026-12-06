@@ -4967,7 +4967,14 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                         </div>
                         <div className="dsm-workbuddy-diag-row">
                           <span className="dsm-workbuddy-diag-label">{t('row.diagEnabled')}</span>
-                          <span className="dsm-workbuddy-diag-value">{formatNumber(status.enabledModelIds.length)}</span>
+                          {/* #377: an empty saved selection means ALL models are
+                              offered (deriveCatalog's contract), so a raw 0 here
+                              contradicts the picker hint. Show the effective count. */}
+                          <span className="dsm-workbuddy-diag-value">
+                            {status.enabledModelIds.length === 0 && status.models.length > 0
+                              ? t('row.diagEnabledAll', { count: formatNumber(status.models.length) })
+                              : formatNumber(status.enabledModelIds.length)}
+                          </span>
                         </div>
                         <div className="dsm-workbuddy-diag-row">
                           <span className="dsm-workbuddy-diag-label">{t('row.diagPool')}</span>

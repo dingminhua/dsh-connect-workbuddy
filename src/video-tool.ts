@@ -139,6 +139,9 @@ export interface VideoToolDeps {
       readonly negativePrompt?: string | undefined
       readonly image?: string | undefined
       readonly lastImage?: string | undefined
+      readonly referenceImages?: readonly string[] | undefined
+      readonly referenceVideos?: readonly string[] | undefined
+      readonly referenceAudios?: readonly string[] | undefined
       readonly resolution?: string | undefined
       readonly aspectRatio?: string | undefined
       readonly enableAudio?: boolean | undefined
@@ -190,6 +193,10 @@ function describeArgType(value: unknown): string {
 const ALLOWED_ARGS: ReadonlySet<string> = new Set([
   'prompt',
   'image',
+  'last_image',
+  'reference_images',
+  'reference_videos',
+  'reference_audios',
   'model',
   'seconds',
   'resolution',
@@ -215,9 +222,9 @@ function rejectUnknownArgs(record: Record<string, unknown>): void {
   if (unknown.length === 0) return
   throw new WorkBuddyVideoError(
     `workbuddy video: 本工具没有 ${unknown.map(key => `「${key}」`).join('、')} 参数，`
-    + '只有 prompt、image、model、seconds、resolution、aspect_ratio、'
-    + 'negative_prompt、enable_audio 八个。'
-    + '横竖比例用 aspect_ratio（16:9 / 9:16 / 1:1，仅文生视频）；'
+    + '只有 prompt、image、last_image、reference_images、reference_videos、reference_audios、'
+    + 'model、seconds、resolution、aspect_ratio、negative_prompt、enable_audio 十二个。'
+    + '横竖比例用 aspect_ratio（文生视频 16:9 / 9:16 / 1:1；参考模式按模型目录）；'
     + '尺寸 / 清晰度用 resolution（如 720P / 1080P）；'
     + '不需要 size、ratio、n、return_base64、quality 之类的字段。',
     'INVALID_ARGS',
@@ -277,7 +284,7 @@ function strictBoolean(value: unknown, name: string): boolean | undefined {
  * 静默取第一张或静默全丢都是撒谎，必须明说；生图工具那种「数组被丢掉、
  * 模式悄悄切成文生」的 bug 在这里被钉死不再发生。
  */
-function asVideoImageInput(value: unknown): string | undefined {
+function asVideoImageInput(value: unknown, name: 'image' | 'last_image' = 'image'): string | undefined {
   if (value === undefined || value === null) return undefined
   if (typeof value === 'string') {
     return value.trim() === '' ? undefined : value.trim()
@@ -286,15 +293,16 @@ function asVideoImageInput(value: unknown): string | undefined {
     if (value.length === 0) return undefined
     if (value.length > 1) {
       throw new WorkBuddyVideoError(
-        `workbuddy video: 图生视频只支持一张输入图，收到 ${value.length} 张。`
-        + '需要多图参考时，先用生图工具把参考合成一张成品图，再把那张图传到这里。',
+        `workbuddy video: ${name} 是${name === 'image' ? '首' : '尾'}帧，只支持一张输入图，收到 ${value.length} 张。`
+        + '要多张图锁住角色 / 场景 / 道具的外观，用 reference_images（参考模式，张数看模型目录），'
+        + '不要塞进 image。',
         'INVALID_ARGS',
       )
     }
     const item = value[0]
     if (typeof item !== 'string' || item.trim() === '') {
       throw new WorkBuddyVideoError(
-        'workbuddy video: image 数组的唯一元素必须是非空字符串'
+        `workbuddy video: ${name} 数组的唯一元素必须是非空字符串`
         + '（本地路径 / file:// / http(s) / data URL / 裸 base64）。',
         'INVALID_ARGS',
       )
@@ -302,10 +310,90 @@ function asVideoImageInput(value: unknown): string | undefined {
     return item.trim()
   }
   throw new WorkBuddyVideoError(
-    'workbuddy video: image 必须是字符串或单元素字符串数组'
+    `workbuddy video: ${name} 必须是字符串或单元素字符串数组`
     + '（本地路径 / file:// / http(s) / data URL / 裸 base64）。',
     'INVALID_ARGS',
   )
+}
+
+/**
+ * 参考素材参数：字符串数组；单个字符串等价于单元素数组；undefined/null/空数组 → 未提供。
+ * 元素必须是非空字符串，其余一律 INVALID_ARGS——同 `asVideoImageInput`，类型写错不当成「没给」。
+ */
+function asReferenceList(value: unknown, name: string): string[] | undefined {
+  if (value === undefined || value === null) return undefined
+  const items = typeof value === 'string' ? [value] : value
+  if (!Array.isArray(items)) {
+    throw new WorkBuddyVideoError(
+      `workbuddy video: 参数 ${name} 必须是字符串数组（或不填），实际是${describeArgType(value)}。`,
+      'INVALID_ARGS',
+    )
+  }
+  const out: string[] = []
+  for (const item of items) {
+    if (typeof item !== 'string' || item.trim() === '') {
+      throw new WorkBuddyVideoError(
+        `workbuddy video: ${name} 的每一项都必须是非空字符串（本地路径 / file:// / http(s) / data URL）。`,
+        'INVALID_ARGS',
+      )
+    }
+    out.push(item.trim())
+  }
+  return out.length === 0 ? undefined : out
+}
+
+/** 参考视频 / 音频认的扩展名 → MIME，与桌面端内置 CLI 的 `getMediaMimeType` 同一张表。 */
+const REFERENCE_MEDIA_MIME: Record<'video' | 'audio', Record<string, string>> = {
+  video: { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska' },
+  audio: { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg' },
+}
+
+/**
+ * 把参考视频 / 参考音频规整成上游收的形态，照抄桌面端内置 CLI 的 `processMediaInput`：
+ * http(s) URL 原样传；data URL 校验前缀（`data:video/` / `data:audio/` 且 base64）后原样传；
+ * 本地路径 / file:// 读文件按扩展名定 MIME，编成 data URL。
+ *
+ * 与输入图不同，这里**不**把 http(s) 下载下来——官方 CLI 就是原样传 URL，视频动辄几十 MB，
+ * 下载再 base64 只会让请求体膨胀。读不到文件、扩展名不认识都在「发请求」之前报错，不花积分。
+ */
+async function resolveReferenceMedia(value: string, kind: 'video' | 'audio'): Promise<string> {
+  const text = value.trim()
+  const label = kind === 'video' ? '参考视频' : '参考音频'
+  if (/^https?:\/\//i.test(text)) return text
+  if (text.startsWith('data:')) {
+    if (!text.startsWith(`data:${kind}/`) || !text.includes(';base64,')) {
+      throw new WorkBuddyVideoError(
+        `workbuddy video: ${label}看起来是 data URL，但格式不对（需要 data:${kind}/*;base64,...）。`,
+        'INVALID_ARGS',
+      )
+    }
+    return text
+  }
+  const path = text.startsWith('file:') ? fileURLToPath(text) : text
+  const dot = path.lastIndexOf('.')
+  const extension = dot === -1 ? '' : path.slice(dot).toLowerCase()
+  const mime = REFERENCE_MEDIA_MIME[kind][extension]
+  if (mime === undefined) {
+    throw new WorkBuddyVideoError(
+      `workbuddy video: ${label}的文件类型不认识（${extension === '' ? '没有扩展名' : extension}）：${path}。`
+      + `支持 ${Object.keys(REFERENCE_MEDIA_MIME[kind]).join(' / ')}。`,
+      'INVALID_ARGS',
+    )
+  }
+  let bytes: Buffer
+  try {
+    bytes = await readFile(path)
+  } catch (error: unknown) {
+    throw new WorkBuddyVideoError(
+      `workbuddy video: 读不到${label}「${path}」：`
+      + (error instanceof Error ? error.message : String(error)),
+      'INVALID_ARGS',
+    )
+  }
+  if (bytes.byteLength === 0) {
+    throw new WorkBuddyVideoError(`workbuddy video: ${label}是空文件：${path}`, 'INVALID_ARGS')
+  }
+  return `data:${mime};base64,${bytes.toString('base64')}`
 }
 
 /**
@@ -531,12 +619,16 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
     name: WORKBUDDY_VIDEO_TOOL_NAME,
     description:
       '用当前账号的 WorkBuddy 视频生成能力生成一段短视频。'
-      + '不填 image 是文生视频（用该区带 text-to-video 标签的模型）；'
-      + '填了 image 是图生视频（用带 image-to-video 标签的模型，只收一张输入图）。'
-      + '本工具只有 prompt、image、model、seconds、resolution、aspect_ratio、'
-      + 'negative_prompt、enable_audio 八个参数：没有 size / ratio / n / return_base64 / '
-      + 'quality / style 之类的字段，塞进来会直接报错。'
-      + '时长用 seconds、横竖用 aspect_ratio（16:9 / 9:16 / 1:1）、清晰度用 resolution'
+      + '不给任何图是文生视频（用该区带 text-to-video 标签的模型）；'
+      + '给了视觉素材是图生视频（用带 image-to-video 标签的模型），分两种模式：'
+      + '首尾帧模式用 image（首帧）/ last_image（尾帧），视频从这张图动起来；'
+      + '参考模式用 reference_images / reference_videos / reference_audios，'
+      + '多张角色图、场景图、道具图一起喂进去锁住外观，画面由 prompt 决定。'
+      + '两种模式能不能同时用、每类最多几个，以该模型在目录里的声明为准，不合声明直接报错、不发请求。'
+      + '本工具只有 prompt、image、last_image、reference_images、reference_videos、reference_audios、'
+      + 'model、seconds、resolution、aspect_ratio、negative_prompt、enable_audio 十二个参数：'
+      + '没有 size / ratio / n / return_base64 / quality / style 之类的字段，塞进来会直接报错。'
+      + '时长用 seconds、横竖用 aspect_ratio、清晰度用 resolution'
       + '——用户提这类要求时改这些参数，不要只在 prompt 里写「横版」「竖版」。'
       + '可选参数要么不填、要么类型正确；填错类型直接 INVALID_ARGS 且不发请求，'
       + '不会静默丢参数或切换模式。'
@@ -558,13 +650,39 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
           type: ['string', 'array'],
           items: { type: 'string' },
           description:
-            '输入图，可选。填了就是图生视频（image-to-video）；不填就是文生视频。'
+            '首帧图，可选。填了就是首尾帧模式的图生视频，视频从这张图开始动。'
             + '接受本地绝对路径、file:// URL、http(s) URL、data URL 或裸 base64。'
             + '上限 8 MB，不做缩放或格式转换。'
-            + '单元素字符串数组与字符串等价；图生视频只支持一张输入图，'
-            + '传多张会直接报错（不会静默改走文生视频）。'
-            + '需要多图参考（如按模板换装）时，先用生图工具 workbuddy_draw_image 把参考'
-            + '合成一张成品图，再把这张图传进来。',
+            + '单元素字符串数组与字符串等价；首帧只支持一张输入图，传多张会直接报错'
+            + '（不会静默改走文生视频）。要多张图锁住角色 / 场景 / 道具，用 reference_images。',
+        },
+        last_image: {
+          type: ['string', 'array'],
+          items: { type: 'string' },
+          description:
+            '尾帧图，可选，形态同 image。模型目录声明 lastFrameRequiresFirstFrame 时必须同时给 image。',
+        },
+        reference_images: {
+          type: ['string', 'array'],
+          items: { type: 'string' },
+          description:
+            '参考图，可选（参考模式）。角色图、场景图、道具图等，每项形态同 image，上限 8 MB/张。'
+            + '张数上限与能否和首尾帧同用看该模型在目录里的声明（maxReferenceImages / framesExclusiveWithReferenceMaterials）。'
+            + 'prompt 里按所选模型的写法指代它们。',
+        },
+        reference_videos: {
+          type: ['string', 'array'],
+          items: { type: 'string' },
+          description:
+            '参考视频，可选（参考模式），用于动作 / 运镜 / 结构参考。'
+            + 'http(s) URL 原样传；本地路径或 file:// 读成 data URL（.mp4 / .mov / .webm / .mkv）。',
+        },
+        reference_audios: {
+          type: ['string', 'array'],
+          items: { type: 'string' },
+          description:
+            '参考音频，可选（参考模式），用于音色等声音参考。'
+            + 'http(s) URL 原样传；本地路径或 file:// 读成 data URL（.mp3 / .wav / .m4a / .aac / .ogg）。',
         },
         model: {
           type: 'string',
@@ -591,8 +709,9 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
         aspect_ratio: {
           type: 'string',
           description:
-            '画面比例，仅文生视频有效，可选：16:9 / 9:16 / 1:1。'
-            + '不填默认 16:9。图生视频由输入图决定比例，传了会被忽略。',
+            '画面比例，可选。文生视频：16:9 / 9:16 / 1:1，不填默认 16:9。'
+            + '参考模式：取值按模型目录的 aspectRatios（没给目录时同文生视频），不填用模型默认。'
+            + '首尾帧模式由输入图决定比例，传了会被忽略。',
         },
         negative_prompt: {
           type: 'string',
@@ -674,9 +793,13 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
       const requestedAspectRatio = strictString(record['aspect_ratio'], 'aspect_ratio')
       const requestedNegativePrompt = strictString(record['negative_prompt'], 'negative_prompt')
       const requestedEnableAudio = strictBoolean(record['enable_audio'], 'enable_audio')
-      // 模式由「有没有给输入图」唯一决定（同生图工具的思路：不增加 mode 参数）。
+      // 模式由「给了哪些素材」决定（同生图工具的思路：不增加 mode 参数）。
       // 类型不对的 image 必须报错而不是当成「没给图」——见 asVideoImageInput。
       const image = asVideoImageInput(record['image'])
+      const lastImage = asVideoImageInput(record['last_image'], 'last_image')
+      const referenceImages = asReferenceList(record['reference_images'], 'reference_images')
+      const referenceVideos = asReferenceList(record['reference_videos'], 'reference_videos')
+      const referenceAudios = asReferenceList(record['reference_audios'], 'reference_audios')
 
       const now = Date.now()
       if (now < cooldownUntil) {
@@ -708,9 +831,22 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
       let chosen: WorkBuddyMediaModel | undefined
       try {
         const models = await listModels(credential, signal)
-        // 先把输入图归一成 URL / 本地路径：发生在「发请求」之前，失败不花积分。
+        // 先把所有素材归一成上游收的形态：发生在「发请求」之前，失败不花积分。
         const imageInput = image === undefined ? undefined : await resolveVideoImageInput(image, signal)
-        const tag = imageInput === undefined ? VIDEO_TAG_TEXT_TO_VIDEO : VIDEO_TAG_IMAGE_TO_VIDEO
+        const lastImageInput = lastImage === undefined ? undefined : await resolveVideoImageInput(lastImage, signal)
+        const referenceImageInputs = referenceImages === undefined
+          ? undefined
+          : await Promise.all(referenceImages.map(one => resolveVideoImageInput(one, signal)))
+        const referenceVideoInputs = referenceVideos === undefined
+          ? undefined
+          : await Promise.all(referenceVideos.map(one => resolveReferenceMedia(one, 'video')))
+        const referenceAudioInputs = referenceAudios === undefined
+          ? undefined
+          : await Promise.all(referenceAudios.map(one => resolveReferenceMedia(one, 'audio')))
+        // 与桌面端内置 CLI 同一判据：首尾帧、参考图、参考视频任何一个在，就是图生视频。
+        const hasVisualInput = imageInput !== undefined || lastImageInput !== undefined
+          || referenceImageInputs !== undefined || referenceVideoInputs !== undefined
+        const tag = hasVisualInput ? VIDEO_TAG_IMAGE_TO_VIDEO : VIDEO_TAG_TEXT_TO_VIDEO
         // 谁写的名字决定写错了谁负责：显式 `model` 是这次调用者写的，不在组里
         // 就报错；钉住的偏好是用户上次在卡片上点的，目录变了就可能失效，那种
         // 情况按「没填」处理、回落组内第一个，不拿一个过期偏好卡住整次生成。
@@ -737,6 +873,10 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
           seconds: requestedSeconds,
           negativePrompt: requestedNegativePrompt,
           image: imageInput,
+          lastImage: lastImageInput,
+          referenceImages: referenceImageInputs,
+          referenceVideos: referenceVideoInputs,
+          referenceAudios: referenceAudioInputs,
           resolution: requestedResolution,
           aspectRatio: requestedAspectRatio,
           enableAudio: requestedEnableAudio,
@@ -748,6 +888,10 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
           seconds: resolved.seconds,
           negativePrompt: requestedNegativePrompt,
           image: imageInput,
+          lastImage: lastImageInput,
+          referenceImages: referenceImageInputs,
+          referenceVideos: referenceVideoInputs,
+          referenceAudios: referenceAudioInputs,
           resolution: resolved.resolution,
           aspectRatio: resolved.aspectRatio,
           enableAudio: requestedEnableAudio,
@@ -766,7 +910,7 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
           const local = await deps.downloadVideo(billingCredential.credential, url, signal)
           paths.push(pathToFileURL(local).href)
         }
-        const mode = imageInput === undefined ? 'text-to-video' : 'image-to-video'
+        const mode = hasVisualInput ? 'image-to-video' : 'text-to-video'
         const value: Record<string, unknown> = {
           videos: paths,
           mode,

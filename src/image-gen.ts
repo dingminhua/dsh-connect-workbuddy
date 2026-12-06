@@ -206,6 +206,17 @@ export interface WorkBuddyMediaVideoGeneration {
   readonly defaultSeconds?: number
   readonly minSeconds?: number
   readonly maxSeconds?: number
+  readonly aspectRatios?: readonly string[]
+  readonly supportsFirstFrame?: boolean
+  readonly supportsFirstLastFrame?: boolean
+  readonly lastFrameRequiresFirstFrame?: boolean
+  readonly maxReferenceImages?: number
+  readonly maxReferenceVideos?: number
+  readonly maxReferenceAudios?: number
+  readonly maxReferenceMaterials?: number
+  readonly allowMixedReferenceMaterials?: boolean
+  readonly framesExclusiveWithReferenceMaterials?: boolean
+  readonly referenceAudioRequiresVisualMaterial?: boolean
 }
 
 /** 一次生图请求的可变部分。 */
@@ -280,12 +291,31 @@ export function readVideoGeneration(raw: unknown): WorkBuddyMediaVideoGeneration
   const defaultSeconds = asFiniteNumber(record['defaultSeconds'])
   const minSeconds = asFiniteNumber(record['minSeconds'])
   const maxSeconds = asFiniteNumber(record['maxSeconds'])
+  const aspectRatios = stringList(record['aspectRatios'])
+  // 参考素材 / 首尾帧的能力声明：字段表与 `video-gen.ts` 的 `readVideoGeneration` 同一份。
+  const capabilities: Record<string, boolean | number> = {}
+  for (const key of [
+    'supportsFirstFrame',
+    'supportsFirstLastFrame',
+    'lastFrameRequiresFirstFrame',
+    'allowMixedReferenceMaterials',
+    'framesExclusiveWithReferenceMaterials',
+    'referenceAudioRequiresVisualMaterial',
+  ]) {
+    if (typeof record[key] === 'boolean') capabilities[key] = record[key] as boolean
+  }
+  for (const key of ['maxReferenceImages', 'maxReferenceVideos', 'maxReferenceAudios', 'maxReferenceMaterials']) {
+    const value = asFiniteNumber(record[key])
+    if (value !== undefined) capabilities[key] = value
+  }
   const config: WorkBuddyMediaVideoGeneration = {
     ...(resolutions.length === 0 ? {} : { resolutions }),
     ...(defaultResolution === undefined ? {} : { defaultResolution }),
     ...(defaultSeconds === undefined ? {} : { defaultSeconds }),
     ...(minSeconds === undefined ? {} : { minSeconds }),
     ...(maxSeconds === undefined ? {} : { maxSeconds }),
+    ...(aspectRatios.length === 0 ? {} : { aspectRatios }),
+    ...capabilities,
   }
   return Object.keys(config).length === 0 ? undefined : config
 }
