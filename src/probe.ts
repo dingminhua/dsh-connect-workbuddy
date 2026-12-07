@@ -201,6 +201,13 @@ export type WorkBuddyProbeOutcome =
    */
   | 'account-restricted'
   | 'channel-rejected'
+  /**
+   * `11102 service info not found`: the tested MODEL id is no longer served
+   * upstream (issue #379). Like `channel-rejected`, this is a fact about the
+   * request/model, not the credential — every account would get it, so the pool
+   * must not exclude anyone for it.
+   */
+  | 'model-not-found'
   | 'unavailable'
   | 'not-found'
   | 'failed'
@@ -460,6 +467,7 @@ export function outcomeOfFailure(status: number, body: string): WorkBuddyProbeOu
     case 'session_dead': return 'credential-rejected'
     case 'account_restricted': return 'account-restricted'
     case 'channel_reject': return 'channel-rejected'
+    case 'model_not_found': return 'model-not-found'
     case 'not_found': return 'not-found'
     default: return status === 0 || status >= 500 ? 'unavailable' : 'failed'
   }

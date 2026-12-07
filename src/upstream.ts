@@ -167,6 +167,14 @@ export type UpstreamErrorKind =
    */
   | 'model_queue'
   | 'not_found'
+  /**
+   * `11102 service info not found`: the model id is no longer served upstream
+   * (issue #379). It is a fact about the MODEL, not the account — every account
+   * gets it for that id, so benching any of them would empty the whole pool and
+   * hide the real remedy (pick a live model). Unlike `not_found` (an HTTP 404 on
+   * a route), this one must NOT exclude the account.
+   */
+  | 'model_not_found'
   | 'server'
   /**
    * A 401/403 that came from the GATEWAY EDGE rather than the business API
@@ -1127,6 +1135,15 @@ export function isUndecodablePolicyBody(body: string): boolean {
 const MODEL_BUSY_CODE = 14003
 
 /**
+ * Business code for "model service info not found" (issue #379): the upstream no
+ * longer serves that model id. A local `lastCatalog` snapshot can keep a retired
+ * id alive, and a probe aimed at it answers 11102 for EVERY account. The code is
+ * matched before the plain status branches for the same reason as `model_busy`:
+ * it is a fact about the model, so it must never bench an account.
+ */
+const MODEL_NOT_FOUND_CODE = 11102
+
+/**
  * Business code of the gateway's CHANNEL gate (`11128`, "Illegal API invocation
  * from an unapproved channel").
  *
@@ -1685,6 +1702,10 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
   // credit" alongside a throttling code) still reads as the actionable,
   // wallet-shaped failure: the user must top up, not retry.
   if (isModelBusyBody(body)) return 'model_busy'
+  // #379: a retired model id produces 11102 on EVERY account. File it by code
+  // as a model fact, before the plain 400 → `client` fallback that made the pool
+  // bench all accounts and report "no available account" for a dead model.
+  if (statesBusinessCode(body, MODEL_NOT_FOUND_CODE)) return 'model_not_found'
   // BEFORE the plain status branches, for the same reason as `model_busy`: a
   // queue condition is a BUSINESS CODE and the HTTP status it rides on is
   // incidental. Measured on the OpenAI-compatible channel it arrives with 200,

@@ -397,6 +397,12 @@ export function exclusionOf(
       // account that has nothing wrong with it — and hide the real remedy
       // (change the prompt, not the account).
       return undefined
+    case 'model-not-found':
+      // #379: the tested MODEL id is retired upstream (11102). Every account
+      // gets it for that id, so benching them all is exactly how a dead model
+      // snapshot presented as "no available account". The remedy is to pick a
+      // live test model, not to exclude a healthy credential.
+      return undefined
     default:
       // An outcome this build does not know is treated as unusable rather than
       // as a candidate: billing through a state we cannot interpret is worse

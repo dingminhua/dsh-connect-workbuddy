@@ -7,6 +7,7 @@ import {
   growthRowsForFold,
   growthTodaySummary,
   redeemGrowthAll,
+  settledGrowthIds,
   type RedeemBatchDeps,
 } from '../src/growth-run.ts'
 
@@ -44,15 +45,15 @@ describe('growthRowsForFold (issue #286, hash-as-error bug)', () => {
   })
 })
 
-describe('growth stable day state (issue #286, no retry/no error noise)', () => {
+describe('growth stable day state (issue #286, no error noise)', () => {
   const targets = [
     { accountId: 'a' }, { accountId: 'b' }, { accountId: 'c' },
   ]
 
-  it('settles EVERY attempted account, including a failed one — never retried', () => {
+  it('accumulates the settled ids selected by the caller', () => {
     const state = emptyAutoCheckinState('2026-11-21')
     const folded = foldGrowthAttempt(state, ['a', 'b'], 3, 1000)
-    // 'b' "failed" upstream but was attempted, so it is settled: no pending.
+    // The caller supplies only settled ids; the remaining account stays pending.
     expect(growthPendingTargets(targets, folded).map(t => t.accountId)).toEqual(['c'])
     const next = foldGrowthAttempt(folded, ['c'], 3, 2000)
     expect(growthPendingTargets(targets, next)).toEqual([])
@@ -132,6 +133,67 @@ describe('redeemGrowthAll', () => {
     }))
     expect(rows[0]?.status).toBe('failed')
     expect(rows[1]?.status).toBe('skipped')
+  })
+
+  it('keeps a partially redeemed account pending and reports the credit already gained', async () => {
+    const rows = await redeemGrowthAll(targets, deps({
+      readStreak: async cred => cred.accessToken === 'token-a'
+        ? { availableTiers: ['7d', '14d'] }
+        : { availableTiers: ['7d'] },
+      redeem: async (_cred, tier) => {
+        if (tier === '14d') throw new Error('temporary redemption failure')
+        return { credit: 20 }
+      },
+    }))
+    const folded = foldGrowthAttempt(
+      emptyAutoCheckinState('2026-12-07'),
+      settledGrowthIds(rows, 'growth-redeem'),
+      targets.length,
+      1_000,
+    )
+
+    expect(growthPendingTargets(targets, folded)).toEqual([targets[0]])
+    expect(rows[0]?.status).toBe('failed')
+    expect(rows[0]?.credit).toBe(20)
+    // The card renders a failed row's message, not its separate credit field.
+    expect(rows[0]?.message).toContain('7d')
+    expect(rows[0]?.message).toContain('+20')
+    expect(rows[0]?.message).toContain('temporary redemption failure')
+    expect(rows[1]?.status).toBe('done')
+  })
+
+  it('re-reads the remaining tiers on the next tick without redeeming a successful tier twice', async () => {
+    const oneTarget = [targets[0]!]
+    const available = new Set(['7d', '14d'])
+    const writes: string[] = []
+    let failOnce = true
+    let reads = 0
+    const retryDeps = deps({
+      readStreak: async () => {
+        reads += 1
+        return { availableTiers: [...available] }
+      },
+      redeem: async (_cred, tier) => {
+        writes.push(tier)
+        if (tier === '14d' && failOnce) {
+          failOnce = false
+          throw new Error('temporary redemption failure')
+        }
+        available.delete(tier)
+        return { credit: tier === '7d' ? 20 : 50 }
+      },
+    })
+    let state = emptyAutoCheckinState('2026-12-07')
+    const firstRows = await redeemGrowthAll(oneTarget, retryDeps)
+    state = foldGrowthAttempt(state, settledGrowthIds(firstRows, 'growth-redeem'), oneTarget.length, 1_000)
+
+    const retryRows = await redeemGrowthAll(growthPendingTargets(oneTarget, state), retryDeps)
+    state = foldGrowthAttempt(state, settledGrowthIds(retryRows, 'growth-redeem'), oneTarget.length, 2_000)
+
+    expect(reads).toBe(2)
+    expect(writes).toEqual(['7d', '14d', '14d'])
+    expect(retryRows[0]).toMatchObject({ status: 'done', credit: 50 })
+    expect(growthPendingTargets(oneTarget, state)).toEqual([])
   })
 })
 

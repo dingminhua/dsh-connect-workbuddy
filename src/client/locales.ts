@@ -277,6 +277,9 @@ export const en = {
   // Chinese entry for why the long label cannot live there.
   'row.probeChannelRejectedShort': '✗ Gateway refused the prompt',
   'row.probeNotFound': '✗ The upstream does not know this model',
+  // #379: a saved catalog can retain a retired id; 11102 is the upstream saying
+  // the model is no longer served, for every account alike.
+  'row.probeModelNotFound': '✗ Model no longer served upstream (11102) — pick a live test model; this account is fine',
   'row.probeUnavailable': '✗ The upstream could not be reached — no usable answer came back',
   'row.probeFailed': '✗ Test failed',
   'row.probeFailedStatus': '✗ Test failed (HTTP {status})',
@@ -1134,6 +1137,8 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // carries `availabilityLine`, not this) and on the pool card, which has room.
   'row.probeChannelRejectedShort': '✗ 网关拦的是提示词',
   'row.probeNotFound': '✗ 上游不认识这个模型',
+  // #379：目录快照可能留着已下线的 id；11102 是上游说该模型不再接入，对所有账号一样。
+  'row.probeModelNotFound': '✗ 该模型上游已下线（11102）——请换一个在用的测试模型，账号本身没问题',
   'row.probeUnavailable': '✗ 连不上上游——上游没有给出可用答复',
   'row.probeFailed': '✗ 测试失败',
   'row.probeFailedStatus': '✗ 测试失败（HTTP {status}）',

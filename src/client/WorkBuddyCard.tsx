@@ -611,6 +611,9 @@ function probeResultView(
     // job is to keep the user from reading this as "this account is broken".
     // The label says the remedy lives in the prompt.
     case 'channel-rejected': return { text: t('row.probeChannelRejected'), tone: 'warn' }
+    // #379: `warn`, not `bad` — the model id is retired upstream, every account
+    // would get the same answer, and the remedy is to pick a live test model.
+    case 'model-not-found': return { text: t('row.probeModelNotFound'), tone: 'warn' }
     case 'not-found': return { text: t('row.probeNotFound'), tone: 'bad' }
     case 'unavailable': return { text: t('row.probeUnavailable'), tone: 'bad' }
     default:

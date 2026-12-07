@@ -2095,6 +2095,8 @@ export type WorkBuddyWebProbeOutcome =
    * accounts that cannot change a byte of their prompt (issues #87–#90).
    */
   | 'channel-rejected'
+  /** `11102 service info not found`: the tested model id is retired upstream (#379). */
+  | 'model-not-found'
   | 'unavailable'
   | 'not-found'
   | 'failed'

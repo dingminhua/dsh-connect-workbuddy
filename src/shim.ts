@@ -333,6 +333,10 @@ const KIND_STATUS: Readonly<Record<UpstreamErrorKind, number>> = {
   // moving), and for `6021`/`6022` the sentence says what to do instead.
   model_queue: 429,
   not_found: 502,
+  // #379: a retired model id (11102) is a model fact, not a billed request the
+  // host can retry on another account. Surface it as 502 so the host sees an
+  // unavailable model rather than a malformed request.
+  model_not_found: 502,
   server: 502,
   // 401, because that IS what the gateway answered (issue #316). Kept separate
   // from `session_dead`, which also surfaces as 401: the status is a fact about
@@ -1854,8 +1858,11 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     // account-scoped. Rotating would spend one real request per account to
     // learn nothing — the same waste `channel_reject` was excluded for — and it
     // would record a failure against a credential that was never at fault.
+    // `model_not_found` joins them for the same reason as `model_busy`: every
+    // account asks for the SAME retired model id and gets the same 11102, so
+    // rotating only spends one real request per account to learn nothing (#379).
     return kind !== 'client' && kind !== 'model_busy' && kind !== 'channel_reject'
-      && kind !== 'model_queue' && kind !== 'gateway_auth'
+      && kind !== 'model_queue' && kind !== 'gateway_auth' && kind !== 'model_not_found'
   }
 
   async function chatCompletions(req: IncomingMessage, res: ServerResponse): Promise<void> {
