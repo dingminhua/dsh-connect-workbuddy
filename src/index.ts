@@ -170,6 +170,7 @@ import {
   growthPendingTargets,
   growthTodaySummary,
   redeemGrowthAll,
+  settledGrowthIds,
 } from './growth-run.ts'
 import type { GrowthTarget } from './growth-run.ts'
 import { readGrowthState, writeGrowthState } from './growth-state-store.ts'
@@ -4178,15 +4179,21 @@ export function apply(ctx: Context, config: Config): void {
           accountName: account.accountName,
         }))
         const rows = await runGrowthBatch(cap, region, all)
-        // Mark every addressed account settled — no retry, no backoff, no
-        // lastError. The card shows a stable "已兑换/已点亮 X/Y" count and never
-        // re-attempts an account that already ran today.
-        const folded = foldGrowthAttempt(state, rows.map(row => row.accountId), all.length, nowMs)
+        // #378: a REDEEM that found no unlocked tier is `skipped`, not done —
+        // the gateway's "today" is only counted after the activation tick, which
+        // runs on its own timer and can land seconds after this one. Marking it
+        // settled would burn the day's only attempt (issue #378). Leave it in
+        // the pending set so the next 30-minute tick retries after activation.
+        // Activity's `skipped` means "already active today" — that IS achieved,
+        // so it stays settled.
+        const settledIds = settledGrowthIds(rows, cap)
+        // The card still shows a stable "已兑换/已点亮 X/Y" count: fold only the
+        // genuinely settled accounts, never a skipped redeem.
+        const folded = foldGrowthAttempt(state, settledIds, all.length, nowMs)
         growthState[key] = folded
         await writeGrowthState(cap, region, folded)
-        // Also record each settled account in the persistent day map so the row
-        // stamps are available immediately and survive a restart.
-        await markDoneToday(cap, region, rows.map(row => row.accountId))
+        // Persist the same settled set for the row stamps.
+        await markDoneToday(cap, region, settledIds)
         return rows.map(row => ({
           accountId: row.accountId,
           accountName: row.accountName,
@@ -5569,14 +5576,16 @@ export function apply(ctx: Context, config: Config): void {
         return
       }
       const rows = await runGrowthBatch(cap, region, targets)
-      // Every addressed account is settled for the day — including one whose
-      // upstream read failed. No backoff/lastError: the user asked for a stable
-      // "已兑换/已点亮" state, not a retry loop. Denominator is the real member
-      // count, never accumulated.
-      const folded = foldGrowthAttempt(state, rows.map(row => row.accountId), all.length, nowMs)
+      // #378: a skipped REDEEM (no tier unlocked yet because the activation
+      // tick has not landed) must NOT be filed as done — that burns the day's
+      // only automatic attempt. The next 30-minute tick retries it. Activity's
+      // skipped means already-active and stays settled. The card's displayed
+      // "已兑换/已点亮 X/Y" is unchanged: it reads only the settled set.
+      const settledIds = settledGrowthIds(rows, cap)
+      const folded = foldGrowthAttempt(state, settledIds, all.length, nowMs)
       growthState[key] = folded
       await writeGrowthState(cap, region, folded)
-      await markDoneToday(cap, region, rows.map(row => row.accountId))
+      await markDoneToday(cap, region, settledIds)
       scheduleGrowth(cap, region, GROWTH_IDLE_MS)
     } catch (error: unknown) {
       ctx.logger.warn(`dsh-connect-workbuddy: growth tick failed (${cap}/${region})`, error)

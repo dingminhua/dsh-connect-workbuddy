@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.38.4 (2026-12-07)
+
+### 连签奖励不再因兑换 tick 抢跑而空跑一整天（#378）
+
+后台的 `growth-redeem` tick 与签到 / 点亮 tick 各自是独立 0ms 定时器，同一毫秒起跑；而连签的「今天」要靠点亮活跃才算数，所以兑换读 streak 时当天往往还没解锁、`skipped`。旧逻辑把 `skipped` / `failed` 一视同仁记进 `doneAccountIds`（`failures` 写死 0），于是空跑一次就把当天唯一自动机会废掉，之后每 30 分钟的 tick 都因 targets 为空早退——每逢档位解锁日（7/14/28 天）必犯，直到用户手点才领到。
+
+新增 `settledGrowthIds(rows, cap)`：只有真正达成的账号才进 done——`growth-redeem` 的 `skipped`（档位未解锁）与 `failed` 不记 done、留待下一拍重试；`growth-activity` 的 `skipped`（already active）仍记 done（已达成目的，不该反复试）。不需要强行串行 tick，时序问题被「下一拍重试」自然消化。卡片界面不变，仍只显示「已兑换/已点亮 X/Y」。
+
+**测试**：`tests/issue378-skip-not-done.spec.ts` 4 项，变异（把 skipped redeem 也算 settled）使测试变红。全量 `pnpm run check` 4207 项通过。
+
 ## 5.38.3 (2026-12-06)
 
 ### 视频工具接上参考素材与尾帧（#375）

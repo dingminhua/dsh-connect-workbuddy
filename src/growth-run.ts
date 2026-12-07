@@ -41,6 +41,26 @@ export interface GrowthRow {
 }
 
 /**
+ * Which rows are TRULY settled for the day — the only ids that may enter
+ * `doneAccountIds` (issue #378).
+ *
+ * A `skipped` REDEEM is NOT settled: it means no tier was unlocked yet, which
+ * happens when the redeem tick lands before the activation tick that makes
+ * "today" count. Filing it as done burns the day's only automatic attempt.
+ * A `skipped` ACTIVITY row, by contrast, means "already active today" — the
+ * goal was achieved, so it stays settled. `failed` is left pending too so the
+ * next tick can retry a one-off upstream read error.
+ */
+export function settledGrowthIds(
+  rows: readonly GrowthRow[],
+  cap: 'growth-redeem' | 'growth-activity',
+): string[] {
+  return rows
+    .filter(row => row.status === 'done' || (cap === 'growth-activity' && row.status === 'skipped'))
+    .map(row => row.accountId)
+}
+
+/**
  * Map growth rows into the check-in row shape `foldAttempt` accepts.
  *
  * The `message` must be carried through: `foldAttempt` uses a failed row's
