@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
 
 /**
@@ -56,23 +56,30 @@ export interface VersionedExecutableProbe {
   readonly readDir?: (path: string) => readonly string[]
 }
 
-/** 把可能的 stub 路径校正为版本化布局里的真 Electron 本体；非 stub 原样返回。 */
+/**
+ * 把可能的 stub 路径校正为版本化布局里的真 Electron 本体；非 stub 原样返回。
+ *
+ * `flavor` 决定按哪种路径形状拼。同一套 Windows 安装布局在 WSL 里要用 POSIX 形状
+ * 表达：候选是 `/mnt/c/…`，用 `win32.join` 拼出来是 `\mnt\c\…`，在 Linux 文件系统上
+ * 永远不存在。形状跟随宿主，不跟随跑这段代码的平台。
+ */
 export function resolveVersionedWindowsExecutable(
   executable: string,
   probe: VersionedExecutableProbe,
+  flavor: typeof win32 = win32,
 ): string | undefined {
-  const install = win32.dirname(executable)
+  const install = flavor.dirname(executable)
   // 真本体旁边就有 asar——不是 stub，无需校正。
-  if (probe.exists(win32.join(install, 'resources', 'app.asar'))) return executable
-  const versionsDir = win32.join(install, 'versions')
+  if (probe.exists(flavor.join(install, 'resources', 'app.asar'))) return executable
+  const versionsDir = flavor.join(install, 'versions')
 
   // 路线一：activation.record 的第 4 行是健康版本号。
-  const record = probe.readFile?.(win32.join(install, 'activation.record'))
+  const record = probe.readFile?.(flavor.join(install, 'activation.record'))
   if (record !== undefined) {
     const version = record.split(/\r?\n/u)[3]?.trim()
     if (version !== undefined && /^\d[\w.\-+]*$/u.test(version)) {
       for (const name of VERSIONED_EXECUTABLE_NAMES) {
-        const candidate = win32.join(versionsDir, version, name)
+        const candidate = flavor.join(versionsDir, version, name)
         if (probe.exists(candidate)) return candidate
       }
     }
@@ -80,14 +87,17 @@ export function resolveVersionedWindowsExecutable(
 
   // 路线二：枚举 versions\*\.versioned-layout-complete.json 读 version + executable。
   for (const entry of probe.readDir?.(versionsDir) ?? []) {
-    const layout = probe.readFile?.(win32.join(versionsDir, entry, '.versioned-layout-complete.json'))
+    const layout = probe.readFile?.(flavor.join(versionsDir, entry, '.versioned-layout-complete.json'))
     if (layout === undefined) continue
     try {
       const parsed = JSON.parse(layout) as { version?: unknown, executable?: unknown }
       if (typeof parsed.version !== 'string' || typeof parsed.executable !== 'string') continue
+      // `executable` 是**数据**：Windows 安装器写的 Windows 形态路径。取文件名必须用
+      // win32 的分隔符规则（它同时认 `/`），不能跟随宿主口味——POSIX 的 basename 只认
+      // `/`，在 WSL 上会把整条 `C:\…\WorkBuddy-app.exe` 当成文件名而匹配失败。
       const name = win32.basename(parsed.executable)
       if (!VERSIONED_EXECUTABLE_NAMES.some(allowed => allowed.toLowerCase() === name.toLowerCase())) continue
-      const candidate = win32.join(versionsDir, parsed.version, name)
+      const candidate = flavor.join(versionsDir, parsed.version, name)
       if (probe.exists(candidate)) return candidate
     } catch {
       // 坏的 layout 文件跳过，不影响另一条路线。
@@ -229,9 +239,16 @@ export function createWslHostEnvironment(input: {
   env: NodeJS.ProcessEnv
   driveMounts: readonly DriveMount[]
   userHomes: readonly string[]
+  /**
+   * 判断「某个 Windows 路径存在/可读」的探针。只用于识别 5.12.x 的版本化安装
+   * 布局（issue #355）。不注入时不额外读文件系统，候选与旧行为逐字一致。
+   */
+  probe?: VersionedExecutableProbe | undefined
 }): HostEnvironment {
-  const { env, driveMounts, userHomes } = input
+  const { env, driveMounts, userHomes, probe } = input
   const distro = (env['WSL_DISTRO_NAME'] ?? '').trim()
+  /** 候选只解析一次：发现流程每个请求都会问，别每次都去 stat Windows 盘。 */
+  let cachedExecutableCandidates: string[] | undefined
   return {
     kind: 'wsl',
     desktopAuthDirs() {
@@ -244,13 +261,14 @@ export function createWslHostEnvironment(input: {
       return dirs
     },
     appExecutableCandidates() {
-      const candidates: string[] = []
+      if (cachedExecutableCandidates !== undefined) return cachedExecutableCandidates
+      const flat: string[] = []
       // 系统级安装：`C:\Program Files\WorkBuddy\WorkBuddy.exe` 这类。
       for (const { mount } of driveMounts) {
         for (const programFiles of ['Program Files', 'Program Files (x86)']) {
           for (const name of APP_EXECUTABLE_NAMES) {
-            candidates.push(posix.join(mount, programFiles, 'WorkBuddy', name))
-            candidates.push(posix.join(mount, programFiles, 'WorkBuddyAI', name))
+            flat.push(posix.join(mount, programFiles, 'WorkBuddy', name))
+            flat.push(posix.join(mount, programFiles, 'WorkBuddyAI', name))
           }
         }
       }
@@ -258,10 +276,29 @@ export function createWslHostEnvironment(input: {
       for (const home of userHomes) {
         const local = posix.join(home, 'AppData', 'Local')
         for (const subdirectory of WINDOWS_APP_SUBDIRECTORIES) {
-          for (const name of APP_EXECUTABLE_NAMES) candidates.push(posix.join(local, ...subdirectory, name))
+          for (const name of APP_EXECUTABLE_NAMES) flat.push(posix.join(local, ...subdirectory, name))
         }
       }
-      return candidates
+      /**
+       * 桌面端 5.12.x 起，安装根下的 `WorkBuddy.exe` 退化成约 0.5 MB 的 .NET
+       * 启动器，真 Electron 本体在 `versions/<版本>/WorkBuddy-app.exe`（#355）。
+       * 上游的版本化校正只在执行平台是 win32 时启用，而 WSL 的执行平台是 linux——
+       * 不在这里补，候选就只剩启动器：凭据解不出密钥、SDK 也找不到，界面表现为
+       * 「未登录 / 没装桌面端」。
+       *
+       * 形状用 POSIX：候选本身就是 `/mnt/c/…`，用 `win32.join` 拼出来是
+       * `\mnt\c\…`，在 Linux 文件系统上永远不存在。真本体排在启动器前面，
+       * 同一个安装根最多贡献一个。
+       */
+      const versioned: string[] = []
+      if (probe !== undefined) {
+        for (const candidate of flat) {
+          const real = resolveVersionedWindowsExecutable(candidate, probe, posix)
+          if (real !== undefined && real !== candidate && !versioned.includes(real)) versioned.push(real)
+        }
+      }
+      cachedExecutableCandidates = [...versioned, ...flat]
+      return cachedExecutableCandidates
     },
     sdkDirFromExecutable(executable) {
       return posix.join(posix.dirname(executable), 'resources', 'app.asar.unpacked', 'native', 'turing-sdk')
@@ -348,9 +385,27 @@ function detectWslHost(env: NodeJS.ProcessEnv, options: HostEnvironmentOptions):
   } catch {
     mounts = []
   }
+  /**
+   * 版本化布局探针读的是 Windows 盘上的安装目录，只在真要解析候选时才调用，
+   * 构造它本身不触盘。**不要**复用上面的 `readFile`/`readDir`：那是挂载表与
+   * `Users/*` 的注入点，测试用它固定 `/proc/mounts`，顺带当成安装目录探针会把
+   * 「候选列表」变成测试机状态的函数（RELEASING.md §2.5）。
+   */
+  const probe: VersionedExecutableProbe = {
+    exists: path => {
+      try { return existsSync(path) } catch { return false }
+    },
+    readFile: path => {
+      try { return readFileSync(path, 'utf8') } catch { return undefined }
+    },
+    readDir: path => {
+      try { return readdirSync(path) } catch { return [] }
+    },
+  }
   return createWslHostEnvironment({
     env,
     driveMounts: mounts,
     userHomes: windowsUserHomes(mounts, readDir),
+    probe,
   })
 }
