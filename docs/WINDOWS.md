@@ -82,7 +82,18 @@ PowerShell 仍跟随 `process.platform`）。把这两类判断交给同一个�
 4. **测试不许读本机 `/proc`**。注入的 `env` 是夹具时不触发宿主探测，否则同一份断言
    在 CI 上绿、在开发者自己的 WSL 上红（同 §2 的证据分级与 RELEASING.md §2.5）。
 
-守卫：`tests/host-environment.spec.ts` 与 `tests/wsl-runtime.spec.ts`（含变异验证）。
+**版本化安装布局（5.12.x）在 WSL 下同样适用**：桌面端安装根下的 `WorkBuddy.exe` 从
+5.12.x 起退化成 .NET 启动器，真 Electron 本体在 `versions\<版本>\WorkBuddy-app.exe`。
+版本化校正（`resolveVersionedWindowsExecutable`，issue #355）原先只按**执行平台**
+`win32` 启用，WSL 上永远不触发——结果是拿启动器当运行时：凭据解不出密钥、SDK 找不到，
+界面表现为「未登录 / 没装桌面端」。现在 WSL 宿主在构造候选时复用同一套校正，但按
+**POSIX 形状**拼路径（候选本身是 `/mnt/c/…`），并把真本体排在启动器前面；
+`resources/app.asar` 是否存在仍是区分「真本体 / 启动器」的判据。manifest 里的
+`executable` 是**数据**（Windows 安装器写的 Windows 形态路径），取文件名固定用
+`win32.basename`（它同时认 `/`），不跟随宿主形状。
+
+守卫：`tests/host-environment.spec.ts`（含 WSL 版本化布局用例与变异验证）与
+`tests/wsl-runtime.spec.ts`（含变异验证）。
 
 **UNC 前缀的版本前提**：worker 脚本经 `\\wsl.localhost\<发行版>\…` 交给 Windows 进程。
 这个别名在较新的 Windows 11 上可用，Win10 早期只认 `\\wsl$\<发行版>\…`；当前实现

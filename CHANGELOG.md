@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.38.6 (2026-12-08)
+
+### WSL 下识别桌面端 5.12.x 版本化安装布局（#381/#382）
+
+桌面端 5.12.x 起安装根下的 `WorkBuddy.exe` 退化为 .NET 启动器，真 Electron 本体在 `versions/<版本>/WorkBuddy-app.exe`。#355 的版本化校正只按执行平台 `win32` 启用，而 WSL 的执行平台恒为 linux，于是发现流程拿到启动器：凭据解不出密钥（加密凭据不可用）、设备 SDK 找不到，界面表现为「未登录 / 没装桌面端」——这是 #334 拆开「执行平台 / 宿主环境」后剩下的同类残留。
+
+给版本化校正加可选路径形状参数（默认 `win32`，native/Windows 分支逐字节不变），WSL 宿主用 POSIX 形状调用（候选本身是 `/mnt/c/…`，用 `win32.join` 拼会变成不存在的 `\mnt\c\…`）；真本体排在启动器前、同一安装根只贡献一条；manifest 里的 `executable` 是 Windows 形态的**数据**，取文件名固定用 `win32.basename`（它认 `/`，POSIX basename 在 WSL 上会把整条 `C:\…\WorkBuddy-app.exe` 当文件名而匹配失败）。候选按进程缓存一次，probe 独立注入、不复用挂载表/Users 的测试注入点。
+
+**测试**：`tests/host-environment.spec.ts` 4 条新增用例（两条解析路线、扁平安装回归、未注入时旧行为逐字一致、候选只解析一次），变异（WSL 形状改回 `win32`）使 2 条变红。全量 `pnpm run check` 4217 项通过。
+
 ## 5.38.5 (2026-12-07)
 
 ### 测试到已下线模型不再清空账号池（#379）

@@ -182,3 +182,85 @@ describe('nativeHostEnvironment', () => {
     expect(host.crossBoundaryEnv(['ELECTRON_RUN_AS_NODE'])).toBeUndefined()
   })
 })
+
+describe('WSL 上的版本化安装布局（#355 的 WSL 分支）', () => {
+  const ROOT = '/mnt/c/Users/<you>/AppData/Local/Programs/WorkBuddy'
+  const STUB = `${ROOT}/WorkBuddy.exe`
+  const RECORD = `${ROOT}/activation.record`
+  const RECORD_BODY = 'WB-ACTIVATION-1\n1\nhealthy\n5.12.3\n-\n0'
+
+  function hostWithProbe(overrides: {
+    exists?: (path: string) => boolean
+    readFile?: (path: string) => string | undefined
+    readDir?: (path: string) => string[]
+  } = {}) {
+    return createWslHostEnvironment({
+      env: { WSL_DISTRO_NAME: 'Ubuntu-24.04' },
+      driveMounts: parseDrvfsMounts(WSL_MOUNTS),
+      userHomes: ['/mnt/c/Users/<you>', '/mnt/d/Users/<you>'],
+      probe: {
+        exists: overrides.exists ?? (() => false),
+        readFile: overrides.readFile ?? (() => undefined),
+        readDir: overrides.readDir ?? (() => []),
+      },
+    })
+  }
+
+  it('activation.record 指向的版本里有真本体时，它排在启动器前面', () => {
+    // 5.12.x 安装根下的 WorkBuddy.exe 是 .NET 启动器；上游的版本化校正只在
+    // 执行平台是 win32 时启用，WSL 里执行平台是 linux，不在这里补就会拿启动器
+    // 当运行时——凭据解不出密钥、SDK 找不到，界面表现为「未登录」。
+    const real = `${ROOT}/versions/5.12.3/WorkBuddy-app.exe`
+    const host = hostWithProbe({
+      exists: path => path === real,
+      readFile: path => path === RECORD ? RECORD_BODY : undefined,
+    })
+    const candidates = host.appExecutableCandidates()
+    expect(candidates[0]).toBe(real)
+    expect(candidates).toContain(STUB)
+    // 同一个安装根只贡献一个真本体：两个候选名会解析到同一条路径。
+    expect(candidates.filter(candidate => candidate === real)).toHaveLength(1)
+  })
+
+  it('manifest 路线在 POSIX 形状下也能解析（路径不混入反斜杠）', () => {
+    const programFilesRoot = '/mnt/c/Program Files/WorkBuddy'
+    const real = `${programFilesRoot}/versions/5.12.2/WorkBuddy-app.exe`
+    const layoutPath = `${programFilesRoot}/versions/5.12.2/.versioned-layout-complete.json`
+    const host = hostWithProbe({
+      exists: path => path === real,
+      readFile: path => path === layoutPath
+        ? JSON.stringify({ version: '5.12.2', executable: 'C:\\Program Files\\WorkBuddy\\versions\\5.12.2\\WorkBuddy-app.exe' })
+        : undefined,
+      readDir: path => path === `${programFilesRoot}/versions` ? ['5.12.2'] : [],
+    })
+    expect(host.appExecutableCandidates()[0]).toBe(real)
+  })
+
+  it('没有版本化布局时（扁平安装或未注入探针）候选与旧行为逐字一致', () => {
+    // 扁平安装：安装根就有 resources/app.asar，校正函数原样返回，不额外插入候选。
+    const flat = hostWithProbe({ exists: path => path === `${ROOT}/resources/app.asar` })
+    // 不注入探针：根本不读文件系统，候选必须与改动前完全一致。
+    const legacy = wslHost().appExecutableCandidates()
+    expect(flat.appExecutableCandidates()).toEqual(legacy)
+    expect(legacy).toEqual(createWslHostEnvironment({
+      env: { WSL_DISTRO_NAME: 'Ubuntu-24.04' },
+      driveMounts: parseDrvfsMounts(WSL_MOUNTS),
+      userHomes: ['/mnt/c/Users/<you>', '/mnt/d/Users/<you>'],
+    }).appExecutableCandidates())
+    expect(legacy.some(candidate => candidate.includes('/versions/'))).toBe(false)
+  })
+
+  it('候选只解析一次（第二次调用不再碰探针）', () => {
+    let reads = 0
+    const real = `${ROOT}/versions/5.12.3/WorkBuddy-app.exe`
+    const host = hostWithProbe({
+      exists: path => { reads += 1; return path === real },
+      readFile: path => { reads += 1; return path === RECORD ? RECORD_BODY : undefined },
+    })
+    host.appExecutableCandidates()
+    const afterFirst = reads
+    expect(afterFirst).toBeGreaterThan(0)
+    host.appExecutableCandidates()
+    expect(reads).toBe(afterFirst)
+  })
+})
