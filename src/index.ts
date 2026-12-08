@@ -737,6 +737,12 @@ export interface WorkBuddyPoolPreferences {
 
 /** Plugin configuration. */
 export interface Config {
+  /**
+   * Aggregate image request budget in MiB (#387). 0/absent keeps the route's
+   * pinned-high defaults. Set to a measured safe cap (e.g. 5) when a local
+   * gateway refuses large image-bearing requests before offload can fire.
+   */
+  imageRequestBudgetMiB?: number
   /** Explicit WorkBuddy desktop auth-file path, overriding env and platform defaults. */
   authFile?: string
   /**
@@ -1415,6 +1421,14 @@ const cliBridgeConfig = z.object({
 })
 
 export const Config: z<Config> = z.object({
+  // #387: tighter aggregate image-byte budget (MiB) for environments behind a
+  // smaller per-request gateway cap (e.g. a local billion-context 8 MiB gate).
+  // 0 (default) keeps the route's deliberately-pinned-high budgets byte-identical.
+  // Volatile so retuning it needs no plugin reload; adapter profiles rebuild on
+  // the next catalog invalidate (a settings save refreshes the catalog).
+  imageRequestBudgetMiB: asVolatile(
+    z.number().step(1).min(0).default(0).description('Aggregate image request budget in MiB, 0 = no override. Set to a measured safe cap (e.g. 5) when a local gateway refuses large image-bearing requests before IMAGE_OFFLOAD_REQUIRED can fire.'),
+  ) as unknown as z<number>,
   authFile: asVolatile(z.string().description('WorkBuddy desktop auth file (defaults to the app\'s own location)')),
   accountId: z.string().description('Deprecated: pre-split account selector, attributed to its own region'),
   accounts: asVolatile(accountSelectionConfig.default({} as any).description('Per-region account selections, keyed cn | global')) as z<Partial<Record<WorkBuddyRegion, string>>>,
@@ -5821,6 +5835,9 @@ export function apply(ctx: Context, config: Config): void {
             catalog: stacks[region].catalog,
             provider: WORKBUDDY_PROVIDERS[region],
             displayName: WORKBUDDY_PROVIDER_DISPLAY_NAMES[region],
+            // #387: read live so a saved budget takes effect on the next
+            // profile rebuild (a settings save refreshes the catalog).
+            imageRequestBudgetMiB: () => unwrapVolatile(current().imageRequestBudgetMiB) ?? 0,
             resolveAttachments: () => ctx.get('attachments'),
             resolveContextRescue: () => contextRescue,
             /**

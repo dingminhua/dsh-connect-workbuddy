@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.38.9 (2026-12-08)
+
+### 图片请求预算可配置，让 `IMAGE_OFFLOAD_REQUIRED` 能触发（#387）
+
+`src/adapter.ts` 的 `REQUEST_IMAGE_BUDGETS` 刻意把图片预算钉在「无实际限制」（避免依赖升级静默收窄所有用户）。但报告者实测：同机 billion-context 的 8 MiB silent-direct 闸会在插件自己的图片超限信号发出前就拒掉请求——44 张内联图累计 14 MB，token 占用只有 23%（token 折叠救不了「文本小、图片大」），读图密集会话必然撞闸。注释里留的 TODO 正是「测到网关真实上限就把它填进去」。
+
+**不做的事**：不把某个用户本机的 8 MiB 闸写成全局常量——那会静默收窄所有没有这道闸的用户，与注释的设计意图冲突。**做的事**：新增配置 `imageRequestBudgetMiB`（默认 0 = 不覆盖，行为逐字节不变）。设为实测安全值（如 5）时，`imageBudgetsForMiB` 派生一组配套预算：`maxRequestImageBytes=5MiB`、`maxRequestImages=24`、`imageOffloadCountQuantum=6`、`requestImageBudgetCount=3`。除数 3 是验算过的——均摊 `floor(5242880/3/4)*3=1,310,718` 仍高于 1 MiB，让显式 per-image 上限继续生效（14/4 会把每图上限悄悄压到 274 KB / 983 KB）。配置是 volatile、读时生效，保存后 profile 在下次目录刷新时重建。
+
+**测试**：`tests/issue387-image-budget.spec.ts` 6 项（默认不覆盖、5 MiB 派生值、quantum≤maxImages、published profile 默认/覆盖、invalidate 后重建）；变异（让 0 也覆盖）使「默认逐字节不变」变红。全量 `pnpm run check` 4232 项通过。
+
 ## 5.38.8 (2026-12-08)
 
 ### 账号池新增「积分安全线」（#376）

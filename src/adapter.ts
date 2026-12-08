@@ -242,6 +242,31 @@ const REQUEST_IMAGE_BUDGETS = {
 } as const
 
 /**
+ * A tighter image budget for environments with a smaller per-request byte cap
+ * (#387). `budgetMiB > 0` derives an override from a MEASURED cap: the aggregate
+ * is that many MiB and the count stays at 3, which is the largest divisor that
+ * keeps the equal share ABOVE the 1 MiB per-image cap
+ * (`floor(budget/3/4)*3`; with the suggested 5 MiB this is 1,310,718 > 1 MiB —
+ * 4 already collapses it to 983,040, silently narrowing every image).
+ * `maxRequestImages`/quantum are pinned to the measured 24/6; this profile's
+ * job is to make `IMAGE_OFFLOAD_REQUIRED` fire for image-heavy sessions, not to
+ * reimplement the host's image policy.
+ *
+ * `undefined`/0 means NO override: the pin-everything-high budgets above stay
+ * byte-identical, so users without a small local gateway are unaffected.
+ */
+export function imageBudgetsForMiB(budgetMiB: number): Record<string, number> | undefined {
+  if (!Number.isFinite(budgetMiB) || budgetMiB <= 0) return undefined
+  const bytes = Math.floor(budgetMiB * 1024 * 1024)
+  return {
+    maxRequestImages: 24,
+    imageOffloadCountQuantum: 6,
+    maxRequestImageBytes: bytes,
+    requestImageBudgetCount: 3,
+  }
+}
+
+/**
  * Inert pi-ai auth plane. The workbuddy route authenticates only through the
  * shim shared secret resolved per request by `resolveApiKey`, so pi-ai's own
  * credential lifecycle and ambient discovery must never manufacture a
@@ -287,6 +312,12 @@ export interface WorkBuddyAdapterOptions {
   modelIdentity?: string
   /** Resolve the durable attachment service at request time, when present. */
   resolveAttachments?: () => AttachmentStore | undefined
+  /**
+   * Live aggregate image-byte budget in MiB, or 0/undefined for the route's
+   * default (issue #387). Read at profile-build time so a saved preference
+   * takes effect after the next invalidate (catalog refresh).
+   */
+  imageRequestBudgetMiB?: () => number
   /**
    * Resolve the host-side context-overflow rescue, when this host exposes one.
    * Omitted (or resolving to `undefined`) leaves the adapter exactly as it was:
@@ -1813,6 +1844,9 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
      */
     reasoning: WORKBUDDY_DEFAULT_EFFORT,
     ...REQUEST_IMAGE_BUDGETS,
+    // #387: a measured, smaller local gateway cap overrides the pinned-high
+    // defaults; absent/0 keeps today's behaviour byte-identical.
+    ...imageBudgetsForMiB(options.imageRequestBudgetMiB?.() ?? 0),
     piProvider: key === providerId ? provider : { ...provider, id: key },
   })
 
