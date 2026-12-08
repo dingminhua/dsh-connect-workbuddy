@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.38.7 (2026-12-08)
+
+### 池总开关关闭时，自动兑换 / 自动点亮不再静默失效（#385）
+
+卡片上三个自动开关（每天自动签到 / 自动兑换成长奖励 / 自动点亮今日活跃）读同一份 `poolPreferences`，但只有后两个多了一道 `if (!prefs.enabled) return false` 闸——于是 `pool.enabled: false` 时签到照跑、另外两个永远不排定时器，界面却显示三个都开着、无任何提示。
+
+而那道闸保护的东西并不存在：成员表 `memberAccountIds` 独立于 `enabled` 保存，`poolMemberAccounts()` 从不看 `enabled`，手动按钮在同配置下也能正常执行。去掉该闸，让兑换/点亮与签到走同一套门禁——只看各自的 opt-in 开关；过时的「池关闭=没有授权成员表」注释一并删除。安全性不变：`enabled: false` 且成员表为空时依然一个号都不碰。
+
+**测试**：`tests/issue385-growth-auto-without-pool-enabled.spec.ts` 2 项，变异（把闸加回去）使测试变红。全量 `pnpm run check` 4219 项通过。
+
 ## 5.38.6 (2026-12-08)
 
 ### WSL 下识别桌面端 5.12.x 版本化安装布局（#381/#382）

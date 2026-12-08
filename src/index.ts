@@ -5499,9 +5499,15 @@ export function apply(ctx: Context, config: Config): void {
 
   function growthEnabled(cap: GrowthCapability, region: WorkBuddyRegion): boolean {
     const prefs = poolPreferencesOf(current(), region)
-    // Redeem/activity are meaningful only for pooled accounts; the pool being
-    // OFF means no membership list was authorised, so nothing may be touched.
-    if (!prefs.enabled) return false
+    // #385: `enabled` is the ROUTING switch (who serves a request and how a
+    // failure fails over), NOT the authorization for automation. The member
+    // list (`memberAccountIds`) is saved and read independently of `enabled`
+    // —`poolMemberAccounts` never checks it. Gating these two auto switches
+    // on `enabled` made them silently never run while `autoCheckin` (which
+    // has no such gate) still did: the same card showed three switches on and
+    // only one working, with no explanation. Align with autoCheckin: the
+    // opt-in switch alone decides. An empty member list still means no target
+    // and no upstream call, so `enabled: false` + no members is a no-op.
     return cap === 'growth-redeem' ? prefs.growthRedeem : prefs.growthActivity
   }
 
