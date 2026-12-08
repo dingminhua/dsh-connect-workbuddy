@@ -1194,6 +1194,11 @@ export async function writePoolPreferences(
      */
     probeInputTokens?: number
     memberAccountIds: readonly string[]
+    /**
+     * Credit safety line (#376). Optional so an older card's save leaves the
+     * stored value untouched rather than resetting it to 0.
+     */
+    creditFloor?: number
     /** Manual priority order for member accounts; always a real array. */
     orderAccountIds: readonly string[]
     /**
@@ -1239,6 +1244,12 @@ export async function writePoolPreferences(
   if (preferences.growthActivity === undefined && typeof currentPool?.['growthActivity'] === 'boolean') {
     slot['growthActivity'] = currentPool['growthActivity']
   }
+  if (preferences.creditFloor === undefined && typeof currentPool?.['creditFloor'] === 'number') {
+    slot['creditFloor'] = currentPool['creditFloor']
+  }
+  if (preferences.creditFloor !== undefined) {
+    slot['creditFloor'] = preferences.creditFloor
+  }
   if (preferences.probeInputTokens !== undefined) {
     slot['probeInputTokens'] = preferences.probeInputTokens
   }
@@ -1270,6 +1281,10 @@ export async function writePoolPreferences(
     const wantedTokens = preferences.probeInputTokens ?? 0
     const storedTokens = pool['probeInputTokens'] ?? 0
     if (storedTokens !== wantedTokens) return false
+    // #376: the safety line, normalised to 0 when absent (older profiles).
+    const wantedFloor = preferences.creditFloor ?? 0
+    const storedFloor = pool['creditFloor'] ?? 0
+    if (storedFloor !== wantedFloor) return false
     // Membership is compared as a SET: the stored order is not meaningful, and
     // an order-sensitive check would report a failed save for a write that
     // landed correctly — which, because success is what discards the draft,

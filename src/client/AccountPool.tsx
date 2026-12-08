@@ -99,6 +99,12 @@ export interface PoolPreferences {
    */
   memberAccountIds: readonly string[]
   /**
+   * Credit safety line (issue #376): skip an account whose last-read balance is
+   * below this value. `0` (draft value for an unset/older profile) disables it.
+   * Draft field — takes effect on Save, like every other pool preference.
+   */
+  creditFloor: number
+  /**
    * Manual priority order for member ids.
    *
    * Unlike membership, ORDER matters: the pool spends these in sequence, so a
@@ -416,6 +422,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     // touched this" into "I chose this".
     probeInputTokens: pool?.probeInputTokens ?? 0,
     memberAccountIds: pool?.memberAccountIds ?? [],
+    // #376: absent/older profile reads as 0 = safety line disabled.
+    creditFloor: pool?.creditFloor ?? 0,
     // Defaults to empty (no manual ordering) when the host has never persisted
     // one: an empty order means "let the credit policy decide" — the same
     // semantics as an older profile that predates manual sorting.
@@ -459,6 +467,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     // Order-insensitive: the user's clicks decide the set, not its ordering,
     // so re-checking the same accounts in a different order is not a change.
     || !sameIds(draft.memberAccountIds, saved.memberAccountIds)
+    || draft.creditFloor !== saved.creditFloor
     // Order IS a change for the manual sort: swapping two priorities is editing
     // even though the set is untouched. `sameOrder` compares positionally; the
     // set-based `sameIds` must NOT be reused here (it would swallow a reorder).
@@ -2790,6 +2799,31 @@ function renderSettings(input: {
               key: String(tokens),
             }, t('row.poolProbeSizeOption', { tokens: String(tokens / 1000) }))),
           ),
+        ),
+      ),
+      // #376: credit safety line — an account whose last-read balance is below
+      // this value is skipped when picking who serves, so it is not drained to
+      // the point the upstream SMSs the user. 0 disables it.
+      h('div', { className: 'dsm-workbuddy-pool-set' },
+        h('span', { className: 'dsm-workbuddy-pool-set-copy' },
+          h('b', null, t('row.poolCreditFloorLabel')),
+          h('span', null, t('row.poolCreditFloorHint')),
+        ),
+        h('span', { className: 'dsm-workbuddy-pool-set-ctl' },
+          h('input', {
+            className: 'dsm-workbuddy-pool-num',
+            type: 'number',
+            min: '0',
+            step: '1',
+            value: String(active.creditFloor),
+            disabled: !canEdit,
+            onChange: (event: { currentTarget: { value: string } }) => {
+              const parsed = Number.parseInt(event.currentTarget.value, 10)
+              // Negative / non-numeric → 0 (disabled). A floor is never negative.
+              const next = Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+              onEdit(current => ({ ...current, creditFloor: next }))
+            },
+          }),
         ),
       ),
     ),

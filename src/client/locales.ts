@@ -423,6 +423,8 @@ export const en = {
   'row.poolExcludedRateLimited': 'Rate limited',
   'row.poolExcludedModelBusy': 'Model busy',
   'row.poolExcludedOutOfCredit': 'Out of credits',
+  // #376: proactive safety-line exclusion — credits remain, just under the floor.
+  'row.poolExcludedBelowFloor': 'Below credit safety line',
   'row.creditCheckinTomorrow': 'Retry after tomorrow’s check-in',
   'row.creditCheckinRetry': 'Retry after check-in',
   'row.creditAwaitReplenishment': 'Awaiting credit replenishment',
@@ -471,6 +473,10 @@ export const en = {
   'row.poolTargetLabel': 'Model in use (whole pool)',
   'row.poolTargetHint': 'The model you are using here, and the one every test measures each row with. Per-model quota means these are the same thing: a row can only be reported usable if THIS model answers. Auto follows whatever model your chats actually use.',
   'row.poolTargetAutoOption': 'Auto — follow the model I chat with',
+  // #376: credit safety line — proactive exclusion before an account is drained
+  // to the point the upstream sends the user an SMS.
+  'row.poolCreditFloorLabel': 'Credit safety line',
+  'row.poolCreditFloorHint': 'Skip an account whose last-read balance is below this value, so it is not drained to the point WorkBuddy texts you. 0 disables it. A failed balance read never excludes anyone; a daily reset lifts the line automatically.',
   'row.poolProbeSizeLabel': 'Test request size',
   'row.poolProbeSizeHint': 'How much text a test sends. The upstream refuses a request once it grows past roughly 20K–30K tokens, so a test smaller than your real conversations answers "usable" for an account that would refuse them. Bigger tests are more truthful but cost more credit each.',
   'row.poolProbeSizeDefault': 'Default (25K)',
@@ -1265,6 +1271,8 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.poolExcludedRateLimited': '被限流',
   'row.poolExcludedModelBusy': '模型繁忙',
   'row.poolExcludedOutOfCredit': '积分耗尽',
+  // #376：主动安全线排除——还有积分，只是低于用户设的下限。
+  'row.poolExcludedBelowFloor': '低于积分安全线',
   'row.creditCheckinTomorrow': '明日签到后重试',
   'row.creditCheckinRetry': '签到后重试',
   'row.creditAwaitReplenishment': '等待积分补充',
@@ -1310,6 +1318,9 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.poolTargetLabel': '当前使用模型（全池统一）',
   'row.poolTargetHint': '你在这里使用哪个模型，测试就逐个账号测哪个。按模型分的额度让这两件事本来就是一回事：只有这个模型能应答，某行才算可用。「自动」跟随你聊天时实际用的模型。',
   'row.poolTargetAutoOption': '自动 —— 跟随我聊天的模型',
+  // #376：积分安全线——账号被花到见底前主动避开，避免上游给用户发短信。
+  'row.poolCreditFloorLabel': '积分安全线',
+  'row.poolCreditFloorHint': '剩余积分低于此值的账号在选号时跳过，避免被打到见底触发短信。0 表示关闭。余额读不到时不会误判；每日重置后自动解除。',
   'row.poolProbeSizeLabel': '测试请求体积',
   'row.poolProbeSizeHint': '测试时发送多少文本。上游在请求大约超过 2 万～3 万 token 时会开始拒绝，所以测试体积若小于你真实对话的体积，就会出现「测出可用、实际一发就被限」。体积越大测得越准，但每次测试消耗的积分也越多。',
   'row.poolProbeSizeDefault': '默认（2.5 万）',

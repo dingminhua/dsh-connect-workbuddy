@@ -144,6 +144,7 @@ import { resolveProbeModel, resolveTargetModel } from './account-pool.ts'
 import { oauthPoll, oauthStart } from './oauth.ts'
 import { mergeTransferRecords, parseTransferFile, previewTransferFile, transferRecordOf } from './transfer.ts'
 import {
+  creditFloorExclusion,
   effectiveMembersOf,
   rankPool,
   TRANSPORT_COOLDOWN_MS,
@@ -681,6 +682,13 @@ export interface WorkBuddyPoolPreferences {
    */
   memberAccountIds?: string[]
   /**
+   * Credit safety line (issue #376): an account whose last-read balance is below
+   * this value is skipped at selection time, so it is not drained to the point
+   * the upstream SMSs the user. `0`/absent disables it. Never inferred from a
+   * failed balance read; a daily reset lifts it on the next snapshot.
+   */
+  creditFloor?: number
+  /**
    * The user's hand-ordered pool order, as a list of account ids.
    *
    * SEPARATE FROM MEMBERSHIP: this is purely a display/preference of what the
@@ -1042,6 +1050,14 @@ const poolConfig = z.object({
    */
   probeInputTokens: z.number().step(1).default(0).description('Input tokens each test probe sends: 10000 / 20000 / 30000 / 50000 / 100000. Bigger probes catch a rate limit real conversations would hit, but cost more credit per test and may mark an account unusable for large requests only. 0 uses the measured default (25000)'),
   memberAccountIds: z.array(z.string()).default([]).description('Account ids checked into this pool (opt-in; empty means the pool covers nothing)'),
+  /**
+   * Credit safety line (issue #376). A member whose LAST READ balance is below
+   * this value is skipped when picking an account, so it is not drained to the
+   * point the upstream sends the user an SMS. `0` (the default) disables it.
+   * Never guessed from a failed balance read; a daily reset (balance rises above
+   * the line) lifts the exclusion on the next snapshot with no local bookkeeping.
+   */
+  creditFloor: z.number().min(0).default(0).description('Credit safety line: skip accounts whose last-read balance is below this value (0 disables). Applied at selection time only; never writes credential or probe state.'),
   /**
    * Whether the plugin claims the daily check-in by itself (opt-IN, default off).
    *
@@ -4489,8 +4505,8 @@ export function apply(ctx: Context, config: Config): void {
     // the serving account failed, so the incumbent is by construction already in
     // `tried` and skipped below. Passing it would protect an account this
     // request has just abandoned.
-    const order = poolPreferencesOf(current(), region).orderAccountIds
-    for (const row of rankPool(await localPoolMembers(region), Date.now(), order)) {
+    const prefs = poolPreferencesOf(current(), region)
+    for (const row of rankPool(await localPoolMembers(region), Date.now(), prefs.orderAccountIds, undefined, prefs.creditFloor)) {
       // `excludedBy` carries the reason a measurement rules an account out.
       // Skipping on it is what makes "try until none is usable" mean usable
       // rather than merely "not yet tried": re-hitting an account the upstream
@@ -4525,10 +4541,15 @@ export function apply(ctx: Context, config: Config): void {
     const members = await localPoolMembers(region)
     if (members.length === 0) return undefined
     const nowMs = Date.now()
+    const creditFloor = poolPreferencesOf(current(), region).creditFloor
     // The SAME verdict the ranking uses, asked the same way, so this explanation
-    // cannot contradict the decision that produced the empty search.
+    // cannot contradict the decision that produced the empty search (#376: the
+    // safety line is part of that verdict, not a separate display-only fact).
     const excluded = members
-      .map(member => ({ id: member.account.id, excludedBy: exclusionOf(member.probe, nowMs) }))
+      .map(member => ({
+        id: member.account.id,
+        excludedBy: exclusionOf(member.probe, nowMs) ?? creditFloorExclusion(member, creditFloor),
+      }))
       .filter((entry): entry is { id: string, excludedBy: WorkBuddyPoolExclusion } => entry.excludedBy !== undefined)
     if (excluded.length === 0) {
       // Nothing is excluded, yet failover found no candidate: every member was
@@ -4561,6 +4582,7 @@ export function apply(ctx: Context, config: Config): void {
       case 'credential-rejected': return '账号登录已失效'
       case 'account-restricted': return '账号被上游限制使用'
       case 'not-found': return '账号已不存在'
+      case 'below-credit-floor': return '账号积分低于安全线'
       case 'unusable': return '账号不可用'
       default: return '账号不可用'
     }
@@ -4825,11 +4847,13 @@ export function apply(ctx: Context, config: Config): void {
     // Undefined on the very first request of a session/process, which is
     // exactly when there is no incumbent to protect.
     const incumbent = store.rotatedAccount()
+    const prefs = poolPreferencesOf(current(), region)
     const winner = rankPool(
       await localPoolMembers(region),
       Date.now(),
-      poolPreferencesOf(current(), region).orderAccountIds,
+      prefs.orderAccountIds,
       incumbent,
+      prefs.creditFloor,
     ).find(row => row.excludedBy === undefined)
     // Nobody usable is NOT "no account": clearing the override hands the REQUEST
     // to the saved selection, and the failure is then reported honestly instead of
@@ -4854,7 +4878,8 @@ export function apply(ctx: Context, config: Config): void {
     const credential = await stacks[region].store.current().catch(() => undefined)
     if (credential === undefined) return false
     const servingId = workbuddyAccountId(credential)
-    const row = rankPool(await localPoolMembers(region), Date.now(), poolPreferencesOf(current(), region).orderAccountIds)
+    const prefs = poolPreferencesOf(current(), region)
+    const row = rankPool(await localPoolMembers(region), Date.now(), prefs.orderAccountIds, undefined, prefs.creditFloor)
       .find(candidate => candidate.account.id === servingId)
     // Not a member at all (unchecked, or the pool is empty) means the pool has no
     // opinion, so it must not assert one.
@@ -4989,6 +5014,8 @@ export function apply(ctx: Context, config: Config): void {
       ...probeInputTokens === undefined ? {} : { probeInputTokens },
       memberAccountIds: pool?.memberAccountIds ?? [],
       orderAccountIds: pool?.orderAccountIds ?? [],
+      // #376: 0 (or absent on an older profile) disables the safety line.
+      creditFloor: pool?.creditFloor ?? 0,
       // `=== true`, not `?? false`: an older profile has no key at all, and an
       // absent answer must read as OFF — this switch authorises a real WRITE.
       autoCheckin: pool?.autoCheckin === true,

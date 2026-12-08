@@ -2188,6 +2188,8 @@ export type WorkBuddyWebPoolExclusion =
    * refusal, another account can serve and this one should be benched.
    */
   | 'account-restricted'
+  /** Known balance below the user's credit safety line (#376). */
+  | 'below-credit-floor'
   | 'not-found'
   | 'unavailable'
   | 'failed'
@@ -2442,6 +2444,8 @@ export interface WorkBuddyWebMultiplierRefresh {
 
 export interface WorkBuddyWebPool {
   enabled: boolean
+  /** Credit safety line (#376); absent/0 means the feature is off. */
+  creditFloor?: number
   /**
    * Whether this region offers the daily check-in at all.
    *

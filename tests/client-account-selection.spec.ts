@@ -311,6 +311,14 @@ describe('writePoolPreferences', () => {
     expect(pool?.['growthActivity']).toBe(true)
   })
 
+  it('writes the credit safety line when supplied (#376)', async () => {
+    const { scope, document } = scopeWith({ regions: { cn: {} } })
+    await writePoolPreferences(scope, 'cn', { ...PREFERENCES, creditFloor: 50 })
+    const pool = (document()['regions'] as Record<string, { pool?: Record<string, unknown> }>).cn?.pool
+    expect(pool?.['creditFloor']).toBe(50)
+  })
+
+
   it('PRESERVES the model list when saving pool preferences', async () => {
     // The pool shares a slot with the model list, so this write must merge
     // rather than replace — otherwise configuring the pool would delete the

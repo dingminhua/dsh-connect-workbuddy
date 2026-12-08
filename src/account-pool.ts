@@ -222,6 +222,14 @@ export type WorkBuddyPoolExclusion =
    * re-authenticates or appeals successfully.
    */
   | 'account-restricted'
+  /**
+   * A known balance is below the user's configured credit safety line (#376).
+   * Unlike `out-of-credit` this is a PROACTIVE exclusion: the account still has
+   * credits, but spending them would drain it to the point the upstream sends
+   * the user an SMS. Only set when the floor is on and a balance was actually
+   * READ — an unread balance is never guessed into this verdict.
+   */
+  | 'below-credit-floor'
   | 'not-found'
   | 'unavailable'
   | 'failed'
@@ -551,11 +559,35 @@ function recoversAtOf(
  * throws on missing data (an account with no credits is ranked as 0, not
  * crashed on).
  */
+/**
+ * The credit safety line (issue #376): a KNOWN balance below `floor` is excluded
+ * proactively, so the account is not drained to the point the upstream SMSs the
+ * user. Two guards keep this from over-reaching:
+ *
+ *   - `floor <= 0` means the feature is OFF — no one is excluded.
+ *   - `member.credits === undefined` means the balance was NOT READ; a read
+ *     failure must never be guessed into an exclusion (the same rule that keeps
+ *     a stale probe from benching a healthy account).
+ *
+ * A zero-balance account with a floor set IS excluded — setting the floor is an
+ * explicit choice to spend above it, so the free-model exception (#368) no longer
+ * applies by the user's own decision.
+ */
+export function creditFloorExclusion(
+  member: WorkBuddyPoolMember,
+  creditFloor: number,
+): WorkBuddyPoolExclusion | undefined {
+  if (creditFloor <= 0) return undefined
+  if (member.credits === undefined) return undefined
+  return member.credits.total < creditFloor ? 'below-credit-floor' : undefined
+}
+
 export function rankPool(
   members: readonly WorkBuddyPoolMember[],
   nowMs: number,
   orderAccountIds?: readonly string[],
   incumbentAccountId?: string,
+  creditFloor = 0,
 ): WorkBuddyPoolRanked[] {
   // The user's manual order, as a position lookup so missing ids (and accounts
   // never listed) map consistently to "sorted last". Position 0 is "first".
@@ -571,7 +603,10 @@ export function rankPool(
   const rows = members.map(member => {
     // A zero balance does not rule out free models. Keep this verdict identical
     // to the panel and shortfall explanation: only a recorded failure excludes.
-    const excludedBy = exclusionOf(member.probe, nowMs)
+    // The safety line is an ADDITIONAL, in-memory exclusion: it never writes a
+    // probe or vault state, so a daily reset (balance rises above the floor)
+    // clears it on the next snapshot with no local bookkeeping (#376).
+    const excludedBy = exclusionOf(member.probe, nowMs) ?? creditFloorExclusion(member, creditFloor)
     let atRiskAmount = member.credits?.expiringSoon ?? 0
     let firstDeadline = atRiskAmount > 0
       ? member.credits?.nearestExpiryMs ?? Number.POSITIVE_INFINITY
@@ -752,8 +787,9 @@ export function pickAccount(
   nowMs: number,
   orderAccountIds?: readonly string[],
   incumbentAccountId?: string,
+  creditFloor = 0,
 ): WorkBuddyPoolAccount | undefined {
-  return rankPool(members, nowMs, orderAccountIds, incumbentAccountId)
+  return rankPool(members, nowMs, orderAccountIds, incumbentAccountId, creditFloor)
     .find(row => row.excludedBy === undefined)?.account
 }
 
