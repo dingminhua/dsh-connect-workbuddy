@@ -210,7 +210,21 @@ export function availabilityLine(
         // A non-cooldown verdict keeps its own words: an exhausted quota or a
         // rejected credential is STILL the reason the account cannot serve, and
         // dropping that would hide the one thing the user has to act on.
-        return probe.outcome === 'rate-limited' || probe.outcome === 'model-busy'
+        //
+        // #389: transport failures (`unavailable` / `failed`, e.g. a DNS
+        // ENOTFOUND burst) are ALSO cooldowns — `exclusionOf` returns undefined
+        // the instant their `retryAtMs` passes, so they are back in the pool and
+        // the dot is green. Leaving their old verdict printed here said
+        // "连不上上游" in the present tense for a measurement from the day
+        // before. They belong in the same silent set as rate-limited/model-busy.
+        // The genuinely persistent verdicts (credential-rejected,
+        // account-restricted, not-found, out-of-credit) still speak — they do
+        // NOT carry a self-healing retry and are not in this branch's elapsed
+        // cooldown shape anyway.
+        return probe.outcome === 'rate-limited'
+          || probe.outcome === 'model-busy'
+          || probe.outcome === 'unavailable'
+          || probe.outcome === 'failed'
           ? undefined
           : outcomeText(t, probe.outcome)
       }
@@ -297,7 +311,12 @@ export function availabilityMark(
       // `availabilityLine`: the panel's dot is already green, and the sentence that
       // used to sit beside it contradicted it. A quota refresh or a rejected
       // credential keeps its own reason, because waiting does not clear those.
-      return probe.outcome === 'rate-limited' || probe.outcome === 'model-busy'
+      // #389: transport cooldowns (unavailable/failed) belong in the silent set
+      // too — see the matching rule in `availabilityLine`.
+      return probe.outcome === 'rate-limited'
+        || probe.outcome === 'model-busy'
+        || probe.outcome === 'unavailable'
+        || probe.outcome === 'failed'
         ? undefined
         : outcomeMarkText(t, probe.outcome)
     }
@@ -354,16 +373,24 @@ export function stateTone(account: AccountStateInput, nowMs: number = Date.now()
   // would assert a health nobody checked, and red a failure nobody saw. The card
   // re-tests the account by itself, so the honest reading lasts about one request.
   const probe = account.probe
-  if (probe !== undefined
+  // #389: all four self-healing cooldown outcomes (rate-limited, model-busy,
+  // unavailable, failed) agree here — elapsed and re-admitted means 'unknown'
+  // (grey), never a red dot beside a blank line.
+  const selfHealingCooldown = probe !== undefined
     && probe.retryAtMs !== undefined
     && probe.retryAtMs <= nowMs
-    && (probe.outcome === 'rate-limited' || probe.outcome === 'model-busy')) {
+    && (probe.outcome === 'rate-limited'
+      || probe.outcome === 'model-busy'
+      || probe.outcome === 'unavailable'
+      || probe.outcome === 'failed')
+  if (selfHealingCooldown) {
     return account.excludedBy === undefined ? 'unknown' : 'warn'
   }
   if (account.excludedBy !== undefined) {
     return account.excludedBy === 'rate-limited'
       || account.excludedBy === 'model-busy'
       || account.excludedBy === 'unavailable'
+      || account.excludedBy === 'failed'
       ? 'warn'
       : 'error'
   }

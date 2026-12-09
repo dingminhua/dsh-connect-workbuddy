@@ -341,4 +341,26 @@ describe('an elapsed cooldown says nothing instead of contradicting the dot', ()
     }, NOW)
     expect(mark).toContain('row.recoversHours')
   })
+
+  it('#389: elapsed TRANSPORT cooldowns (unavailable/failed) go silent too', () => {
+    // A DNS ENOTFOUND burst writes `unavailable` on several accounts at once,
+    // each with a 60s TRANSPORT_COOLDOWN_MS. `exclusionOf` re-admits them the
+    // instant it passes — but the panel kept printing 「连不上上游」 in the
+    // present tense for a measurement from the day before, because only
+    // rate-limited/model-busy were in the silent set. All three surfaces must
+    // agree: no verdict, no mark, and a grey (unknown) dot.
+    for (const outcome of ['unavailable', 'failed'] as const) {
+      expect(availabilityLine(t, { probe: { outcome, retryAtMs: RETRY_PAST } }, NOW),
+        `${outcome} line`).toBeUndefined()
+      expect(availabilityMark(t, { probe: { outcome, retryAtMs: RETRY_PAST } }, NOW),
+        `${outcome} mark`).toBeUndefined()
+      expect(stateTone({ probe: { outcome, retryAtMs: RETRY_PAST } }, NOW),
+        `${outcome} tone`).toBe('unknown')
+      // A cooldown STILL running keeps its live verdict/countdown.
+      const live = availabilityMark(t, { probe: { outcome, retryAtMs: NOW + 30_000 } }, NOW) ?? ''
+      expect(live, `${outcome} live`).not.toBe('')
+      expect(stateTone({ probe: { outcome, retryAtMs: NOW + 30_000 } }, NOW),
+        `${outcome} live tone`).toBe('warn')
+    }
+  })
 })
