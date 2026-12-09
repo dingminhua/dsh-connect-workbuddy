@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.38.11 (2026-12-09)
+
+### Hy4 全系列（含 flash）默认支持图片
+
+按用户明确要求，Hy4 家族所有变体（`hy4free` / `hy4std` / `hy4flash-free` / `hy4-preview*` / `hy4std-x` 等任何 `hy4` 开头的 id）默认预勾选图片。Hy4 GA 起全系引入视觉，此前核验表按「精确 id、不猜」只列了两个 GA id，新增的 flash 等变体会以 `unknown` 默认不勾、让用户以为模型不支持图片（#255/#377 同类）。现对**仅 Hy4 这一族**放宽为家族规则，经 `nativeModalityOf` 生效；`imageDefaultFor` 改走 `nativeModalityOf`（原先直接查精确表，会漏掉家族规则）。
+
+**范围严格限定**：Hy3 不受影响（`hy3` 仍为文档确认的 `text`、`hy3-x` 等仍 `unknown`），其它家族不放宽；平台显式 `supportsImages: false` 仍一票否决。更新了 `docs/DESIGN.md` 的核验表说明与 `tests/native-modality.spec.ts`。
+
+**测试**：13 项（含全 Hy4 家族 multimodal、Hy3 不变、平台否决）；变异（去掉家族规则）使该条变红。全量 `pnpm run check` 4232 项通过。
+
 ## 5.38.10 (2026-12-08)
 
 ### 模型选择提示文案改为描述语义（#377）

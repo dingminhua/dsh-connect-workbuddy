@@ -44,7 +44,9 @@ describe('nativeModalityOf', () => {
 
   it('leaves an unlisted model unknown instead of guessing', () => {
     // 'auto' is handled above; these are real-roster ids with no vendor source.
-    for (const id of ['hy3-x', 'hy4-preview-f', 'kimi-k2.8-preview', 'gpt-5.6-sol', 'gemini-3.5-flash', 'grok-4.7']) {
+    // hy4-* is no longer here: the whole Hy4 family is multimodal by the user's
+    // explicit 2026-12-09 request (see the Hy4 family test below).
+    for (const id of ['hy3-x', 'kimi-k2.8-preview', 'gpt-5.6-sol', 'gemini-3.5-flash', 'grok-4.7']) {
       expect(nativeModalityOf(id), id).toBe('unknown')
     }
   })
@@ -57,7 +59,8 @@ describe('nativeModalityOf', () => {
     expect(nativeModalityOf('glm-5.3-flash')).toBe('multimodal')
     expect(nativeModalityOf('hy3')).toBe('text')
     expect(nativeModalityOf('hy3-x')).toBe('unknown')
-    // Anything built by appending must not inherit either.
+    // Anything built by appending must not inherit either — EXCEPT the Hy4
+    // family, which is multimodal by explicit user request (hy3 is NOT hy4).
     expect(nativeModalityOf('glm-5.3-anything')).toBe('unknown')
     expect(nativeModalityOf('hy3-suffix')).toBe('unknown')
   })
@@ -132,30 +135,25 @@ describe('NATIVE_MODALITY_BY_MODEL_ID', () => {
     expect(nativeModalityOf('space-bunny-2')).toBe('unknown')
   })
 
-  it('classifies BOTH Hy4 GA ids as multimodal, and does not inherit the preview verdict', () => {
-    // Issue #255: a user reported Hy4 could not read images. The cause was not
-    // the model — the GA ids were absent from this table, so `nativeModalityOf`
-    // answered `unknown` and `imageDefaultFor` left the box unchecked.
-    //
-    // The trap this pins: the table used to carry `hy4-preview: 'text'`, and the
-    // preview build really was text-only (its model card says
-    // `pipeline_tag: text-generation`). The GA release introduced vision. So a
-    // family/prefix rule — or simply keeping the preview key and assuming the
-    // ids are interchangeable — would carry the OLD verdict onto the NEW model
-    // and reproduce the bug. Both GA ids are listed explicitly for the same
-    // reason: `imageDefaultFor` matches the exact id the roster carries, so
-    // pre-checking only one tier would leave the other refusing images.
-    for (const id of ['hy4free', 'hy4std']) {
+  it('classifies the WHOLE Hy4 family as multimodal, including flash variants', () => {
+    // Issue #255 first pinned the two GA ids (hy4free/hy4std). User request
+    // 2026-12-09 widened this to the ENTIRE Hy4 family: "hy 的模型不管是不是
+    // flash 都默认支持图片". The GA release introduced vision into the family,
+    // and the user confirmed every Hy4 variant reads images — so any id starting
+    // with `hy4` is now multimodal, which means a newly-listed flash tier is
+    // pre-checked instead of silently arriving `unknown` with an unticked box
+    // (the exact shape of #255/#377).
+    for (const id of ['hy4free', 'hy4std', 'hy4-preview', 'hy4-preview-f', 'hy4-preview-x', 'hy4flash-free', 'hy4std-x', 'hy4']) {
       expect(nativeModalityOf(id), id).toBe('multimodal')
       expect(imageDefaultFor({ id, supportsImages: true }), id).toBe(true)
       // A platform `false` still vetoes, like every other entry.
       expect(imageDefaultFor({ id, supportsImages: false }), id).toBe(false)
     }
-    // The preview id is gone from the roster and must not be revived as a
-    // text-only key: that would re-assert the family is text-only.
-    expect(nativeModalityOf('hy4-preview')).toBe('unknown')
-    // And the modality does not leak to an unlisted sibling.
-    expect(nativeModalityOf('hy4')).toBe('unknown')
-    expect(nativeModalityOf('hy4std-x')).toBe('unknown')
+    // The rule is scoped to Hy4 ONLY: Hy3 stays text/unknown, and no other
+    // family gets a prefix verdict.
+    expect(nativeModalityOf('hy3')).toBe('text')
+    expect(nativeModalityOf('hy3-x')).toBe('unknown')
+    expect(nativeModalityOf('hy3-free-trial-202608')).toBe('unknown')
+    expect(nativeModalityOf('hy9')).toBe('unknown')
   })
 })

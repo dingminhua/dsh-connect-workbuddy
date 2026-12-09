@@ -138,7 +138,19 @@ export function isRouterModelId(modelId: string): boolean {
  */
 export function nativeModalityOf(modelId: string): WorkBuddyNativeModality {
   if (isRouterModelId(modelId)) return 'router'
-  return NATIVE_MODALITY_BY_MODEL_ID[modelId] ?? 'unknown'
+  const exact = NATIVE_MODALITY_BY_MODEL_ID[modelId]
+  if (exact !== undefined) return exact
+  // HY4 FAMILY RULE (user request 2026-12-09): the whole Hy4 family reads
+  // images — the GA release introduced vision, and the user (who measured the
+  // roster) confirmed every Hy4 variant, flash included, is image-capable.
+  // The standard "exact id only, no family guess" rule is deliberately relaxed
+  // for this ONE family so a newly-listed Hy4 variant (e.g. a flash tier) is
+  // pre-checked instead of silently arriving as `unknown` with an unticked
+  // image box — the exact shape of issue #255/#377. This does NOT leak to Hy3:
+  // `hy3*` stays text/unknown, and `glm-5.3` vs `glm-5.3-flash` keep their
+  // distinct verdicts. `imageDefaultFor` still honours a platform `false`.
+  if (modelId.startsWith('hy4')) return 'multimodal'
+  return 'unknown'
 }
 
 /**
@@ -156,5 +168,9 @@ export function nativeModalityOf(modelId: string): WorkBuddyNativeModality {
  */
 export function imageDefaultFor(info: { id: string; supportsImages?: boolean }): boolean {
   if (info.supportsImages === false) return false
-  return NATIVE_MODALITY_BY_MODEL_ID[info.id] === 'multimodal'
+  // Go through nativeModalityOf, NOT the raw table: that is where the scoped
+  // Hy4-family rule lives (every hy4* reads images, 2026-12-09). Reading the
+  // table directly would pre-check only the two pinned GA ids and leave every
+  // newer Hy4 flash variant unticked — exactly the gap this closes.
+  return nativeModalityOf(info.id) === 'multimodal'
 }

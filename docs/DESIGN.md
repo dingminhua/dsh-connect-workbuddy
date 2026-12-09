@@ -269,6 +269,8 @@ Config:
 >
 > **不做前缀/族匹配**：`glm-5.3` 是 `text` 而 `glm-5.3-flash` 是 `multimodal`，前缀规则必然错一个；`hy3` 是 `text` 而 `hy3-x` 无来源，不能用族关系把结论传下去；B 档的 `minimax-m3.1-flash` 同样不会把 `minimax-m3.1` 带上。表按**精确 id** 匹配，未列出的新模型一律 `unknown`。
 >
+> **唯一的例外：Hy4 全家族（用户 2026-12-09 明确要求）**：`hy4` 开头的 id 一律按 `multimodal` 预勾选——Hy4 GA 起全系引入视觉，用户（实测过名册）确认所有 Hy4 变体（含 flash、`preview`、`-x` 等）都能读图。这是有意打破上面的「不猜」，仅限 Hy4 这一族：新出现的 Hy4 变体自动预勾选，不再像 #255/#377 那样因为缺一条精确表项就以 `unknown` 默认不勾、让用户以为模型不支持图片。**Hy3 不受影响**（`hy3` 仍是文档确认的 `text`、`hy3-x` 仍 `unknown`），其它家族也不放宽。`imageDefaultFor` 必须经 `nativeModalityOf` 走这条规则（不能直接查精确表），平台显式 `false` 依旧一票否决。由 `tests/native-modality.spec.ts` 钉住。
+>
 > **本机实测影响面**（2026-10-30 用本机 CN 的 `cli` 名册 21 个重算，此前那节的 16 个是 2026-09-29 的名册）：
 >
 > - CN 21 个里 **9 个**会预勾选（A 档 7 个：`glm-5.3-flash`、`glm-5v-turbo`、`deepseek-v4.1-flash`、`kimi-k3-1`、`minimax-m3`、`hy4free`、`hy4std`；B 档 2 个：`space-bunny`、`minimax-m3.1-flash`）。被排除的纯文本有 `glm-5.3`、`glm-5.2`、`glm-5.1`、`hy3`、`deepseek-v4-pro`（上游对它们全报 true）。
