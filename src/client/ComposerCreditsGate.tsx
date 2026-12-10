@@ -55,11 +55,20 @@ export interface ModelSelectionProjectionLike {
  *
  * `next` wins over `lastUsed`: a switch that has landed but not yet been sent
  * is still the selection the composer displays.
+ *
+ * Vision Router switches the session to a `<provider>-vision` twin whenever
+ * 识图 is enabled. The readout is provider-scoped, so the twin must be mapped
+ * back to its source route — otherwise the region lookup below misses and the
+ * credits silently disappear as soon as image recognition is toggled on.
+ * Strip exactly ONE suffix: a source route may itself end in `-vision`, and we
+ * must never manufacture a nested `-vision-vision`.
  */
 export function selectedProviderOf(projection: ModelSelectionProjectionLike | undefined): string | undefined {
   const candidate = projection?.next ?? projection?.lastUsed
   const provider = candidate?.provider
-  return typeof provider === 'string' && provider !== '' ? provider : undefined
+  if (typeof provider !== 'string' || provider === '') return undefined
+  const VISION_SUFFIX = '-vision'
+  return provider.endsWith(VISION_SUFFIX) ? provider.slice(0, -VISION_SUFFIX.length) : provider
 }
 
 /**

@@ -44,6 +44,17 @@ describe('selectedProviderOf', () => {
     expect(selectedProviderOf({ next: { provider: '' } })).toBeUndefined()
     expect(selectedProviderOf({ next: { provider: 42 } })).toBeUndefined()
   })
+
+  it('maps a vision-router `<provider>-vision` twin back to its source route', () => {
+    // Vision Router switches the session to a `<provider>-vision` twin whenever
+    // 识图 is on. The credit readout is provider-scoped, so without normalizing
+    // the twin the region lookup misses and the credits vanish the moment the
+    // user enables image recognition.
+    expect(selectedProviderOf({ next: { provider: 'workbuddy-vision' } })).toBe('workbuddy')
+    expect(selectedProviderOf({ next: { provider: 'workbuddy-global-vision' } })).toBe('workbuddy-global')
+    // The twin rule is one-shot: never manufacture a nested "-vision-vision".
+    expect(selectedProviderOf({ next: { provider: 'workbuddy-vision-vision' } })).toBe('workbuddy-vision')
+  })
 })
 
 describe('composerCreditsRegionOf', () => {
