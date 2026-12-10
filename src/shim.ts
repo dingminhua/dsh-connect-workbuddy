@@ -26,6 +26,7 @@ import { preferredAccountName, workbuddyAccountId } from './auth.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyRefusalReport } from './off-thinking.ts'
 import { usageOfChunk } from './body-report.ts'
+import { recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
 import type { WorkBuddyUsageCounts } from './body-report.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { DsmlStreamBuffer } from './dsml-recovery.ts'
@@ -666,6 +667,7 @@ class RecoveryStream {
      * on the wire and be unreadable to every consumer at once.
      */
     private readonly onUsage?: (usage: WorkBuddyUsageCounts) => void,
+    private readonly onCredit?: (credit: number) => void,
   ) {
     this.buffer = gate === undefined ? undefined : new DsmlStreamBuffer(gate)
     this.notice = notice
@@ -832,6 +834,7 @@ class RecoveryStream {
 
   /** Whether a usage measurement has already been reported for this stream. */
   private usageReported = false
+  private creditReported = false
 
   /**
    * Read the upstream's token counts out of one parsed chunk and report them.
@@ -848,9 +851,14 @@ class RecoveryStream {
    *     difference.
    */
   private noteUsage(chunk: Record<string, unknown>): void {
-    if (this.usageReported || this.onUsage === undefined) return
+    if ((this.usageReported || this.onUsage === undefined) && (this.creditReported || this.onCredit === undefined)) return
     const usage = usageOfChunk(chunk)
     if (usage === undefined) return
+    if (!this.creditReported && this.onCredit !== undefined && usage.credit !== undefined) {
+      this.creditReported = true
+      this.onCredit(usage.credit)
+    }
+    if (this.usageReported || this.onUsage === undefined) return
     this.usageReported = true
     try {
       this.onUsage(usage)
@@ -2687,7 +2695,11 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     const notice = switchedFrom === undefined || switchedBecause === undefined
       ? undefined
       : failoverNoticeText(switchedFrom, switchedBecause)
-    const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage)
+    // This header is consumed locally. client.chatStream builds its own
+    // upstream headers and never forwards the loopback request headers.
+    const creditRequest = req.headers[WORKBUDDY_CREDIT_HEADER]
+    const onCredit = creditRequest === undefined ? undefined : (credit: number) => recordWorkBuddyCredit(creditRequest, credit)
+    const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage, onCredit)
     await writer.consume(result.response.body)
 
     // The one outcome that can only be recognised AFTER the stream: the turn
@@ -2706,7 +2718,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
           // and then the retry would be the two-answers-spliced-together failure
           // the failover loop refuses to risk.
           writer.discard()
-          const retried = new RecoveryStream(res, gate, logger)
+          const retried = new RecoveryStream(res, gate, logger, undefined, undefined, onCredit)
           await retried.consume(attempt.response.body)
           retried.finish()
           reportFailures()

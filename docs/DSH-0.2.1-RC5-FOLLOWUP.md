@@ -1,5 +1,7 @@
 # DSH 0.2.1-rc.5 升级复核
 
+> 本文记录 rc.5 当时的接入状态。当前回复页脚增加了 `conversation.chat.assistant-actions`，现行槽位清单见 [设计说明](DESIGN.md)。
+
 > 调研日期：2026-10-30
 > 宿主实测版本：`0.2.1-rc.5`（`DeepSeek Harness.app` 的 `CFBundleShortVersionString` 与
 > `CFBundleVersion` 一致；`desktop-runtime.json` 的 `release.version` 同为 `0.2.1-rc.5`，
