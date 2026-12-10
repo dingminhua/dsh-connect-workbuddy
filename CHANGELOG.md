@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### 修复：开启识图后积分读数消失
+
+**症状。** 勾上识图（Vision Router）后，输入框旁的积分读数整个消失；关掉识图又回来。插件升级后也会复现。
+
+**根因。** Vision Router 开启识图时会把当前会话的 provider 切到 `<provider>-vision` 孪生路由（`workbuddy` → `workbuddy-vision`，`workbuddy-global` → `workbuddy-global-vision`）。积分读数是按 provider 归属的：`selectedProviderOf()` 原样返回 provider，`composerCreditsRegionOf()` 再查 `WORKBUDDY_COMPOSER_PROVIDERS[provider]`——孪生名不在表里，于是返回 `undefined`，整个 gate 不渲染。不是用量接口或设置开关的问题，是归属判定那一步落空。
+
+**修法。** 在 `selectedProviderOf()` 里把 `<provider>-vision` 回剥到源路由。只剥一层后缀（`-vision`），不做递归：源路由本身可能就以 `-vision` 结尾，重复回剥会制造 `-vision-vision` 之类的嵌套，反而丢掉真实路由。其余逻辑（next 优先于 lastUsed、空值/非字符串仍判无选择）不变。
+
+**测试。** `tests/composer-credits-gate.spec.ts` 新增一条：两个孪生名分别解析回源路由，且 `-vision-vision` 只剥一层。变异验证：把回剥去掉，该条变红。PII 扫描 clean，typecheck 通过。
+
 ## 5.38.13 (2026-12-10)
 
 ### 静态回退目录按 live 快照重采；body 报告新增 reasoning 前后自检（#393 / #392）
