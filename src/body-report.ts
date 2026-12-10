@@ -121,6 +121,16 @@ export interface WorkBuddyBodyMessageReport {
   blocks: WorkBuddyBodyBlockReport[]
 }
 
+/** Reasoning-bearing fields in one body, counted without retaining any text. */
+export interface WorkBuddyBodyReasoningSummary {
+  /** Number of non-empty reasoning fields across all messages. */
+  blocks: number
+  /** Total reasoning characters (code points). */
+  chars: number
+  /** Number of messages carrying at least one non-empty reasoning field. */
+  messages: number
+}
+
 /** What one request body was made of. Counts only — never content. */
 export interface WorkBuddyBodyReport {
   /** ISO timestamp, so two captures can be lined up in time. */
@@ -131,6 +141,15 @@ export interface WorkBuddyBodyReport {
   /** Total bytes of the serialized body, as sent. */
   bodyBytes: number
   messageCount: number
+  /** Non-empty reasoning fields in the body that is sent upstream. */
+  reasoning: WorkBuddyBodyReasoningSummary
+  /**
+   * The same summary for the body BEFORE the plugin's request rewrites (#392).
+   * Present only when the caller supplied the original host body. Comparing it
+   * with {@link reasoning} answers whether this plugin dropped reasoning while
+   * preparing the request; it cannot answer whether pi-ai omitted it earlier.
+   */
+  reasoningBeforePrepare?: WorkBuddyBodyReasoningSummary
   /**
    * What the UPSTREAM counted for this request, when it said.
    *
@@ -288,6 +307,21 @@ function describeMessage(message: Record<string, unknown>): WorkBuddyBodyMessage
   return { role, chars, cjkChars, blocks }
 }
 
+/** Count non-empty reasoning fields in an already-described body. */
+function reasoningSummary(messages: readonly WorkBuddyBodyMessageReport[]): WorkBuddyBodyReasoningSummary {
+  let blocks = 0
+  let chars = 0
+  let messagesWithReasoning = 0
+  for (const message of messages) {
+    const reasoning = message.blocks.filter(entry => entry.type === 'reasoning')
+    if (reasoning.length === 0) continue
+    messagesWithReasoning += 1
+    blocks += reasoning.length
+    chars += reasoning.reduce((sum, entry) => sum + entry.chars, 0)
+  }
+  return { blocks, chars, messages: messagesWithReasoning }
+}
+
 /**
  * Describe one serialized request body.
  *
@@ -323,6 +357,7 @@ export function describeBody(bodyJson: string, region: WorkBuddyRegion, nowMs: n
     ...typeof parsed['model'] === 'string' ? { model: parsed['model'] } : {},
     bodyBytes: Buffer.byteLength(bodyJson, 'utf8'),
     messageCount: messages.length,
+    reasoning: reasoningSummary(messages),
     chars,
     cjkChars,
     tools,
@@ -520,6 +555,8 @@ export async function recordBodyReport(
     env?: NodeJS.ProcessEnv
     nowMs?: number
     onError?: (error: unknown) => void
+    /** Original host body, before this plugin's request rewrites (#392). */
+    sourceBodyJson?: string
   } = {},
 ): Promise<((usage: WorkBuddyUsageCounts | undefined) => void)> {
   const directory = bodyReportDirectory(options.env)
@@ -527,6 +564,10 @@ export async function recordBodyReport(
   try {
     const report = describeBody(bodyJson, region, options.nowMs ?? Date.now())
     if (report === undefined) return () => {}
+    if (options.sourceBodyJson !== undefined) {
+      const before = describeBody(options.sourceBodyJson, region, options.nowMs ?? Date.now())
+      if (before !== undefined) report.reasoningBeforePrepare = before.reasoning
+    }
     await appendBodyReport(directory, report)
     return attachUsage(directory, report, options.onError)
   } catch (error: unknown) {

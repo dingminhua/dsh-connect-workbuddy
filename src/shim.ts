@@ -246,13 +246,16 @@ export interface WorkBuddyShimOptions {
    *
    * It exists so the plugin can record what was actually sent without the shim
    * having to know where that record goes: the region belongs to whoever wires
-   * this up, and the report is a plugin concern. The body handed over is the
-   * post-`prepareChatBody` one, because THAT is what the upstream counts.
+   * this up, and the report is a plugin concern. The first argument is the body
+   * of the FIRST upstream attempt (post-prepare, including any learned
+   * perturbation), because THAT is what the upstream counts. The second is the
+   * original host body; comparing its reasoning summary with the first answers
+   * whether this plugin dropped reasoning during preparation (#392).
    *
    * Fired without awaiting: a request must never wait on a diagnostic. The
-   * callee must treat the string as read-only.
+   * callee must treat both strings as read-only.
    */
-  onRequestBody?: (bodyJson: string) => void
+  onRequestBody?: (bodyJson: string, sourceBodyJson?: string) => void
   /**
    * Called with the token counts the UPSTREAM reported for the request whose
    * body was just handed to {@link onRequestBody} (issue #59).
@@ -1926,17 +1929,6 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         logger?.warn('dsh-connect-workbuddy: request-model report failed', error)
       }
     }
-    // Record WHAT goes upstream (issue #59). Handed the prepared body on purpose:
-    // it is the one the upstream counts, and reading it must not change it.
-    if (onRequestBody !== undefined) {
-      try {
-        onRequestBody(prepared)
-      } catch (error: unknown) {
-        // A diagnostic must never fail a chat request.
-        logger?.warn('dsh-connect-workbuddy: body report failed', error)
-      }
-    }
-
     // Retry the SAME prepared body against the pool's other usable accounts,
     // in the plugin's order, until one serves it or none is left.
     //
@@ -1972,6 +1964,18 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     const preferred = startPerturbed
       ? perturbChannelFingerprints(systemHeaded, channelPerturbation === 'always') ?? systemHeaded
       : systemHeaded
+    // Record the FIRST body that actually goes upstream (issue #59), together
+    // with the original host body for the reasoning-loss self-check (#392). This
+    // is deliberately after the learned perturbation is applied: a diagnostic
+    // that recorded `prepared` would not be the body the gateway counts.
+    if (onRequestBody !== undefined) {
+      try {
+        onRequestBody(preferred, raw)
+      } catch (error: unknown) {
+        // A diagnostic must never fail a chat request.
+        logger?.warn('dsh-connect-workbuddy: body report failed', error)
+      }
+    }
     let result = await client.chatStream(credential, preferred, controller.signal, sessionConversationId)
     // A refused system-forced body means the rule changed under us: clear the
     // learned rung and re-send the PLAIN form so the ladder can rediscover what

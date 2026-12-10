@@ -1,5 +1,17 @@
 # Changelog
 
+## 5.38.13 (2026-12-10)
+
+### 静态回退目录按 live 快照重采；body 报告新增 reasoning 前后自检（#393 / #392）
+
+**#393 — 回退目录不再广告已下线模型。** 用插件自身 `fetchModels()` 重读 2026-12-10 两区 live 目录，复现旧快照中的 11 个退役 ID（CN 7 / global 4），并把 `FALLBACK_WORKBUDDY_MODELS` / `FALLBACK_WORKBUDDY_MODELS_GLOBAL` 更新为当前快照（CN 17 / global 37）。仍不存积分倍率，避免静态价格再次误导；成功刷新覆盖、路由排除、离线非空等原语义不变。新增快照回归测试，变异（把退役 ID 加回）使测试变红。
+
+**#392 — reasoning 丢失自检。** `WORKBUDDY_BODY_REPORT` 新增 `reasoning`（首个实际出站 body 的非空 reasoning 块数/字符数/消息数）与 `reasoningBeforePrepare`（插件改写前的宿主 body 摘要），并把报告点移到学习到的扰动/中性头之后，确保记录的是真正首发出站体。报告仍只含计数、不含正文；空字符串与字段缺失在摘要中仍同形，不过度解释。新增 body-report 与 shim 接线测试，两处均做变异验证。
+
+**#390** 的新对照已把网关因素基本排除；本次自检用于继续区分“进入插件前缺失”与“插件准备阶段丢失”，不凭猜测改 replay 逻辑。
+
+全量 `pnpm run check` 4238 项通过，PII clean，CI 四个 job 全绿。
+
 ## 5.38.12 (2026-12-09)
 
 ### 冷却过期后 `unavailable` / `failed` 不再显示过期失败文案（#389）

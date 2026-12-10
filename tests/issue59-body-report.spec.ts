@@ -130,6 +130,42 @@ describe('describing what a request body is made of', () => {
     expect(report?.messages[1]?.blocks).toEqual([])
   })
 
+  it('summarizes reasoning blocks without retaining their text (#392)', () => {
+    const report = describeBody(bodyOf([
+      { role: 'assistant', content: '', reasoning_content: '思考内容' },
+      { role: 'assistant', content: '', reasoning: 'abc', reasoning_text: 'de' },
+      { role: 'assistant', content: '', reasoning_content: '' },
+    ]), 'cn', 0)
+    expect(report?.reasoning).toEqual({ blocks: 3, chars: 9, messages: 2 })
+  })
+
+  it('compares reasoning before and after plugin preparation (#392)', async () => {
+    const env = { [WORKBUDDY_BODY_REPORT_ENV]: directory }
+    const source = bodyOf([
+      { role: 'assistant', content: '', reasoning_content: 'first' },
+      { role: 'assistant', content: '', reasoning_content: 'second' },
+    ])
+    const prepared = bodyOf([
+      { role: 'assistant', content: '', reasoning_content: 'first' },
+    ])
+    await recordBodyReport('cn', prepared, { env, nowMs: 1000, sourceBodyJson: source })
+    const line = (await readFile(join(directory, 'cn.jsonl'), 'utf8')).trim()
+    const report = JSON.parse(line) as {
+      reasoning: { blocks: number, chars: number, messages: number }
+      reasoningBeforePrepare?: { blocks: number, chars: number, messages: number }
+    }
+    expect(report.reasoningBeforePrepare).toEqual({ blocks: 2, chars: 11, messages: 2 })
+    expect(report.reasoning).toEqual({ blocks: 1, chars: 5, messages: 1 })
+    expect(line).not.toContain('first')
+    expect(line).not.toContain('second')
+  })
+
+  it('omits the before-prepare summary when no source body was supplied', () => {
+    const report = describeBody(bodyOf([{ role: 'user', content: 'hi' }]), 'cn', 0)
+    expect(report?.reasoning).toEqual({ blocks: 0, chars: 0, messages: 0 })
+    expect(report).not.toHaveProperty('reasoningBeforePrepare')
+  })
+
   it('counts the tools array, which is re-sent on every request', () => {
     const report = describeBody(bodyOf([{ role: 'user', content: 'hi' }], {
       tools: [{ type: 'function', function: { name: 'grep', description: '搜索', parameters: { type: 'object' } } }],

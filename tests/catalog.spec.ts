@@ -218,19 +218,32 @@ describe('fallbackModelsFor', () => {
     expect(global.has('fast-model')).toBe(true)
     expect(global.has('balanced-model')).toBe(true)
     expect(global.has('primary-model')).toBe(true)
-    // The CN open-weight deepseek ids stay CN-only; the one deepseek id the
-    // international desktop channel offers is its own.
+    // The CN open-weight deepseek ids stay CN-only; the flash id is shared by
+    // both regions in the 2026-12-10 live snapshot.
     expect(cn.has('deepseek-v4-pro')).toBe(true)
     expect(global.has('deepseek-v4-pro')).toBe(false)
     expect(global.has('deepseek-v4.1-flash')).toBe(true)
-    // The CN roster does NOT carry that id, and that asymmetry decided which
-    // region SCREAMED when a save wiped `lastCatalog` and the display fell back
-    // to these lists: the CN user's saved target vanished from the fallback and
-    // the card said "已下架", while the global user's target still resolved and
-    // the same deletion went unannounced. Pinned so a future edit to either
-    // roster does not silently change which failures are visible.
-    expect(cn.has('deepseek-v4.1-flash')).toBe(false)
-    expect(cn.has('deepseek-v4-flash')).toBe(true)
+    expect(cn.has('deepseek-v4.1-flash')).toBe(true)
+  })
+
+  it('matches the 2026-12-10 live snapshot instead of advertising retired ids (#393)', () => {
+    const cn = new Set(fallbackModelsFor('cn').map(model => model.id))
+    const global = new Set(fallbackModelsFor('global').map(model => model.id))
+    expect(cn.size).toBe(17)
+    expect(global.size).toBe(37)
+    // Measured through WorkBuddyUpstreamClient.fetchModels() on 2026-12-10:
+    // these were in the old fallback but absent from both live rosters.
+    for (const id of ['hy3', 'glm-5v-turbo', 'glm-5.1', 'minimax-m3', 'kimi-k2.7', 'kimi-k2.6', 'deepseek-v4-flash']) {
+      expect(cn.has(id), id).toBe(false)
+    }
+    for (const id of ['deep-model', 'gpt-5.3-codex', 'gemini-3.5-flash', 'kimi-k2.6']) {
+      expect(global.has(id), id).toBe(false)
+    }
+    // The replacement rows must be present, not merely the old rows removed.
+    expect(cn.has('hy4flash-free')).toBe(true)
+    expect(cn.has('minimax-m4')).toBe(true)
+    expect(global.has('gpt-6.2-astra')).toBe(true)
+    expect(global.has('gemini-4-argon')).toBe(true)
   })
 
   it('asserts NO credit multipliers on the global roster (issue #214)', () => {

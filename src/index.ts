@@ -2117,8 +2117,11 @@ export function apply(ctx: Context, config: Config): void {
       // because a shim serves requests for one body at a time as far as this
       // diagnostic is concerned, and keeping the newest is the right tie-break —
       // a late measurement belongs to the most recently sent body.
-      onRequestBody: body => {
-        void recordBodyReport(region, body, { onError: error => ctx.logger.warn('dsh-connect-workbuddy: body report failed', error) })
+      onRequestBody: (body, sourceBody) => {
+        void recordBodyReport(region, body, {
+          ...sourceBody === undefined ? {} : { sourceBodyJson: sourceBody },
+          onError: error => ctx.logger.warn('dsh-connect-workbuddy: body report failed', error),
+        })
           .then(attach => { pendingUsage = attach })
           .catch((error: unknown) => ctx.logger.warn('dsh-connect-workbuddy: body report failed', error))
       },
