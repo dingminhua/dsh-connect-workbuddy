@@ -254,6 +254,17 @@ describe('where the report goes, and when it does not', () => {
     expect(JSON.parse(lines[1] as string).chars).toBeGreaterThan(JSON.parse(lines[0] as string).chars)
   })
 
+  it('attaches response-side reasoning counts independently of token usage (#392)', async () => {
+    const env = { [WORKBUDDY_BODY_REPORT_ENV]: directory }
+    const attach = await recordBodyReport('cn', bodyOf([{ role: 'user', content: 'hi' }]), { env, nowMs: 1000 })
+    attach(undefined, { frames: 3, chars: 42 })
+    await vi.waitFor(async () => {
+      const line = (await readFile(join(directory, 'cn.jsonl'), 'utf8')).trim()
+      const report = JSON.parse(line) as { reasoningResponse?: { frames: number, chars: number } }
+      expect(report.reasoningResponse).toEqual({ frames: 3, chars: 42 })
+    })
+  })
+
   it('is silent when disabled: no directory is created at all', async () => {
     await recordBodyReport('cn', bodyOf([{ role: 'user', content: 'hi' }]), { env: {} })
     expect(await readdir(directory)).toEqual([])

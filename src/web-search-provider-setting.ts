@@ -89,6 +89,33 @@ export function takeoverPlan(providerId: string): ProviderSettingPlan {
   return { kind: 'set', value: providerId }
 }
 
+/**
+ * Decide whether a takeover is needed without guessing who wrote the current
+ * value (issue #394). An existing own-id is left alone: it may be a manual pin.
+ */
+export function providerTakeoverDecision(
+  entry: { user?: Record<string, unknown>, base?: Record<string, unknown> } | undefined,
+  ownId: string,
+): { kind: 'skip' } | { kind: 'takeover', restore: ProviderSettingPlan } {
+  if (entry === undefined) return { kind: 'skip' }
+  if (entry.user?.[SEARCH_PROVIDER_PATH[0]] === ownId) return { kind: 'skip' }
+  return { kind: 'takeover', restore: restorePlan(entry, ownId) }
+}
+
+/**
+ * Decide whether a persisted takeover marker may be restored. A missing marker
+ * means the plugin owns nothing; a changed current value means the user edited
+ * it after takeover and must win.
+ */
+export function providerRestoreDecision(
+  marker: ProviderSettingPlan | undefined,
+  currentValue: unknown,
+  ownId: string,
+): { kind: 'skip' } | { kind: 'apply', plan: ProviderSettingPlan } {
+  if (marker === undefined || currentValue !== ownId) return { kind: 'skip' }
+  return { kind: 'apply', plan: marker }
+}
+
 /** Turn a plan into the host's path-op shape. */
 export function planToOp(plan: ProviderSettingPlan): SettingsPathOp {
   return plan.kind === 'set'

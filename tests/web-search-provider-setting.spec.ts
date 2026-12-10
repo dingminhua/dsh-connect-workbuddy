@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   applyProviderSetting,
   planToOp,
+  providerRestoreDecision,
+  providerTakeoverDecision,
   restorePlan,
   takeoverPlan,
   webEntry,
@@ -111,5 +113,30 @@ describe('applyProviderSetting', () => {
     const svc = settings({ mutate, describe: () => [{ ns: 'other', revision: 1 }] })
     expect(await applyProviderSetting(svc, takeoverPlan('x'))).toBe(false)
     expect(mutate).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('takeover ownership decisions (#394)', () => {
+  const own = 'dsh-connect-workbuddy-search'
+
+  it('does not claim an existing own-id: it may be a manual pin', () => {
+    expect(providerTakeoverDecision({ user: { searchProvider: own }, base: {} }, own))
+      .toEqual({ kind: 'skip' })
+  })
+
+  it('takes over a different value and records the exact restore plan', () => {
+    expect(providerTakeoverDecision({ user: { searchProvider: 'deepseek-official' }, base: {} }, own))
+      .toEqual({ kind: 'takeover', restore: { kind: 'set', value: 'deepseek-official' } })
+    expect(providerTakeoverDecision({ user: {}, base: {} }, own))
+      .toEqual({ kind: 'takeover', restore: { kind: 'unset' } })
+  })
+
+  it('restores only when a marker exists and the current value is still ours', () => {
+    expect(providerRestoreDecision({ kind: 'set', value: 'deepseek-official' }, own, own))
+      .toEqual({ kind: 'apply', plan: { kind: 'set', value: 'deepseek-official' } })
+    expect(providerRestoreDecision({ kind: 'unset' }, 'deepseek-official', own))
+      .toEqual({ kind: 'skip' })
+    expect(providerRestoreDecision(undefined, own, own)).toEqual({ kind: 'skip' })
   })
 })
