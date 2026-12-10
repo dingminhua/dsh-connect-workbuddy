@@ -27,7 +27,7 @@ import type { WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyRefusalReport } from './off-thinking.ts'
 import { usageOfChunk } from './body-report.ts'
 import { recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
-import type { WorkBuddyUsageCounts } from './body-report.ts'
+import type { WorkBuddyStreamSummary, WorkBuddyUsageCounts } from './body-report.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { DsmlStreamBuffer } from './dsml-recovery.ts'
 import type { BufferOutcome, RecoveredToolCall, RecoveryGate } from './dsml-recovery.ts'
@@ -275,6 +275,13 @@ export interface WorkBuddyShimOptions {
    * Fired without awaiting, and never allowed to fail the request.
    */
   onUpstreamUsage?: (usage: WorkBuddyUsageCounts) => void
+  /**
+   * Called once when a response stream finishes, with counts of reasoning fields
+   * observed in the upstream SSE frames (#392). Zero frames means the upstream
+   * sent no non-empty reasoning; positive frames with missing persisted reasoning
+   * points at pi-ai/host stream parsing. Counts only — never reasoning text.
+   */
+  onStreamSummary?: (summary: WorkBuddyStreamSummary) => void
   /**
    * Called with the model id of every chat request that reaches this shim
    * (issue #330).
@@ -667,6 +674,7 @@ class RecoveryStream {
      * on the wire and be unreadable to every consumer at once.
      */
     private readonly onUsage?: (usage: WorkBuddyUsageCounts) => void,
+    private readonly onStreamSummary?: (summary: WorkBuddyStreamSummary) => void,
     private readonly onCredit?: (credit: number) => void,
   ) {
     this.buffer = gate === undefined ? undefined : new DsmlStreamBuffer(gate)
@@ -802,6 +810,7 @@ class RecoveryStream {
     }
     this.closeWindow()
     if (!this.sawDone && this.res.writable) this.emitFrame('data: [DONE]\n\n')
+    this.reportStreamSummary()
     if (this.res.writable) this.res.end()
   }
 
@@ -835,6 +844,10 @@ class RecoveryStream {
   /** Whether a usage measurement has already been reported for this stream. */
   private usageReported = false
   private creditReported = false
+  /** Reasoning fields observed in upstream SSE frames (#392), counts only. */
+  private responseReasoningFrames = 0
+  private responseReasoningChars = 0
+  private streamSummaryReported = false
 
   /**
    * Read the upstream's token counts out of one parsed chunk and report them.
@@ -865,6 +878,20 @@ class RecoveryStream {
     } catch (error: unknown) {
       // A diagnostic must never fail a chat request.
       this.logger?.warn('dsh-connect-workbuddy: usage report failed', error)
+    }
+  }
+
+  /** Report response-side reasoning counts once, without retaining any text. */
+  private reportStreamSummary(): void {
+    if (this.streamSummaryReported || this.onStreamSummary === undefined) return
+    this.streamSummaryReported = true
+    try {
+      this.onStreamSummary({
+        frames: this.responseReasoningFrames,
+        chars: this.responseReasoningChars,
+      })
+    } catch (error: unknown) {
+      this.logger?.warn('dsh-connect-workbuddy: stream summary report failed', error)
     }
   }
 
@@ -909,6 +936,20 @@ class RecoveryStream {
     if (delta === undefined) {
       this.send(frame, false)
       return
+    }
+
+    // #392: count reasoning fields arriving from the upstream before any
+    // recovery rewrite. This is the missing half of the body report: if these
+    // frames are present but the host persists no reasoning, the loss is after
+    // this shim (pi-ai/host parsing); if they are absent, the upstream sent none.
+    let reasoningChars = 0
+    for (const field of ['reasoning_content', 'reasoning', 'reasoning_text'] as const) {
+      const value = delta[field]
+      if (typeof value === 'string' && value !== '') reasoningChars += value.length
+    }
+    if (reasoningChars > 0) {
+      this.responseReasoningFrames += 1
+      this.responseReasoningChars += reasoningChars
     }
 
     // A native call means the upstream is already speaking the protocol: stop
@@ -1621,6 +1662,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
   const onAccountFailure = options.onAccountFailure
   const onRequestBody = options.onRequestBody
   const onUpstreamUsage = options.onUpstreamUsage
+  const onStreamSummary = options.onStreamSummary
   const onRequestModel = options.onRequestModel
   const channelPerturbation = options.channelPerturbation ?? 'failure'
   /**
@@ -2699,7 +2741,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     // upstream headers and never forwards the loopback request headers.
     const creditRequest = req.headers[WORKBUDDY_CREDIT_HEADER]
     const onCredit = creditRequest === undefined ? undefined : (credit: number) => recordWorkBuddyCredit(creditRequest, credit)
-    const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage, onCredit)
+    const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage, onStreamSummary, onCredit)
     await writer.consume(result.response.body)
 
     // The one outcome that can only be recognised AFTER the stream: the turn
@@ -2718,7 +2760,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
           // and then the retry would be the two-answers-spliced-together failure
           // the failover loop refuses to risk.
           writer.discard()
-          const retried = new RecoveryStream(res, gate, logger, undefined, undefined, onCredit)
+          const retried = new RecoveryStream(res, gate, logger, undefined, undefined, onStreamSummary, onCredit)
           await retried.consume(attempt.response.body)
           retried.finish()
           reportFailures()

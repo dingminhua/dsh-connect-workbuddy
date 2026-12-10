@@ -4,6 +4,18 @@
 
 - 回复页脚显示 WorkBuddy 本轮实际消耗积分，来自上游回报的结算金额，包含同一轮已记录的多次模型请求。
 
+## 5.38.14 (2026-12-10)
+
+### reasoning 入站自检；保护手写 web.searchProvider；识图孪生路由积分读数（#392 / #394 / PR #395）
+
+**#392 — 入站 SSE reasoning 计数。** `WORKBUDDY_BODY_REPORT` 新增 `reasoningResponse: { frames, chars }`，只记上游响应里非空 `reasoning_content` / `reasoning` / `reasoning_text` 的帧数与字符数，不记正文。结合 `reasoningBeforePrepare` 与 `reasoning`，可三分定位：进入插件前缺失、插件准备阶段丢失、或出站完整但 pi-ai/宿主流解析缺失。报告点仍记录首个真实出站体；usage 与流计数独立附注到同一行，互不覆盖。
+
+**#394 — 不删用户手写的搜索 provider。** 新增插件自有接管标记，只在插件实际把 `web.searchProvider` 从别的值改成本插件 id 时落盘；已是本插件 id 时不夺取所有权。关闭/卸载只恢复有标记的接管，用户后来改成别的 provider 时尊重新值。标记只保存上一个 provider 决策，不保存完整 web 设置，避免把无关密钥落盘。
+
+**PR #395 — 识图孪生路由积分读数。** Vision Router 把会话切到 `<provider>-vision` 时，`selectedProviderOf()` 只剥一层 `-vision` 后缀，让积分读数回到源路由；不递归，避免制造 `-vision-vision`。
+
+**测试**：流计数、报告附注、接管决策/标记、孪生路由回归均补测试并做变异验证；全量 `pnpm run check` 4245 项通过，PII clean，CI 四个 job 全绿。
+
 ## 5.38.13 (2026-12-10)
 
 ### 静态回退目录按 live 快照重采；body 报告新增 reasoning 前后自检（#393 / #392）

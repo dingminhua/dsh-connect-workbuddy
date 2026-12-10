@@ -102,13 +102,19 @@ import {
 } from './web-search.ts'
 import {
   applyProviderSetting,
-  restorePlan,
+  providerRestoreDecision,
+  providerTakeoverDecision,
   SEARCH_PROVIDER_PATH,
   takeoverPlan,
   webEntry,
   type SettingsPathOp,
   type WebSettingsService as WebSettingsServiceLike,
 } from './web-search-provider-setting.ts'
+import {
+  clearWebSearchTakeover,
+  readWebSearchTakeover,
+  writeWebSearchTakeover,
+} from './web-search-takeover-store.ts'
 import { IMAGE_TAG_TEXT_TO_IMAGE } from './image-gen.ts'
 import type { WorkBuddyMediaModel } from './image-gen.ts'
 import {
@@ -125,7 +131,7 @@ import type {
   BridgeProjectionReader,
   BridgeToolsService,
 } from './cli-bridge/services.ts'
-import { recordBodyReport, type WorkBuddyUsageCounts } from './body-report.ts'
+import { recordBodyReport, type WorkBuddyBodyReportHandle, type WorkBuddyUsageCounts } from './body-report.ts'
 import { cooldownOf, outcomeOfFailure, parseUpstreamResetAt, probeModel, redactUpstreamText, resolveProbeInputTokens } from './probe.ts'
 import { measureTps } from './tps.ts'
 import type { UpstreamErrorKind, WorkBuddyCatalogRead } from './upstream.ts'
@@ -2059,7 +2065,7 @@ export function apply(ctx: Context, config: Config): void {
      * disabled resolves to the same noop, so nothing needs to know whether
      * reporting is on.
      */
-    let pendingUsage: (usage: WorkBuddyUsageCounts | undefined) => void = () => {}
+    let pendingUsage: WorkBuddyBodyReportHandle = () => {}
     /**
      * Credits spent by turns that went through this region (issue #320).
      *
@@ -2142,6 +2148,9 @@ export function apply(ctx: Context, config: Config): void {
         }
         pendingUsage?.(usage)
       },
+      // #392: response-side reasoning counts complete the self-check. They are
+      // attached to the same body-report line, independently of token usage.
+      onStreamSummary: summary => { pendingUsage(undefined, summary) },
       // Remember a tier refusal so the model card can name it (issue #83). The
       // reply text is not enough: compaction reads the failure as a boolean and
       // renders "could not produce a useful summary", so this is the only route
@@ -3143,8 +3152,6 @@ export function apply(ctx: Context, config: Config): void {
   {
     let web: { registerSearchProvider(provider: ReturnType<typeof createWorkBuddySearchProvider>): () => void } | undefined
     let disposeSearch: (() => void) | undefined
-    /** 接管前的 host 设置快照，只记录一次，用于精确恢复。 */
-    let savedHostSetting: { user?: Record<string, unknown>, base?: Record<string, unknown> } | undefined
     /** 防止两个 inject 回调并发时重复接管。 */
     let takeoverInFlight = false
     const provider = createWorkBuddySearchProvider({
@@ -3215,42 +3222,51 @@ export function apply(ctx: Context, config: Config): void {
       takeoverInFlight = true
       try {
         const entry = webEntry(settings)
-        if (entry === undefined) return
-        savedHostSetting = {
-          ...entry.user === undefined ? {} : { user: entry.user },
-          ...entry.base === undefined ? {} : { base: entry.base },
-        }
+        const decision = providerTakeoverDecision(entry, WORKBUDDY_SEARCH_PROVIDER_ID)
+        // 已经是我们的 id：可能是用户手工 pin，也可能是上次接管留下的。没有
+        // 标记就无法区分，因此不夺取所有权、不改写；若已有标记，保留它供
+        // 下次关闭/卸载时恢复（issue #394）。
+        if (decision.kind === 'skip') return
+        const plan = decision.restore
+        // 先落标记再改写：没有持久标记就不接管，避免关掉/卸载时无法恢复。
+        await writeWebSearchTakeover(plan)
         const applied = await applyProviderSetting(settings, takeoverPlan(WORKBUDDY_SEARCH_PROVIDER_ID))
         if (generation !== searchGeneration) {
           // 在途期间开关被关掉：刚写进去的值要撤销，不能留下失效 id。
-          if (applied) await applyProviderSetting(settings, restorePlan(savedHostSetting, WORKBUDDY_SEARCH_PROVIDER_ID))
+          if (applied) await applyProviderSetting(settings, plan)
+          await clearWebSearchTakeover()
           return
         }
         if (applied) hostProviderTakenOver = true
+        else await clearWebSearchTakeover()
       } catch (error: unknown) {
         ctx.logger.warn('dsh-connect-workbuddy: could not point web.searchProvider at the WorkBuddy search provider; select it manually in the host web-search settings', error)
       } finally {
         takeoverInFlight = false
       }
     }
-    /** 关掉开关 / 卸载时恢复宿主原来的搜索提供方。 */
+    /** 关掉开关 / 卸载时，只恢复本插件实际接管过的配置。 */
     const restoreHostProvider = async (): Promise<void> => {
       const settings = asWebSettings()
       if (settings === undefined) return
       try {
-        if (hostProviderTakenOver) {
-          await applyProviderSetting(settings, restorePlan(savedHostSetting, WORKBUDDY_SEARCH_PROVIDER_ID))
-        } else {
-          // 启动自愈：上一轮进程退出时 dispose 没跑，宿主可能仍指向我们的 id
-          // （mutate 已落盘）。开关当前是关的，就主动 unset 收回。
-          const entry = webEntry(settings)
-          const currentValue = entry?.user?.[SEARCH_PROVIDER_PATH[0]]
-          if (currentValue === WORKBUDDY_SEARCH_PROVIDER_ID) {
-            await applyProviderSetting(settings, { kind: 'unset' })
-          }
+        const plan = await readWebSearchTakeover()
+        if (plan === undefined) {
+          // 没有标记 = 本插件没有可恢复的改写。用户手工 pin 自己的 id 也必须
+          // 原样保留，不能按值猜测后删掉（issue #394）。
+          hostProviderTakenOver = false
+          return
         }
+        const entry = webEntry(settings)
+        const decision = providerRestoreDecision(
+          plan,
+          entry?.user?.[SEARCH_PROVIDER_PATH[0]],
+          WORKBUDDY_SEARCH_PROVIDER_ID,
+        )
+        // 用户在我们接管后改成了别的 provider：尊重新值，不覆盖。
+        if (decision.kind === 'apply') await applyProviderSetting(settings, decision.plan)
+        await clearWebSearchTakeover()
         hostProviderTakenOver = false
-        savedHostSetting = undefined
       } catch (error: unknown) {
         ctx.logger.warn('dsh-connect-workbuddy: could not restore web.searchProvider after disabling WorkBuddy search', error)
       }

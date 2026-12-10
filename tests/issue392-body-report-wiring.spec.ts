@@ -67,4 +67,34 @@ describe('reasoning self-check wiring (#392)', () => {
     const body = JSON.parse(reported.sent ?? '{}') as { messages: Array<{ role: string, reasoning_content?: string }> }
     expect(body.messages.find(message => message.role === 'assistant')?.reasoning_content).toBe('prior thinking')
   })
+
+  it('counts reasoning fields observed in the upstream SSE stream', async () => {
+    let summary: import('../src/body-report.ts').WorkBuddyStreamSummary | undefined
+    const encoder = new TextEncoder()
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode([
+          'data: {"choices":[{"index":0,"delta":{"reasoning_content":"think"},"finish_reason":""}]}\n\n',
+          'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":""}]}\n\n',
+          'data: [DONE]\n\n',
+        ].join('')))
+        controller.close()
+      },
+    }))
+    shim = createWorkBuddyShim({
+      store,
+      catalog: new WorkBuddyCatalog(),
+      client: { chatStream: async () => ({ ok: true, response }) } as unknown as import('../src/upstream.ts').WorkBuddyUpstreamClient,
+      onStreamSummary: value => { summary = value },
+    })
+    await shim.ready
+    const fetched = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${shim.token()}`, 'content-type': 'application/json' },
+      body: RAW,
+    })
+    await fetched.text()
+    expect(summary).toEqual({ frames: 1, chars: 5 })
+  })
+
 })

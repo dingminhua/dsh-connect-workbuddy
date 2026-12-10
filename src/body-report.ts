@@ -131,6 +131,14 @@ export interface WorkBuddyBodyReasoningSummary {
   messages: number
 }
 
+/** Reasoning fields observed in the upstream SSE response, never their text. */
+export interface WorkBuddyStreamSummary {
+  /** Number of SSE frames carrying at least one non-empty reasoning field. */
+  frames: number
+  /** Total code points across those reasoning fields. */
+  chars: number
+}
+
 /** What one request body was made of. Counts only — never content. */
 export interface WorkBuddyBodyReport {
   /** ISO timestamp, so two captures can be lined up in time. */
@@ -150,6 +158,13 @@ export interface WorkBuddyBodyReport {
    * preparing the request; it cannot answer whether pi-ai omitted it earlier.
    */
   reasoningBeforePrepare?: WorkBuddyBodyReasoningSummary
+  /**
+   * Reasoning observed in the upstream SSE response (#392). Present only when
+   * the stream summary was captured. Zero frames means the upstream sent no
+   * non-empty reasoning field; positive frames with missing persisted reasoning
+   * points at pi-ai/host stream parsing instead.
+   */
+  reasoningResponse?: WorkBuddyStreamSummary
   /**
    * What the UPSTREAM counted for this request, when it said.
    *
@@ -388,6 +403,12 @@ export interface WorkBuddyUsageCounts {
   credit?: number
 }
 
+/** Attach upstream usage and/or response-stream counts to one report line. */
+export type WorkBuddyBodyReportHandle = (
+  usage?: WorkBuddyUsageCounts,
+  stream?: WorkBuddyStreamSummary,
+) => void
+
 /** A finite, non-negative token count, or undefined for anything else. */
 function tokenCount(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
@@ -558,7 +579,7 @@ export async function recordBodyReport(
     /** Original host body, before this plugin's request rewrites (#392). */
     sourceBodyJson?: string
   } = {},
-): Promise<((usage: WorkBuddyUsageCounts | undefined) => void)> {
+): Promise<WorkBuddyBodyReportHandle> {
   const directory = bodyReportDirectory(options.env)
   if (directory === undefined) return () => {}
   try {
@@ -607,21 +628,19 @@ function attachUsage(
   directory: string,
   report: WorkBuddyBodyReport,
   onError?: (error: unknown) => void,
-): (usage: WorkBuddyUsageCounts | undefined) => void {
+): WorkBuddyBodyReportHandle {
   /**
-   * Two independent idempotence guards, kept redundant on purpose.
-   *
-   * `done` avoids a second disk read within one handle's lifetime; the
-   * "already annotated" check inside the loop catches the OTHER case — a second
-   * handle for the same body, which is what a failover retry produces (it opens
-   * its own stream, and therefore its own handle). Either alone is enough for
-   * the common path, so removing just one is not observable behaviourally;
-   * removing BOTH is, and `tests/issue59-body-report.spec.ts` pins that.
+   * Independent idempotence guards: usage and response-stream counts arrive at
+   * different times and either may be absent. A second handle for the same body
+   * (failover/retry) is caught by the per-field "already annotated" checks in
+   * the rewrite loop; these guards only avoid a second disk read in this handle.
    */
-  let done = false
-  return usage => {
-    if (usage === undefined || done) return
-    done = true
+  let usageDone = false
+  let streamDone = false
+  return (usage, stream) => {
+    if ((usage === undefined || usageDone) && (stream === undefined || streamDone)) return
+    if (usage !== undefined) usageDone = true
+    if (stream !== undefined) streamDone = true
     const file = join(directory, `${report.region}.jsonl`)
     void (async () => {
       try {
@@ -676,12 +695,18 @@ function attachUsage(
               if (parsed['region'] !== report.region) continue
               if (parsed['bodyBytes'] !== report.bodyBytes) continue
               if (parsed['messageCount'] !== report.messageCount) continue
-              // Already annotated: leave it alone. This is the guard that makes
-              // "first measurement wins" hold when a SECOND handle exists for
-              // the same body (a failover retry starts a fresh stream); `done`
-              // above only saves a disk read within one handle's lifetime.
-              if (parsed['promptTokens'] !== undefined) return
-              lines[index] = JSON.stringify({ ...parsed, ...usage })
+              const next: Record<string, unknown> = { ...parsed }
+              let changed = false
+              if (usage !== undefined && parsed['promptTokens'] === undefined) {
+                Object.assign(next, usage)
+                changed = true
+              }
+              if (stream !== undefined && parsed['reasoningResponse'] === undefined) {
+                next['reasoningResponse'] = stream
+                changed = true
+              }
+              if (!changed) return
+              lines[index] = JSON.stringify(next)
               const rewritten = lines.join('\n')
               await handle.write(rewritten, contentStart, 'utf8')
               await handle.truncate(contentStart + Buffer.byteLength(rewritten, 'utf8'))
