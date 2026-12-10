@@ -27,6 +27,7 @@ import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 import type { WorkBuddyShim } from './shim.ts'
+import { captureWorkBuddyCredits, workBuddyCreditRequestId, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
 import { offRefused } from './off-thinking.ts'
 import { defaultEffortFor } from './default-effort.ts'
 import { promoBadgeTone, selectPromoBadge } from './promo.ts'
@@ -1452,6 +1453,19 @@ export function rescueCauseOf(error: AssistantMessage): RescueCause | undefined 
   return isBodyOversizeRefusal(text) ? 'body-bytes' : undefined
 }
 
+/** Put the current call ID on the local Pi transport request. */
+function withCreditHeader(api: ProviderStreams): ProviderStreams {
+  const withHeader = (model: Model<Api>): Model<Api> => {
+    const id = workBuddyCreditRequestId()
+    return id === undefined ? model : { ...model, headers: { ...model.headers, [WORKBUDDY_CREDIT_HEADER]: id } }
+  }
+  return {
+    ...api,
+    stream: (model, context, options) => api.stream(withHeader(model), context, options),
+    streamSimple: (model, context, options) => api.streamSimple(withHeader(model), context, options),
+  }
+}
+
 /**
  * Layer the host-side context-overflow rescue onto a provider's streams.
  *
@@ -1669,12 +1683,21 @@ class EffortNormalizingAdapter extends PiAiAdapter {
     // `stream`, and `stream` is what actually reaches `resolveReasoningLevel`.
     return {
       model: this.advertiseDefaultEffort(this.advertiseOffOnly(call.model)),
-      stream: (options: GenerateOptions): AsyncIterable<StreamChunk> => call.stream(this.pinEffort(options)),
+      stream: (options: GenerateOptions): AsyncIterable<StreamChunk> =>
+        this.withCredits(options, pinned => call.stream(pinned)),
     }
   }
 
   override stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    return super.stream(this.pinEffort(options))
+    return this.withCredits(options, pinned => super.stream(pinned))
+  }
+
+  private withCredits(options: GenerateOptions, stream: (options: GenerateOptions) => AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk> {
+    const pinned = this.pinEffort(options)
+    // Auxiliary calls and callers without a chat session have no turn footer.
+    return options.sessionId === undefined || options.purpose !== undefined
+      ? stream(pinned)
+      : captureWorkBuddyCredits(() => stream(pinned))
   }
 
   /**
@@ -1785,7 +1808,7 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
       // BOTH of this bundle's routes are owned by this adapter, so a message
       // stamped with either is ours to align (issue #111). Anything else in
       // the transcript belongs to another provider and is left untouched.
-      withLegacyContext(openAICompletionsApi(), generation, modelIdentity, undefined, {
+      withLegacyContext(withCreditHeader(openAICompletionsApi()), generation, modelIdentity, undefined, {
         // Both read per request: the switch is meant to be flipped WHILE
         // looking at the bad turn, and a captured boolean would need a reload.
         get dropForeignThinking() { return options.dropForeignThinking?.() === true },

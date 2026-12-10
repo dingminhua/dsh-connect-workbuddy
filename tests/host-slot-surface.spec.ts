@@ -52,6 +52,7 @@ const CLAIMED_SLOTS: Record<string, string> = {
   'settings.section.icon': 'that page\'s nav glyph, addressed by the SAME id (unmatched ids never render)',
   'conversation.input.right': 'composer-row credit capsule (order 4, before the model picker)',
   'conversation.input.model.label': 'load badge in the model picker (single cell; the priority is MODEL_LABEL_PRIORITY, deliberately not repeated here so it cannot go stale)',
+  'conversation.chat.assistant-actions': 'settled WorkBuddy credits in the finalized assistant footer',
   'conversation.composer.dock': 'stats credits row (order 10) and CLI live row (order 11)',
   'shell.quota-notice': 'frame-wide quota notice chain contributor',
   'sidebar.panellist': 'sidebar nav row (order 2) that opens the WorkBuddy full page',
@@ -162,14 +163,10 @@ describe('the plugin claims a closed, documented set of host slots', () => {
     }
   })
 
-  it('claims nothing in the conversation.chat namespace', () => {
-    // This is the rc.5 conclusion, stated as a property: every slot we touch
-    // lives in the composer (`conversation.input.*`, `conversation.composer.*`)
-    // or the frame (`shell.*`). Nothing under `conversation.chat.*`, which is
-    // where the reasoning-body change landed.
-    for (const slot of injectedSlots()) {
-      expect(slot.startsWith('conversation.chat.'), `${slot} is in the reply transcript namespace`).toBe(false)
-    }
+  it('only contributes reply metadata in the conversation.chat namespace', () => {
+    expect(injectedSlots().filter(slot => slot.startsWith('conversation.chat.'))).toEqual([
+      'conversation.chat.assistant-actions',
+    ])
   })
 
   it('does not mention a text-split slot anywhere in src/', () => {

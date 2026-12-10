@@ -802,6 +802,7 @@ export const WORKBUDDY_CARD_CSS = `
    at the card's width a single line would break the amount away from its own
    sentence on a long date, and the amount is what must stay scannable. */
 .dsm-workbuddy-turn-credits{padding-left:19px;color:var(--dsw-alias-label-tertiary,#9aa0a8);font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}
+.dsm-workbuddy-turn-footer-credits{white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:12px;font-variant-numeric:tabular-nums}
 .dsm-workbuddy-turn-credits-last,.dsm-workbuddy-turn-credits-unknown{margin-left:6px;color:var(--dsw-alias-label-quaternary,#7c828a)}
 .dsm-workbuddy-expiry{
   display:flex;flex-direction:column;gap:2px;margin:0;

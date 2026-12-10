@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 回复页脚显示 WorkBuddy 本轮实际消耗积分，来自上游回报的结算金额，包含同一轮已记录的多次模型请求。
+
 ## 5.38.14 (2026-12-10)
 
 ### reasoning 入站自检；保护手写 web.searchProvider；识图孪生路由积分读数（#392 / #394 / PR #395）

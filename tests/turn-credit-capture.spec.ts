@@ -1,0 +1,99 @@
+import { afterEach, expect, it } from 'vitest'
+import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { createWorkBuddyAdapter, WORKBUDDY_PROVIDER } from '../src/adapter.ts'
+import type { WorkBuddyCredential, WorkBuddyCredentialStore } from '../src/auth.ts'
+import { WorkBuddyCatalog } from '../src/catalog.ts'
+import { createWorkBuddyShim } from '../src/shim.ts'
+import type { WorkBuddyShim } from '../src/shim.ts'
+
+let shim: WorkBuddyShim | undefined
+afterEach(async () => {
+  await shim?.close()
+  shim = undefined
+})
+
+const credential: WorkBuddyCredential = {
+  accessToken: 'access',
+  refreshToken: 'refresh',
+  expiresAtMs: Date.now() + 60_000,
+  domain: 'www.codebuddy.cn',
+  uid: 'fixture',
+  source: 'desktop',
+  filePath: 'fixture-auth.info',
+}
+const store = { resolve: async () => credential } as WorkBuddyCredentialStore
+const model = 'deepseek-v4.1-flash'
+
+function answer(credit: number | undefined): Response {
+  const base = { id: 'synthetic', object: 'chat.completion.chunk', created: 0, model }
+  const tokens = { prompt_tokens: 20, completion_tokens: 3, total_tokens: 23 }
+  const settlement = credit === undefined ? tokens : { ...tokens, credit }
+  const frames = [
+    { ...base, choices: [{ index: 0, delta: { content: 'Hello' }, finish_reason: null }] },
+    { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    { ...base, choices: [], usage: tokens },
+    { ...base, choices: [], usage: settlement },
+    { ...base, choices: [], usage: settlement },
+  ]
+  return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
+  })
+}
+
+async function collect(stream: AsyncIterable<StreamChunk>): Promise<StreamChunk[]> {
+  const chunks: StreamChunk[] = []
+  for await (const chunk of stream) chunks.push(chunk)
+  return chunks
+}
+
+it('returns settled credits to the originating model request when two streams overlap', async () => {
+  const catalog = new WorkBuddyCatalog()
+  catalog.set([{ id: model, name: 'Fixture model', contextWindow: 100_000, maxTokens: 2048 }])
+  let arrivals = 0
+  const bothArrived = Promise.withResolvers<void>()
+  shim = createWorkBuddyShim({
+    catalog,
+    store,
+    client: {
+      async chatStream(_account, body) {
+        const charge = body.includes('"first"') ? 0.72 : 0
+        if (++arrivals === 2) bothArrived.resolve()
+        await bothArrived.promise
+        return { ok: true, response: answer(charge) }
+      },
+    },
+  })
+  await shim.ready
+  const { adapter } = createWorkBuddyAdapter({ shim, catalog, store })
+  const first = await adapter.prepareCall(WORKBUDDY_PROVIDER, model)
+  const request = (text: string): GenerateOptions => ({
+    provider: WORKBUDDY_PROVIDER,
+    model,
+    sessionId: 'synthetic-session' as NonNullable<GenerateOptions['sessionId']>,
+    messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+  })
+  const [a, b] = await Promise.all([collect(first.stream(request('first'))), collect(adapter.stream(request('second')))])
+  expect(arrivals, JSON.stringify([a, b])).toBe(2)
+  expect(a.find(chunk => chunk.type === 'usage')?.usage, JSON.stringify(a)).toMatchObject({
+    inputTokens: 20, outputTokens: 3, workbuddyCredits: 0.72,
+  })
+  expect(b.find(chunk => chunk.type === 'usage')?.usage).toMatchObject({ workbuddyCredits: 0 })
+})
+
+it('distinguishes an unreported charge from a request with no chat session', async () => {
+  const catalog = new WorkBuddyCatalog()
+  shim = createWorkBuddyShim({
+    catalog,
+    store,
+    client: { chatStream: async () => ({ ok: true, response: answer(undefined) }) },
+  })
+  await shim.ready
+  const { adapter } = createWorkBuddyAdapter({ shim, catalog, store })
+  const request: GenerateOptions = { provider: WORKBUDDY_PROVIDER, model, messages: [] }
+  const chat = await collect(adapter.stream({
+    ...request, sessionId: 'synthetic-session' as NonNullable<GenerateOptions['sessionId']>,
+  }))
+  const oneShot = await collect(adapter.stream(request))
+  expect(chat.find(chunk => chunk.type === 'usage')?.usage).toMatchObject({ outputTokens: 3, workbuddyCredits: null })
+  expect(oneShot.find(chunk => chunk.type === 'usage')?.usage).not.toHaveProperty('workbuddyCredits')
+})
