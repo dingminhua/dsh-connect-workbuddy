@@ -1215,7 +1215,7 @@ export async function writePoolPreferences(
     /** Auto-light "active today" via ACP (issue #286). Omitted = leave untouched. */
     growthActivity?: boolean
     /**
-     * Refresh credentials near expiry during the check-in pass. Omitted = leave
+     * Renew credentials near expiry on a background pass. Omitted = leave
      * untouched.
      *
      * Opt-OUT on the wire (absent reads as ON everywhere it is used), but the

@@ -2477,16 +2477,16 @@ export interface WorkBuddyWebPool {
   /** Auto-light "active today" via ACP (issue #286). Absent means OFF. */
   growthActivity?: boolean
   /**
-   * Whether the daily check-in pass also renews credentials near expiry.
+   * Whether the plugin renews pooled credentials near expiry by itself.
    *
-   * Opt-OUT: absent means ON. That is a deliberate departure from the three
-   * switches above, all of which default off — the difference is what it costs.
-   * A pass with nothing due is a local read, sends no upstream request and never
-   * spends credit; and because its parent `autoCheckin` stays opt-in, this can
-   * never reach a user who did not already opt into the background path.
+   * Opt-OUT: absent means ON. A deliberate departure from the three switches
+   * above, all of which default off — the difference is what it costs. A pass
+   * with nothing due is a local read, sends no upstream request, never spends
+   * credit, and never changes which account serves a request.
    *
-   * Only meaningful while {@link autoCheckin} is on: with that switch off no
-   * background pass runs at all, which is why the card hides this row then.
+   * A PEER of those three rather than a sub-option of any: it covers every pool
+   * member (consumer and enterprise alike) and runs on its own clock, so it keeps
+   * working on days when the rewards were already settled.
    */
   refreshCredentials?: boolean
   /**
