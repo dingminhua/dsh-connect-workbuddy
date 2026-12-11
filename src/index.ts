@@ -146,7 +146,7 @@ import type {
 } from './account-pool-run.ts'
 import { exclusionOf } from './account-pool.ts'
 import type { WorkBuddyPoolCredits, WorkBuddyPoolExclusion, WorkBuddyPoolMember, WorkBuddyPoolProbe } from './account-pool.ts'
-import { resolveProbeModel, resolveTargetModel } from './account-pool.ts'
+import { resolveProbeModel } from './account-pool.ts'
 import { oauthPoll, oauthStart } from './oauth.ts'
 import { mergeTransferRecords, parseTransferFile, previewTransferFile, transferRecordOf } from './transfer.ts'
 import {
@@ -2076,6 +2076,50 @@ export function apply(ctx: Context, config: Config): void {
    * is no longer on is exactly the bug being fixed here.
    */
   const lastRequestModelByRegion: Record<string, string> = {}
+  /**
+   * The model this region is following in automatic mode, persisted-first.
+   *
+   * WHY PERSISTED FIRST, and why this ordering is itself the fix. The map above
+   * only records a model once a request has actually been SENT, so a model the
+   * user has just picked in the composer stayed invisible to the pool until they
+   * chatted on it — the pool kept testing the previous model. Picking a model
+   * calls `agentDefaultModel.saveSelection()` IMMEDIATELY, so the persisted
+   * default is the user's latest explicit choice and must win. The in-memory
+   * last-request model remains the fallback for the cases the default cannot
+   * answer: the deployment default belongs to another provider (e.g. a CN
+   * default while inspecting the global pool), or the service is unavailable.
+   *
+   * It also removes the start-up gap the map always had: after a restart the map
+   * is empty, and callers that ignored it fell back to `pickFreeModel()` — the
+   * free model with the LARGEST context window, i.e. `deepseek-v4.1-flash` (1M)
+   * in the global region rather than the `hy4flash-free` the user is on.
+   *
+   * The provider check is what keeps the two regions apart: a default of
+   * `workbuddy` says nothing about which model the `workbuddy-global` pool
+   * should test, and using it there would test a model that region may not offer.
+   */
+  const observedModelFor = (region: WorkBuddyRegion): string | undefined => {
+    try {
+      // Asked of the host per call rather than captured: plugin load order
+      // decides when this service exists, and the answer must track a change
+      // the user makes while the process is running.
+      const defaults = (ctx as unknown as { get(service: string): unknown }).get('agentDefaultModel') as
+        | { currentSelection?: () => { provider: string, model: string } }
+        | undefined
+      const selection = defaults?.currentSelection?.()
+      if (
+        selection !== undefined
+        && selection.provider === WORKBUDDY_PROVIDERS[region]
+        && typeof selection.model === 'string'
+        && selection.model !== ''
+      ) return selection.model
+    } catch {
+      // A Host without the service (or a selection it refuses to answer) is not
+      // an error here: fall through to the in-memory observation.
+    }
+    const seen = lastRequestModelByRegion[region]
+    return typeof seen === 'string' && seen !== '' ? seen : undefined
+  }
   for (const region of REGION_KEYS) {
     // `authFile` is volatile on the 0.1.7 line: the raw config value is a live
     // cosmokit reference, and passing it through would hand the store a
@@ -4324,6 +4368,16 @@ export function apply(ctx: Context, config: Config): void {
       },
       catalog: region => displayModels(current(), region),
       /**
+       * The model this region is FOLLOWING in automatic mode.
+       *
+       * `observedModelFor` is defined beside `lastRequestModelByRegion`, whose
+       * doc explains why the persisted default must win over that in-memory map.
+       * Exposed through the pool deps so `web-status.ts` — which cannot reach
+       * this closure — resolves the target model exactly as `regionTargetModel`
+       * does.
+       */
+      observedModel: region => observedModelFor(region),
+      /**
        * Test ONE account against the region's target model.
        *
        * The per-row button's Host half. Reuses the batch's probe dependency
@@ -5021,9 +5075,10 @@ export function apply(ctx: Context, config: Config): void {
 
   /**
    * The model a per-row test would use right now: the SAME resolution the
-   * batch route performs (`resolveTargetModel` over the region's displayed
-   * catalog and the saved preference — including a per-account override,
-   * issue #61), so a row test and a batch test never measure different models.
+   * batch route performs (`resolveProbeModel` over the region's displayed
+   * catalog, the saved preference and the observed model — including a
+   * per-account override, issue #61), so a row test and a batch test never
+   * measure different models.
    * Undefined mirrors the route's 409 states.
    */
   const regionTargetModel = (region: WorkBuddyRegion): string | undefined =>
@@ -5031,10 +5086,12 @@ export function apply(ctx: Context, config: Config): void {
     // one, but never over an explicit saved preference. The precedence lives in
     // `resolveProbeModel` so it can be tested without a live shim, catalog
     // refresh or credentials — see its doc for why each step is ordered so.
+    // `observedModelFor` (persisted-first) is the single source of that
+    // observation, shared with the card through the pool deps.
     resolveProbeModel(
       displayModels(current(), region),
       poolPreferencesOf(current(), region).targetModelId,
-      lastRequestModelByRegion[region],
+      observedModelFor(region),
     ).modelId
 
   /** One region's pool preferences, with the schema's defaults applied. */

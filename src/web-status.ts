@@ -46,7 +46,7 @@ import type { WorkBuddyCatalogDegradation, WorkBuddyCatalogRead } from './upstre
 import type { WorkBuddyBenefitView } from './benefits.ts'
 import { WORKBUDDY_BENEFIT_TITLES } from './benefits.ts'
 import { isCredentialRejectedError } from './upstream.ts'
-import { effectiveMembersOf, rankPool, resolveTargetModel } from './account-pool.ts'
+import { effectiveMembersOf, rankPool, resolveProbeModel } from './account-pool.ts'
 import { monthlyAtRiskOf, nextExpiryOf } from './credit-timing.ts'
 import type { WorkBuddyPoolMember, WorkBuddyPoolProbe } from './account-pool.ts'
 import type {
@@ -850,6 +850,23 @@ export interface WorkBuddyPoolDeps {
   ): Promise<readonly WorkBuddyPoolTestRow[]>
   /** The region's live catalog, used to resolve the free target model. */
   catalog?(region: WorkBuddyRegion): readonly WorkBuddyModelInfo[]
+  /**
+   * The model this region is FOLLOWING in automatic mode (issue #330).
+   *
+   * Supplied so every site that resolves the pool's target model — the card's
+   * "current model" line, the per-row test badge, and the batch test route —
+   * uses the SAME observed value as `regionTargetModel`. Without it those three
+   * called `resolveTargetModel`, which in automatic mode falls back to
+   * `pickFreeModel()` = the free model with the LARGEST context window. In the
+   * global region that is `deepseek-v4.1-flash` (1M) rather than the model the
+   * user is actually on, so the card claimed "no chats yet, a free model stands
+   * in" and a batch test measured every account on the wrong model.
+   *
+   * Optional so a Host that predates this contract still satisfies the
+   * interface; its absence then reads as "nothing observed", which reproduces
+   * the old automatic behaviour instead of breaking it.
+   */
+  observedModel?(region: WorkBuddyRegion): string | undefined
 }
 
 /** Redact token-like content before it crosses to the browser. */
@@ -1820,7 +1837,10 @@ async function workBuddyWebPool(
   const currentAccountId = await pool.currentAccountId?.(region)
   const ranked = rankPool(members, nowMs, preferences.orderAccountIds, currentAccountId, preferences.creditFloor ?? 0)
   const catalog = pool.catalog?.(region) ?? []
-  const target = resolveTargetModel(catalog, preferences.targetModelId)
+  // Automatic mode must follow the model actually in use, not the largest free
+  // one — the same resolution the per-row and batch test paths perform, so the
+  // "current model" line cannot disagree with what a test would spend credits on.
+  const target = resolveProbeModel(catalog, preferences.targetModelId, pool.observedModel?.(region))
   const byId = new Map(members.map(member => [member.account.id, member]))
   const rankedIds = new Set(ranked.map(row => row.account.id))
 
@@ -1938,7 +1958,7 @@ async function workBuddyWebPool(
       // the card can show it next to the row it applies to instead of implying
       // one model for the whole table.
       ...(() => {
-        const perRow = resolveTargetModel(catalog, preferences.targetModelId)
+        const perRow = resolveProbeModel(catalog, preferences.targetModelId, pool.observedModel?.(region))
         return {
           ...perRow.modelId === undefined ? {} : { testModelId: perRow.modelId },
           testModelSource: perRow.source,
@@ -2540,10 +2560,11 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
            * cannot name a target model the card is told to pick one before any
            * credits are spent. Every member is therefore measured on the SAME
            * model, which is what makes a green batch mean one thing. Resolution
-           * runs through `resolveTargetModel`, so a stale target is reported,
-           * never silently swapped for another model.
+           * runs through `resolveProbeModel`, so a stale target is reported and
+           * never silently swapped for another model, while automatic mode
+           * follows the model the user is actually on.
            */
-          const target = resolveTargetModel(catalog, preferences.targetModelId)
+          const target = resolveProbeModel(catalog, preferences.targetModelId, pool.observedModel?.(region))
           if (target.modelId === undefined) {
             // Two distinct causes, each with its own fix, and the card shows the
             // matching one. NOT a silent fallback to a paid model: the whole

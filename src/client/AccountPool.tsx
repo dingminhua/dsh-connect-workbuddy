@@ -68,6 +68,7 @@ import {
 } from './pool-state.ts'
 import { isFileContentionWriteError, writePoolPreferences } from './account-selection.ts'
 import type { WorkBuddyAccountScope } from './account-selection.ts'
+import { regionsMapOf } from '../status-paths.ts'
 
 /** One line in the pool's activity log. */
 interface PoolLogEntry {
@@ -415,15 +416,33 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
 
   const saved: PoolPreferences = {
     enabled: pool?.enabled ?? false,
-    // Falls back to the STALE id, not to ''. When the saved model has left the
-    // catalog the Host reports it as `staleTargetModelId` and omits
-    // `targetModelId` (so an unguarded caller cannot test it). Reading that as
-    // '' here would make the controlled select display "auto" while the disk
-    // still holds the old id — and the next save would then write '' back,
-    // silently destroying the user's choice. Carrying the stale id keeps the
+    // Read the RAW stored preference from the settings scope, not the Host's
+    // resolved `pool.targetModelId`.
+    //
+    // WHY: in automatic mode the Host resolves a model to TEST with (the model
+    // in use, or a free stand-in) and reports it as `targetModelId`, while the
+    // persisted preference is `''`. Using that resolved id as the draft baseline
+    // made the controlled select render a concrete model for a profile saved as
+    // automatic, and made the draft dirty again right after every save — so
+    // "automatic" could never be saved: the card showed a model, the disk held
+    // '', and the next save wrote the model back.
+    //
+    // The scope is the same source `writePoolPreferences` commits to, so the
+    // baseline now matches what was actually persisted. Falls back to the Host
+    // value when the scope is unavailable (a read-only card still renders) and
+    // keeps the STALE id when the saved model has left the catalog: reading that
+    // as '' would show "auto" while the disk holds the old id, and the next save
+    // would silently destroy the user's choice. Carrying the stale id keeps the
     // display, the draft and the disk in agreement; the explicit "switch back
     // to automatic" button is what clears it, as a deliberate act.
-    targetModelId: pool?.targetModelId || pool?.staleTargetModelId || '',
+    targetModelId: (() => {
+      const stored = regionsMapOf(settingsScope?.getSnapshot().value)[region]?.pool as
+        | { targetModelId?: unknown }
+        | undefined
+      const persisted = stored?.targetModelId
+      if (typeof persisted === 'string') return persisted
+      return pool?.targetModelId || pool?.staleTargetModelId || ''
+    })(),
     // `0` (unset) is carried as-is rather than resolved to 25000 here: the
     // dropdown needs to show "默认" for someone who never chose, and writing the
     // resolved number back on the next save would silently convert "I never
