@@ -1708,6 +1708,10 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
     return webSearchEnabledOf(settingsScope?.getSnapshot().value)
   }
 
+  /** #400: the switch is on, but the host provider write failed. */
+  const webSearchTakeoverFailed = (): boolean =>
+    (statusByRegion[activeRegion] as { webSearchTakeover?: unknown } | undefined)?.webSearchTakeover === 'failed'
+
   /** Flip the global WorkBuddy web-search switch; volatile, no reload. */
   const toggleWebSearch = async (enabled: boolean): Promise<void> => {
     if (settingsScope === undefined) return
@@ -3378,6 +3382,9 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
       <span className="dsm-workbuddy-pref-copy">
         <span className="dsm-workbuddy-pref-label">{t('row.webSearchLabel')}</span>
         <span className="dsm-workbuddy-pref-hint">{t('row.webSearchHint')}</span>
+        {webSearchTakeoverFailed() ? (
+          <span className="dsm-workbuddy-web-search-error">{t('row.webSearchTakeoverFailed')}</span>
+        ) : null}
       </span>
     </label>
   )

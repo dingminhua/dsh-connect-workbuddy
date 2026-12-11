@@ -1650,6 +1650,8 @@ export type WorkBuddyWebUsage =
      * schema's `default(false)`.
      */
     webSearchEnabled?: boolean
+    /** Last host searchProvider takeover result (#400); absent means not attempted. */
+    webSearchTakeover?: 'ok' | 'failed' | 'not-attempted'
     /**
      * How often the card should re-read this document, in milliseconds.
      *
@@ -1856,6 +1858,8 @@ export type WorkBuddyWebUsage =
      * schema's `default(false)`.
      */
     webSearchEnabled?: boolean
+    /** Last host searchProvider takeover result (#400); absent means not attempted. */
+    webSearchTakeover?: 'ok' | 'failed' | 'not-attempted'
     /**
      * How often the card should re-read this document, in milliseconds.
      *

@@ -355,6 +355,8 @@ export interface WorkBuddyStatusRouteOptions {
    * GLOBAL; absent reads as OFF.
    */
   webSearchEnabled?(): boolean
+  /** Last host searchProvider takeover result (#400); absent means not attempted. */
+  webSearchTakeover?(): 'ok' | 'failed' | 'not-attempted'
   /**
    * How often the card should re-read this document, in milliseconds.
    *
@@ -1496,6 +1498,7 @@ export async function workBuddyWebStatus(
   const sidebarPanelEnabled = deps.sidebarPanelEnabled?.() === true
   // GLOBAL like sidebarPanelEnabled; absent reads as OFF (schema default false).
   const webSearchEnabled = deps.webSearchEnabled?.() === true
+  const webSearchTakeover = deps.webSearchTakeover?.() ?? 'not-attempted'
   /**
    * The card's refresh cadence, resolved once per document.
    *
@@ -1567,6 +1570,7 @@ export async function workBuddyWebStatus(
       cliBridgeEnabled,
       sidebarPanelEnabled,
       webSearchEnabled,
+      webSearchTakeover,
       pollIntervalMs,
       cliBridgeModel,
       cliBridgeEffort,
@@ -1629,6 +1633,7 @@ export async function workBuddyWebStatus(
       cliBridgeEnabled,
       sidebarPanelEnabled,
       webSearchEnabled,
+      webSearchTakeover,
       pollIntervalMs,
       cliBridgeModel,
       cliBridgeEffort,
@@ -1676,6 +1681,7 @@ export async function workBuddyWebStatus(
     cliBridgeEnabled,
     sidebarPanelEnabled,
     webSearchEnabled,
+    webSearchTakeover,
     pollIntervalMs,
     cliBridgeModel,
     cliBridgeEffort,
