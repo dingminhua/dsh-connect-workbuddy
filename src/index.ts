@@ -2504,6 +2504,8 @@ export function apply(ctx: Context, config: Config): void {
   }) | undefined
   /** True only while WE own the host's searchProvider — gates restoration. */
   let hostProviderTakenOver = false
+  /** Last takeover result, surfaced to the card so a silent failure cannot keep billing the old provider. */
+  let webSearchTakeoverState: 'ok' | 'failed' | 'not-attempted' = 'not-attempted'
   let syncWorkBuddySearch = (): void => {}
 
   /**
@@ -3307,7 +3309,12 @@ export function apply(ctx: Context, config: Config): void {
         // 已经是我们的 id：可能是用户手工 pin，也可能是上次接管留下的。没有
         // 标记就无法区分，因此不夺取所有权、不改写；若已有标记，保留它供
         // 下次关闭/卸载时恢复（issue #394）。
-        if (decision.kind === 'skip') return
+        if (decision.kind === 'skip') {
+          webSearchTakeoverState = entry?.user?.[SEARCH_PROVIDER_PATH[0]] === WORKBUDDY_SEARCH_PROVIDER_ID
+            ? 'ok'
+            : 'not-attempted'
+          return
+        }
         const plan = decision.restore
         // 先落标记再改写：没有持久标记就不接管，避免关掉/卸载时无法恢复。
         await writeWebSearchTakeover(plan)
@@ -3316,12 +3323,25 @@ export function apply(ctx: Context, config: Config): void {
           // 在途期间开关被关掉：刚写进去的值要撤销，不能留下失效 id。
           if (applied) await applyProviderSetting(settings, plan)
           await clearWebSearchTakeover()
+          webSearchTakeoverState = 'not-attempted'
           return
         }
-        if (applied) hostProviderTakenOver = true
-        else await clearWebSearchTakeover()
+        if (applied) {
+          hostProviderTakenOver = true
+          webSearchTakeoverState = 'ok'
+        } else {
+          await clearWebSearchTakeover()
+          webSearchTakeoverState = 'failed'
+        }
       } catch (error: unknown) {
-        ctx.logger.warn('dsh-connect-workbuddy: could not point web.searchProvider at the WorkBuddy search provider; select it manually in the host web-search settings', error)
+        // #400: a thrown mutate used to leave the marker behind while the value
+        // stayed unchanged. That stale marker made a later disposer restore a
+        // provider the user had deliberately pinned by hand. Never leave ownership
+        // without a successful write, and surface the failure to the card.
+        await clearWebSearchTakeover().catch(() => undefined)
+        webSearchTakeoverState = 'failed'
+        const detail = error instanceof Error ? { name: error.name, message: error.message } : error
+        ctx.logger.warn('dsh-connect-workbuddy: could not point web.searchProvider at the WorkBuddy search provider; select it manually in the host web-search settings', detail)
       } finally {
         takeoverInFlight = false
       }
@@ -3336,6 +3356,7 @@ export function apply(ctx: Context, config: Config): void {
           // 没有标记 = 本插件没有可恢复的改写。用户手工 pin 自己的 id 也必须
           // 原样保留，不能按值猜测后删掉（issue #394）。
           hostProviderTakenOver = false
+          webSearchTakeoverState = 'not-attempted'
           return
         }
         const entry = webEntry(settings)
@@ -3348,6 +3369,7 @@ export function apply(ctx: Context, config: Config): void {
         if (decision.kind === 'apply') await applyProviderSetting(settings, decision.plan)
         await clearWebSearchTakeover()
         hostProviderTakenOver = false
+        webSearchTakeoverState = 'not-attempted'
       } catch (error: unknown) {
         ctx.logger.warn('dsh-connect-workbuddy: could not restore web.searchProvider after disabling WorkBuddy search', error)
       }
@@ -3876,6 +3898,8 @@ export function apply(ctx: Context, config: Config): void {
      * an upgrade never registers a search provider nobody asked for.
      */
     webSearchEnabled: () => unwrapVolatile(current().webSearch)?.enabled === true,
+    /** Last host searchProvider takeover result (#400), surfaced to the card. */
+    webSearchTakeover: () => webSearchTakeoverState,
     /**
      * The card's refresh cadence, read live so a change takes effect on the
      * next poll rather than on a plugin reload.
