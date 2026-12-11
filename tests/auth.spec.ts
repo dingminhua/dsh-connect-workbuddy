@@ -161,6 +161,7 @@ describe('defaultDesktopAuthDirs', () => {
       APPDATA: 'D:/Roaming',
     })
     expect(dirs).toEqual([
+      join('C:/Users/test', '.workbuddy', 'auth'),
       join('D:/Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
       join('D:/Roaming', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ])
@@ -169,6 +170,7 @@ describe('defaultDesktopAuthDirs', () => {
   it('falls back to <home>\\AppData on Windows when env vars are unset', () => {
     const dirs = defaultDesktopAuthDirs('win32', 'C:/Users/test', {})
     expect(dirs).toEqual([
+      join('C:/Users/test', '.workbuddy', 'auth'),
       join('C:/Users/test', 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
       join('C:/Users/test', 'AppData', 'Roaming', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ])
@@ -181,6 +183,7 @@ describe('defaultDesktopAuthDirs', () => {
       APPDATA: '  ',
     })
     expect(dirs).toEqual([
+      join('C:/Users/test', '.workbuddy', 'auth'),
       join('C:/Users/test', 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
       join('C:/Users/test', 'AppData', 'Roaming', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ])
@@ -222,7 +225,10 @@ describe('defaultDesktopAuthDirs', () => {
 
   it('uses the single Application Support path on macOS', () => {
     const dirs = defaultDesktopAuthDirs('darwin', '/Users/test', {})
-    expect(dirs).toEqual([posix.join('/Users/test', 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')])
+    expect(dirs).toEqual([
+      posix.join('/Users/test', '.workbuddy', 'auth'),
+      posix.join('/Users/test', 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+    ])
   })
 
   /**

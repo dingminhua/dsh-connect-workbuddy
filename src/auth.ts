@@ -696,12 +696,21 @@ export function defaultDesktopAuthDirs(
   host: HostEnvironment = resolveHostEnvironment({ platform, env }),
 ): string[] {
   if (platform === 'darwin') {
-    return [posix.join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
+    // WorkBuddy 5.13.0 migrated the live auth file to ~/.workbuddy/auth and
+    // left the old Application Support copy in place (issue #397). Probe the
+    // live directory first: the old file is frozen, so merely falling back when
+    // it is missing would keep selecting a revoked refresh token after re-login.
+    return [
+      posix.join(home, '.workbuddy', 'auth'),
+      posix.join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+    ]
   }
   if (platform === 'win32') {
     const local = nonEmptyEnv(env['LOCALAPPDATA']) ?? join(home, 'AppData', 'Local')
     const roaming = nonEmptyEnv(env['APPDATA']) ?? join(home, 'AppData', 'Roaming')
     return [
+      // 5.13.0+ live location; must precede the copied legacy directories.
+      join(home, '.workbuddy', 'auth'),
       join(local, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
       join(roaming, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ]
