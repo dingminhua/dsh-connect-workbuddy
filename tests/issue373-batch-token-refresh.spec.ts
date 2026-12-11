@@ -50,7 +50,13 @@ describe('credentialForUse refreshes expired batch credentials (#373)', () => {
   })
 
   it('does not refresh a token that is still valid', async () => {
-    await writeAuth(LIVE, doc(Date.now() + 3_600_000))
+    // TEN days out with no issuance time: the refresh margin is 5 days, so this
+    // token is comfortably outside it and `credentialForUse` must stay read-only.
+    // An hour was the old "still valid" fixture and no longer means that — under
+    // the ratio rule any token inside its margin is refreshed on use, which is
+    // the behaviour the tests above assert. What this case pins is the boundary:
+    // "valid" has to mean "outside the margin", not "not expired".
+    await writeAuth(LIVE, doc(Date.now() + 10 * 86_400_000))
     const refresh = vi.fn().mockResolvedValue({ accessToken: 'fresh' })
     const store = new WorkBuddyCredentialStore({ authDirs: [join(root, AUTH_DIR)], refresh })
     const id = workbuddyAccountId((await store.current())!)

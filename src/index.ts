@@ -739,6 +739,19 @@ export interface WorkBuddyPoolPreferences {
    * international gateway still offers.
    */
   growthActivity?: boolean
+  /**
+   * Whether the daily check-in pass also renews credentials near expiry.
+   *
+   * Opt-OUT (absent means ON). The reason is in the config schema's comment on
+   * `refreshCredentials`: a pass with nothing due is a local read, sends no
+   * request and never spends credit, and it cannot run unless the user already
+   * opted into `autoCheckin` — so the default here never overrides an opt-out,
+   * it only saves a second click.
+   *
+   * Only meaningful while `autoCheckin` is on: with that switch off no
+   * background pass runs at all, which is why the card hides this row then.
+   */
+  refreshCredentials?: boolean
 }
 
 /** Plugin configuration. */
@@ -1091,6 +1104,32 @@ const poolConfig = z.object({
   autoCheckin: z.boolean().default(false).description('Claim the daily check-in automatically for the accounts checked into this pool (opt-in). Idempotent: an account already checked in today is reported, never re-claimed. Only the CN region has a daily check-in.'),
   growthRedeem: z.boolean().default(false).description('Redeem claimable streak-growth tiers automatically (opt-in, both regions). Only tiers the gateway marks available are written; a locked tier is skipped. Idempotent across repeat runs.'),
   growthActivity: z.boolean().default(false).description('Light up "active today" via one console ACP session per account per day (opt-in, both regions). Spends a small amount of credit. Idempotent: an already-active account sends no session.'),
+  /**
+   * Whether the daily check-in pass also renews credentials near expiry
+   * (opt-out, default on).
+   *
+   * WHY IT HANGS OFF CHECK-IN. Renewal needs a clock, and the plugin has none of
+   * its own: `credentialForUse` only runs when something else already needed a
+   * credential. The check-in runner is the one loop that already wakes for every
+   * pooled account every day, and its purpose — "is this account still usable" —
+   * is the same question renewal answers. Growth activity would work too but
+   * spends credit per account per day, so anchoring renewal there would mean
+   * paying to keep a token alive.
+   *
+   * ON BY DEFAULT, and that is a deliberate departure from the three switches
+   * above, all of which are opt-IN. The difference is what the switch spends: a
+   * pass where no credential is within its margin is a local read, sends no
+   * upstream request, and never changes which account serves a request. It also
+   * cannot reach a user who did not opt into the background path at all, because
+   * its parent `autoCheckin` stays default-off — so "default on" here never
+   * overrides an opt-out decision, it only saves a second click from someone who
+   * already made one.
+   *
+   * The visible coupling is real and is why the card only renders this row while
+   * check-in is on: with check-in off (or the pool off) no background pass runs,
+   * and offering a switch that does nothing is worse than hiding it.
+   */
+  refreshCredentials: z.boolean().default(true).description('Refresh pooled credentials that are close to expiring as part of the daily check-in pass (opt-out). A pass with nothing due sends no upstream request and never spends credit. Requires automatic check-in and the pool: with either off, no background pass runs.'),
   orderAccountIds: z.array(z.string()).default([]).description('The user\'s hand-ordered pool order, as account ids. Independent of membership: an id need not be checked in (it only takes effect once the account is a member), and ids not listed sort last. Separate from memberAccountIds so reordering never conflicts with, or is destroyed by, a membership edit.'),
 })
 
@@ -5054,6 +5093,12 @@ export function apply(ctx: Context, config: Config): void {
       autoCheckin: pool?.autoCheckin === true,
       growthRedeem: pool?.growthRedeem === true,
       growthActivity: pool?.growthActivity === true,
+      // `!== false`, not `=== true`: this switch is opt-OUT, so an absent key
+      // (an older profile, or one written before the field existed) must read as
+      // ON. Spelling it the other way would make the Host default it off while
+      // the card's own default says on — the exact Host/card skew the wire type
+      // documents.
+      refreshCredentials: pool?.refreshCredentials !== false,
     }
   }
 
@@ -5209,7 +5254,36 @@ export function apply(ctx: Context, config: Config): void {
         ? emptyAutoCheckinState(today)
         : stored
       autoCheckinState[region] = state
-      const targets = pendingTargets(await poolTargets(region), state)
+      const all = await poolTargets(region)
+      /**
+       * Renew credentials, BEFORE the check-in's own due-gate can short-circuit.
+       *
+       * `isDue` returns false the moment today's list is finished, and from then
+       * on the timer is a 30-minute no-op until the local day rolls over. Putting
+       * renewal AFTER that gate would make it run only on days when some account
+       * still needed checking in — the exact opposite of a keep-alive. Here it
+       * runs on every wake, and whether anything is actually refreshed is decided
+       * per account by `needsRefresh`: in the steady state every pass is a local
+       * read with no upstream request.
+       *
+       * `all`, not `pending`: an account already checked in today is precisely
+       * the one this pass would otherwise never reach. Enterprise members are
+       * included because the filter that skips them belongs to the check-in
+       * ACTION (they have no daily check-in), not to credential hygiene — an
+       * enterprise account can still serve a pooled request and its token can
+       * still expire.
+       *
+       * Failures are swallowed per account: a refresh that cannot succeed must
+       * not stop the check-in from claiming today's reward, and
+       * `credentialForUse` already leaves a usable unexpired token in place when
+       * its refresh fails.
+       */
+      if (poolPreferencesOf(current(), region).refreshCredentials) {
+        for (const target of all) {
+          await stacks[region].store.credentialForUse(target.accountId).catch(() => undefined)
+        }
+      }
+      const targets = pendingTargets(all, state)
       if (!isDue(state, targets.length, nowMs)) {
         // Nothing owed right now. Re-arm and do NO I/O — this is the branch that
         // makes an idle day cost nothing.

@@ -1267,6 +1267,10 @@ export const WORKBUDDY_CARD_CSS = `
  * .dsm-workbuddy-pool-modebar-row exactly, so switches stacked in one bar line
  * up on both axes. */
 .dsm-workbuddy-pool-switchrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+/* A second-level setting under the switch that governs it. Indented by the
+   switch's own width so its label starts on the parent's label column, which is
+   what makes it read as subordinate rather than as a fourth peer in the bar. */
+.dsm-workbuddy-pool-subswitch{padding-left:30px}
 .dsm-workbuddy-pool-modebar-label{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6)}
 /* The mode in words. A switch's position is a 20px shape to decode; this says
    which of the two modes is in force, and therefore how to read the table. */

@@ -16,7 +16,7 @@
  * @module dsh-connect-workbuddy/transfer
  */
 
-import { workbuddyAccountId } from './auth.ts'
+import { expiryToMs, workbuddyAccountId } from './auth.ts'
 import type { WorkBuddyCredential } from './auth.ts'
 import type {
   WorkBuddyTransferPreview,
@@ -231,6 +231,87 @@ function uinOfRaw(raw: unknown): string | undefined {
 }
 
 /**
+ * When the token was issued, read from the token itself.
+ *
+ * `iat` is the one authority available at import time: it is the issuance
+ * instant the upstream wrote into the JWT, so it needs no local record and no
+ * arithmetic. Every WorkBuddy access token sampled carries it, and `exp - iat`
+ * measured exactly the 28-day lifetime these tokens are issued for.
+ *
+ * The signature is deliberately NOT verified. This reads a token the plugin
+ * already holds and already sends upstream, so authenticating it again would
+ * only add a key dependency to a pure parsing function. A malformed, opaque or
+ * truncated token yields nothing rather than a guess: opaque tokens are a real
+ * possibility and must not become a bogus timestamp.
+ */
+function issuanceFromJwt(accessToken: string): number | undefined {
+  const dot = accessToken.indexOf('.')
+  if (dot <= 0) return undefined
+  const second = accessToken.indexOf('.', dot + 1)
+  if (second <= dot + 1) return undefined
+  let payload: unknown
+  try {
+    payload = JSON.parse(Buffer.from(accessToken.slice(dot + 1, second), 'base64url').toString('utf8'))
+  } catch {
+    return undefined
+  }
+  const iat = typeof payload === 'object' && payload !== null
+    ? (payload as Record<string, unknown>)['iat']
+    : undefined
+  if (typeof iat !== 'number' || !Number.isFinite(iat) || iat <= 0) return undefined
+  const issuedAtMs = iat * 1000
+  // A timestamp past the epoch ceiling is not a date this process can represent;
+  // treat it as unreadable rather than letting it through as "issued in year 5xxx".
+  return issuedAtMs > 0 && issuedAtMs < 8.64e15 ? issuedAtMs : undefined
+}
+
+/**
+ * When the token was issued, derived from the TTL the upstream reported.
+ *
+ * The fallback for a token whose claims cannot be read (opaque, truncated). It
+ * is not an approximation: `expiresIn` is the lifetime of the very token that
+ * `expiresAt` describes, so subtracting it lands on the issuance instant —
+ * measured against `iat` on real tokens it lands one second earlier, which is
+ * rounding inside the upstream's own TTL arithmetic.
+ *
+ * A record whose `expiresIn` is missing, zero, or not a plausible lifetime (a
+ * token claiming to expire before it was issued) yields nothing rather than a
+ * negative time.
+ */
+function issuanceFromTtl(authRaw: unknown, expiresAtMs: number): number | undefined {
+  if (expiresAtMs <= 0) return undefined
+  const raw = typeof authRaw === 'object' && authRaw !== null ? authRaw as Record<string, unknown> : undefined
+  const ttlSeconds = raw === undefined ? undefined : raw['expiresIn']
+  if (typeof ttlSeconds !== 'number' || !Number.isFinite(ttlSeconds) || ttlSeconds <= 0) return undefined
+  const issuedAtMs = expiresAtMs - ttlSeconds * 1000
+  return issuedAtMs > 0 && issuedAtMs < expiresAtMs ? issuedAtMs : undefined
+}
+
+/**
+ * `auth_raw.auth.lastRefreshTime` (or the flat `auth_raw.lastRefreshTime`).
+ *
+ * Both shapes exist in the wild: the nested block this plugin exports, and a
+ * document copied straight out of a desktop auth directory. Seconds,
+ * milliseconds and numeric strings are all accepted, because `expiryToMs` is
+ * the single normaliser this repo already uses for every other timestamp it
+ * reads — re-deriving "is this seconds or milliseconds" here is exactly the
+ * drift `auth.ts` warns about.
+ */
+function lastRefreshTimeOfRaw(raw: unknown): number | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const root = raw as Record<string, unknown>
+  const auth = typeof root['auth'] === 'object' && root['auth'] !== null
+    ? root['auth'] as Record<string, unknown>
+    : root
+  const value = auth['lastRefreshTime']
+  if (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)))) {
+    const parsed = typeof value === 'number' ? value : Number(value)
+    if (parsed > 0) return expiryToMs(parsed)
+  }
+  return undefined
+}
+
+/**
  * Project one transfer record into a vault credential, or undefined when the
  * record carries no token (the importer's skip rule).
  *
@@ -253,16 +334,62 @@ export function credentialOfTransferRecord(record: WorkBuddyTransferRecord): Omi
     ? record['refreshExpiresAt']
     : undefined
   const uin = uinOfRaw(record['auth_raw'])
+  /**
+   * The issuance time, which is what makes "token lifetime" computable at all.
+   *
+   * `auth.ts` caps the refresh margin at 25% of the token's lifetime, and that
+   * lifetime is `expiresAtMs - lastRefreshAtMs`. A freshly imported account has
+   * the expiry and no issuance time, so without this its lifetime reads as
+   * "since the epoch" and the ratio cap silently degrades to the fixed margin
+   * for exactly the accounts that were never refreshed locally.
+   *
+   * SOURCES, in decreasing authority:
+   *
+   *   1. the target field itself, when a writer that already tracks it exported
+   *      it (`lastRefreshTime` at the top level or inside `auth_raw`'s auth root);
+   *   2. the token's own `iat` claim — the upstream's issuance instant, needing
+   *      no local record and no arithmetic;
+   *   3. `expiresAt - auth_raw.expiresIn`, for a token whose claims cannot be read;
+   *   4. nothing. The field stays absent and the ratio falls back to the fixed
+   *      margin, which is the honest answer.
+   *
+   * A file mtime is deliberately NOT a source: on import it is the export time,
+   * not the issuance time, so it would date every token to the day it was
+   * copied. `createdAt`, where a sibling exporter carries it, is not one either:
+   * it records when the ACCOUNT entered that tool's store, which measured up to
+   * 8 days away from the token's actual `iat` and is a fixed placeholder value
+   * on some records.
+   */
+  const lastRefreshAtMs = firstPositive(
+    typeof record['lastRefreshTime'] === 'number' ? expiryToMs(record['lastRefreshTime']) : undefined,
+    lastRefreshTimeOfRaw(record['auth_raw']),
+    issuanceFromJwt(accessToken),
+    issuanceFromTtl(record['auth_raw'], expiresAtMs),
+  )
   return {
     accessToken,
     refreshToken,
     expiresAtMs,
     ...refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs },
+    ...lastRefreshAtMs === undefined ? {} : { lastRefreshAtMs },
     domain: typeof record['domain'] === 'string' ? record['domain'] : '',
     uid: displayString(record['uid']),
     ...record['nickname'] !== undefined ? { nickname: displayString(record['nickname']) } : {},
     ...uin === undefined ? {} : { uin },
   }
+}
+
+/**
+ * First strictly positive value among the candidates, in argument order.
+ *
+ * Written out rather than folded so the priority stays readable at the call
+ * site: a higher-fidelity source wins even when a lower one is also present.
+ */
+function firstPositive(...candidates: readonly (number | undefined)[]): number | undefined {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) return candidate
+  }
+  return undefined
 }
 
 /**

@@ -496,6 +496,13 @@ export const en = {
   // does not tell a user that a background job will write to their account.
   'row.poolAutoCheckin': 'Check in automatically each day',
   'row.poolAutoCheckinHint': 'On: the plugin claims the daily check-in for the accounts checked into this pool, once a day, in the background. It reads first and never re-claims an account already checked in, so a restart cannot double-claim. Off: nothing runs until you press the button. A missed day resets the streak.',
+  // Shown only while the switch above is on: with check-in off there is no
+  // background pass for it to change. The margin is 5 days OR a quarter of the
+  // token's own lifetime, whichever comes first — stated in days here because
+  // that is what the user can reason about, and the ratio only matters for a
+  // token that is not 28 days long.
+  'row.poolRefreshCredentials': 'Refresh credentials close to expiry',
+  'row.poolRefreshCredentialsHint': 'On: each check-in pass also renews any pooled credential within 5 days of expiry, or within a quarter of its own lifetime when that comes first. Nothing due means no request.',
   // Growth center (issue #286) — both switches opt-in, both regions.
   'row.poolGrowthRedeem': 'Redeem growth rewards automatically',
   'row.poolGrowthRedeemHint': 'On: once a day the plugin redeems any streak tier the gateway marks available, for each pooled account. Locked tiers are skipped, so repeat runs write nothing. Available in both regions.',
@@ -1341,6 +1348,11 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 自动签到（issue #191）。默认关，且标题写的是「它会做什么」而不是功能名。
   'row.poolAutoCheckin': '每天自动签到',
   'row.poolAutoCheckinHint': '开启：插件在后台为勾选进池的账号领取每日签到，一天一次。它先读状态、已签到的不重复领取，所以重启也不会多领。关闭：不点按钮就什么都不会发生。漏一天会断连签。',
+  // 只在上面那个开关打开时显示：关闭签到时没有后台轮次可供它改变。续期余量是
+  // 「5 天」或「寿命的四分之一」取更早者，这里只写天数，因为比例只对非 28 天
+  // 寿命的 token 才有区别。
+  'row.poolRefreshCredentials': '顺带续期快过期的凭据',
+  'row.poolRefreshCredentialsHint': '开启：每次签到轮次同时检查池内账号凭据，距到期不足 5 天，或不足自身寿命的四分之一（取更早者）时自动续期。没有需要续期的账号时不发请求。',
   // 成长中心（issue #286）：两个开关均默认关闭，两个区都可用。
   'row.poolGrowthRedeem': '自动兑换成长奖励',
   'row.poolGrowthRedeemHint': '开启：插件每天为池内每个账号兑换上游标记为可领的连签档位，已锁的档位跳过，因此重复运行不会重复写。国内版与国际版均可用。',

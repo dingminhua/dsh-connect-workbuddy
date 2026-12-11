@@ -50,7 +50,12 @@ function accountDoc(overrides: Record<string, unknown>): Record<string, unknown>
       refreshToken: 'refresh-alpha',
       tokenType: 'Bearer',
       domain: 'www.codebuddy.cn',
-      expiresAt: Date.now() + 86_400_000,
+      // TEN days out, and no `lastRefreshTime`. The refresh margin is 5 days (or
+      // a quarter of the token's lifetime, whichever is smaller), so a credential
+      // this fresh is NOT refreshed on read — which is what these fixtures mean
+      // by "a healthy token". A short expiry here would make every test that
+      // merely touches `resolve()` spend a refresh it never asked for.
+      expiresAt: Date.now() + 10 * 86_400_000,
       refreshExpiresAt: Date.now() + 7 * 86_400_000,
     },
     ...overrides,
@@ -708,6 +713,47 @@ describe('WorkBuddyCredentialStore refresh', () => {
     expect(desktop.auth.accessToken).toBe('token-old')
   })
 
+  it('stamps lastRefreshAtMs on a refreshed credential (the ratio needs it)', async () => {
+    // `refreshMarginMsFor` scales the margin by `expiresAtMs - lastRefreshAtMs`.
+    // This is the ONLY writer of that field, so if a refresh does not stamp it
+    // the field never exists for accounts the plugin itself renewed — the ratio
+    // would silently be dead code for exactly the accounts it protects. The
+    // stamp is also what keeps the field honest: a fresh `expiresAtMs` next to a
+    // stale issuance time reads as a lifetime measured from the epoch.
+    const desktopPath = await writeAuth(LIVE, accountDoc({
+      auth: { accessToken: 'token-old', refreshToken: 'r', expiresAt: Date.now() + 60_000 },
+    }))
+    const vaultDir = join(root, 'vault')
+    const before = Date.now()
+    const store = new WorkBuddyCredentialStore({
+      desktopPath,
+      authDirs: [dirname(desktopPath)],
+      vaultDir,
+      refresh: async () => ({ accessToken: 'token-refreshed', expiresInSec: 2_419_200 }),
+    })
+    const credential = await store.resolve()
+    expect(credential.accessToken).toBe('token-refreshed')
+    // In memory as well as on disk: `refreshMarginMsFor` reads the runtime field.
+    expect(credential.lastRefreshAtMs).toBeGreaterThanOrEqual(before)
+
+    const { readdir: listFiles } = await import('node:fs/promises')
+    const names = await listFiles(vaultDir)
+    const saved = JSON.parse(await readFile(join(vaultDir, names[0]!), 'utf8')) as {
+      auth: { lastRefreshTime?: number }
+    }
+    // Persisted in the desktop document's field shape — SECONDS, not ms.
+    expect(typeof saved.auth.lastRefreshTime).toBe('number')
+    expect(saved.auth.lastRefreshTime).toBeGreaterThanOrEqual(Math.floor(before / 1000))
+
+    // And it round-trips: a fresh store sees a 28-day lifetime, not "since 1970".
+    const reread = await new WorkBuddyCredentialStore({
+      authDirs: [join(root, 'missing')],
+      vaultDir,
+      refresh: async () => ({ accessToken: 'never' }),
+    }).current()
+    expect(reread?.lastRefreshAtMs).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000)
+  })
+
   it('serves the refreshed token after a restart instead of re-refreshing every time', async () => {
     // The regression this guards: a token the plugin refreshed is strictly
     // newer than the copy the app last wrote, but the live file still wins on
@@ -719,10 +765,13 @@ describe('WorkBuddyCredentialStore refresh', () => {
         accessToken: 'token-desktop',
         refreshToken: 'refresh-alpha',
         domain: 'www.codebuddy.cn',
-        // Two minutes out: inside the 5-minute refresh margin, so the first
-        // resolve() refreshes — the common state, NOT an expired token.
+        // Two minutes out, issued just under an hour ago: 25% of that lifetime
+        // is ~15 minutes, so "two minutes left" is inside the margin and the
+        // first resolve() refreshes. The LIFETIME matters here — a token issued
+        // moments ago has a margin of seconds under the ratio rule, and the test
+        // would be asserting against a state real credentials never reach.
         expiresAt: Date.now() + 120_000,
-        lastRefreshTime: Date.now(),
+        lastRefreshTime: Date.now() - 3_400_000,
       },
     }))
     const authDirs = [dirname(desktopPath)]

@@ -317,6 +317,16 @@ export interface WorkBuddyTransferRecord {
   /** Access-token expiry in epoch MILLISECONDS, the sibling format's unit. */
   expiresAt?: number
   refreshExpiresAt?: number
+  /**
+   * The upstream issuance time, when the exporter tracks it.
+   *
+   * Not part of the shared contract — sibling exports omit it — so it is
+   * optional. When present it is the most direct answer to "how long is this
+   * token valid for", which the refresh-margin ratio needs; when absent the
+   * importer falls back to the token's own `iat` claim and then to
+   * `expiresAt - auth_raw.expiresIn`.
+   */
+  lastRefreshTime?: number
   /** The sibling tool's original credential document, preserved verbatim. */
   auth_raw?: unknown
 }
@@ -2466,6 +2476,19 @@ export interface WorkBuddyWebPool {
   growthRedeem?: boolean
   /** Auto-light "active today" via ACP (issue #286). Absent means OFF. */
   growthActivity?: boolean
+  /**
+   * Whether the daily check-in pass also renews credentials near expiry.
+   *
+   * Opt-OUT: absent means ON. That is a deliberate departure from the three
+   * switches above, all of which default off — the difference is what it costs.
+   * A pass with nothing due is a local read, sends no upstream request and never
+   * spends credit; and because its parent `autoCheckin` stays opt-in, this can
+   * never reach a user who did not already opt into the background path.
+   *
+   * Only meaningful while {@link autoCheckin} is on: with that switch off no
+   * background pass runs at all, which is why the card hides this row then.
+   */
+  refreshCredentials?: boolean
   /**
    * What the automatic check-in has done today, when it is switched on.
    *

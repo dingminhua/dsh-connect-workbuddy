@@ -125,6 +125,14 @@ export interface PoolPreferences {
   /** Auto-light "active today" via ACP (issue #286). Draft, opt-in. */
   growthActivity: boolean
   /**
+   * Refresh credentials near expiry during the check-in pass. Draft, opt-OUT.
+   *
+   * Opt-out on purpose: a pass with nothing due costs one local read and no
+   * request, and it cannot run unless the user already opted into the check-in
+   * above. Its row is therefore only rendered while `autoCheckin` is on.
+   */
+  refreshCredentials: boolean
+  /**
    * Per-account test model, keyed by account id (issue #61).
    *
    * A MAP rather than a scalar because `6004` is an account × model condition:
@@ -433,6 +441,10 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     autoCheckin: pool?.autoCheckin === true,
     growthRedeem: pool?.growthRedeem === true,
     growthActivity: pool?.growthActivity === true,
+    // `!== false`, not `=== true`: this one is opt-OUT, so an absent key (an
+    // older Host, or a profile written before the field existed) must read as
+    // ON — the same value the config schema defaults to.
+    refreshCredentials: pool?.refreshCredentials !== false,
     // Copied verbatim (issue #61), including entries whose model has left the
     // catalog: the host keeps them for the same reason, and dropping one here
     // would make the next Save delete the user's choice.
@@ -478,6 +490,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     || draft.autoCheckin !== saved.autoCheckin
     || draft.growthRedeem !== saved.growthRedeem
     || draft.growthActivity !== saved.growthActivity
+    || draft.refreshCredentials !== saved.refreshCredentials
   )
 
   /**
@@ -1592,6 +1605,31 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
               h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t('row.poolAutoCheckin')),
             ),
             h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolAutoCheckinHint')),
+            // Second-level setting, rendered only while its parent switch is on:
+            // with check-in off no background pass runs at all, so offering this
+            // row then would be a switch that does nothing. Read from the DRAFT
+            // rather than `saved` on purpose — this is about the pending edit,
+            // like the switch above and `dirty`, not about what is running.
+            active.autoCheckin
+              ? h('div', { className: 'dsm-workbuddy-pool-subswitch' },
+                  h('div', { className: 'dsm-workbuddy-pool-switchrow' },
+                    h('label', { className: 'sw' },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: active.refreshCredentials,
+                        disabled: !canEditPool,
+                        onChange: (event: { currentTarget: { checked: boolean } }) => {
+                          const next = event.currentTarget.checked
+                          editDraft(current => ({ ...current, refreshCredentials: next }))
+                        },
+                      }),
+                      h('span', { className: 'sw-track' }),
+                    ),
+                    h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t('row.poolRefreshCredentials')),
+                  ),
+                  h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolRefreshCredentialsHint')),
+                )
+              : null,
             // The status line, and ONLY when the switch is on and the runner has
             // something to report. Absent `autoCheckinToday` means "nothing has
             // run", which is different from "ran and found nothing to do" — the
