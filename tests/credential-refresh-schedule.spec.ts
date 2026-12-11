@@ -162,4 +162,25 @@ describe('the card renders it as a peer, not as a sub-option', () => {
       expect(hint).not.toContain('签到轮次')
     }
   })
+
+  it('uses the label wording of a peer switch, not of a subordinate action', () => {
+    // 名字与 hint 是两处会各自过期的独立文案：这一行的标题在 `ac99db8` 写下时
+    // 还是签到下的二级设置（「顺带…」指的正是那个已不存在的依附关系），hint 在
+    // `d3e27dd` 改成同级时改过、标题却漏了。所以两者都要检查。
+    const labels = [...localeSrc.matchAll(/'row\.poolRefreshCredentials':\s*'([^']+)'/gu)].map(m => m[1] ?? '')
+    expect(labels.length).toBe(2) // en + zh
+    for (const label of labels) {
+      // 「顺带」/ alongside 都在描述一个依附关系，同级开关不该有这种措辞。
+      expect(label).not.toContain('顺带')
+      expect(label.toLowerCase()).not.toContain('alongside')
+      expect(label.toLowerCase()).not.toContain('also')
+    }
+    // 与另外三个开关同一句式：动词带「自动」。
+    const zh = labels.find(label => /[\u4e00-\u9fff]/u.test(label)) ?? ''
+    expect(zh.startsWith('自动')).toBe(true)
+    // 用「刷新」而不是「续期」：后者在本仓库专指月度套餐重新计时
+    // （`row.poolOrderWhy` 那一族的「临期」语义），拿它说 token 会撞车。
+    expect(zh).toContain('刷新')
+    expect(zh).not.toContain('续期')
+  })
 })
