@@ -215,6 +215,7 @@ describe('既有平台分支保持不变', () => {
       '/home/<you>/.local/share/CodeBuddyExtension/Data/Public/auth',
     ])
     expect(dirs.slice(2)).toEqual([
+      '/mnt/c/Users/<you>/.workbuddy/auth',
       '/mnt/c/Users/<you>/AppData/Local/CodeBuddyExtension/Data/Public/auth',
       '/mnt/c/Users/<you>/AppData/Roaming/CodeBuddyExtension/Data/Public/auth',
     ])

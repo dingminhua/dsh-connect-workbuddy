@@ -254,6 +254,9 @@ export function createWslHostEnvironment(input: {
     desktopAuthDirs() {
       const dirs: string[] = []
       for (const home of userHomes) {
+        // WorkBuddy 5.13.0+ writes the live credential here; the legacy
+        // AppData copies are intentionally left behind (issue #397).
+        dirs.push(posix.join(home, '.workbuddy', 'auth'))
         for (const base of ['Local', 'Roaming']) {
           dirs.push(posix.join(home, 'AppData', base, 'CodeBuddyExtension', 'Data', 'Public', 'auth'))
         }

@@ -81,8 +81,10 @@ describe('windowsUserHomes', () => {
 describe('createWslHostEnvironment', () => {
   it('凭据目录来自 Windows 侧用户目录的 Local 与 Roaming', () => {
     expect(wslHost().desktopAuthDirs()).toEqual([
+      '/mnt/c/Users/<you>/.workbuddy/auth',
       '/mnt/c/Users/<you>/AppData/Local/CodeBuddyExtension/Data/Public/auth',
       '/mnt/c/Users/<you>/AppData/Roaming/CodeBuddyExtension/Data/Public/auth',
+      '/mnt/d/Users/<you>/.workbuddy/auth',
       '/mnt/d/Users/<you>/AppData/Local/CodeBuddyExtension/Data/Public/auth',
       '/mnt/d/Users/<you>/AppData/Roaming/CodeBuddyExtension/Data/Public/auth',
     ])
@@ -150,8 +152,10 @@ describe('resolveHostEnvironment', () => {
     })
     expect(host.kind).toBe('wsl')
     expect(host.desktopAuthDirs()).toEqual([
+      '/mnt/c/Users/<you>/.workbuddy/auth',
       '/mnt/c/Users/<you>/AppData/Local/CodeBuddyExtension/Data/Public/auth',
       '/mnt/c/Users/<you>/AppData/Roaming/CodeBuddyExtension/Data/Public/auth',
+      '/mnt/d/Users/<you>/.workbuddy/auth',
       '/mnt/d/Users/<you>/AppData/Local/CodeBuddyExtension/Data/Public/auth',
       '/mnt/d/Users/<you>/AppData/Roaming/CodeBuddyExtension/Data/Public/auth',
     ])
