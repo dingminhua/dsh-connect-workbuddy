@@ -151,6 +151,82 @@ describe('credentialOfTransferRecord', () => {
     expect(credentialOfTransferRecord(siblingRecord({ access_token: '' }) as never)).toBeUndefined()
     expect(credentialOfTransferRecord(siblingRecord({ access_token: undefined }) as never)).toBeUndefined()
   })
+
+  /**
+   * The issuance time, which `auth.ts` needs to scale the refresh margin.
+   *
+   * A sibling export carries the token and its `expiresIn` but NOT the issuance
+   * time, so an importer that only reads `lastRefreshTime` leaves the field
+   * absent — and the ratio cap silently degrades to the fixed margin for exactly
+   * the accounts that were never refreshed locally. These cases pin the source
+   * order, and each one is mutation-verified: removing its source turns it red.
+   */
+  describe('issuance time (lastRefreshAtMs)', () => {
+    const TTL_SECONDS = 28 * 24 * 60 * 60
+    /** A real JWT shape: header.payload.signature, payload is base64url JSON. */
+    function jwt(claims: Record<string, unknown>): string {
+      const payload = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url')
+      return `header.${payload}.signature`
+    }
+
+    it('reads the iat claim, which is the upstream\'s own issuance instant', () => {
+      const issuedSec = Math.floor(Date.parse('2026-01-01T00:00:00Z') / 1000)
+      const credential = credentialOfTransferRecord(siblingRecord({
+        access_token: jwt({ iat: issuedSec, exp: issuedSec + TTL_SECONDS }),
+        auth_raw: { expiresIn: TTL_SECONDS },
+      }) as never)
+      expect(credential?.lastRefreshAtMs).toBe(issuedSec * 1000)
+    })
+
+    it('prefers an explicit lastRefreshTime over the token claim', () => {
+      const issuedSec = Math.floor(Date.parse('2026-01-01T00:00:00Z') / 1000)
+      const explicit = Date.parse('2025-12-20T00:00:00Z')
+      const credential = credentialOfTransferRecord(siblingRecord({
+        access_token: jwt({ iat: issuedSec }),
+        lastRefreshTime: explicit,
+        auth_raw: { expiresIn: TTL_SECONDS },
+      }) as never)
+      expect(credential?.lastRefreshAtMs).toBe(explicit)
+    })
+
+    it('derives it from expiresAt - expiresIn when the token cannot be decoded', () => {
+      // An opaque token is a real possibility: nothing here may invent a claim.
+      const expiresAt = Date.parse('2026-01-29T00:00:00Z')
+      const credential = credentialOfTransferRecord(siblingRecord({
+        access_token: 'opaque-not-a-jwt',
+        expiresAt,
+        auth_raw: { expiresIn: TTL_SECONDS },
+      }) as never)
+      expect(credential?.lastRefreshAtMs).toBe(expiresAt - TTL_SECONDS * 1000)
+    })
+
+    it('leaves the field absent when nothing can supply it, rather than inventing one', () => {
+      // `createdAt` is deliberately not a source: it records when the ACCOUNT
+      // entered the sibling store, which measured up to 8 days away from the
+      // token's real issue time, and some records carry a fixed placeholder.
+      const credential = credentialOfTransferRecord(siblingRecord({
+        access_token: 'opaque',
+        auth_raw: { expiresIn: 0 },
+      }) as never)
+      expect(credential?.lastRefreshAtMs).toBeUndefined()
+      expect(credential).toBeDefined()
+    })
+
+    it('ignores implausible inputs instead of producing a bogus or negative time', () => {
+      // A string `iat`, a non-numeric claim, and an `expiresIn` longer than the
+      // whole epoch all mean "unreadable", not "guess something".
+      const expired = credentialOfTransferRecord(siblingRecord({
+        access_token: jwt({ iat: 'not-a-number' }),
+        auth_raw: { expiresIn: 1e15 },
+      }) as never)
+      expect(expired?.lastRefreshAtMs).toBeUndefined()
+      // A token with no periods at all is not a JWT.
+      expect(credentialOfTransferRecord(siblingRecord({
+        access_token: 'nodots',
+        auth_raw: {},
+      }) as never)?.lastRefreshAtMs).toBeUndefined()
+    })
+  })
 })
 
 describe('transferRecordOf (export shape)', () => {

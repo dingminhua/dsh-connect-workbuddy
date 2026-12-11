@@ -198,7 +198,15 @@ export interface WorkBuddyStoreOptions {
   authDirs?: readonly string[]
   /** Performs the upstream token refresh. */
   refresh: (credential: WorkBuddyCredential) => Promise<WorkBuddyRefreshOutcome>
-  /** Refresh this long before actual expiry; default five minutes. */
+  /**
+   * Upper bound on how long before expiry a credential is refreshed; default
+   * five days.
+   *
+   * The effective threshold is `min(this, token lifetime x 25%)` — see
+   * `refreshMarginMsFor` on the store. That ratio exists because a fixed margin
+   * near the token lifetime (a few hours, say) would satisfy "close to expiry"
+   * on every call and turn the threshold into "refresh every time".
+   */
   refreshMarginMs?: number
   /**
    * Resolves the desktop app's at-rest field key, used to open documents whose
@@ -594,6 +602,34 @@ function isVaultCredentialFileName(name: string): boolean {
 
 /** Current on-disk format of the vault; readers reject others. */
 const VAULT_FORMAT_VERSION = 1
+
+/**
+ * How early a credential is refreshed before its access token expires.
+ *
+ * FIVE DAYS, not five minutes. The historical default left no retry window at
+ * all: the only refresh attempt happened in the last five minutes before
+ * expiry, so a single upstream hiccup — or a refresh token another client had
+ * already rotated — turned a healthy account permanently `credential-rejected`,
+ * with no path back short of signing in again.
+ *
+ * This is an UPPER BOUND, not the threshold itself: {@link
+ * WorkBuddyCredentialStore.needsRefresh} caps it at {@link
+ * CREDENTIAL_REFRESH_MARGIN_RATIO} of the token's own lifetime, so a
+ * short-lived token is refreshed proportionally sooner instead of satisfying
+ * "close to expiry" on every single call.
+ */
+const CREDENTIAL_REFRESH_MARGIN_MS = 5 * 24 * 60 * 60 * 1000
+
+/**
+ * Fraction of a token's lifetime past which it counts as close to expiry.
+ *
+ * The ratio half of {@link CREDENTIAL_REFRESH_MARGIN_MS}. It exists because a
+ * fixed margin cannot serve both ends: five days is a sensible window on a
+ * 28-day token but larger than the whole lifetime of an hours-long one, where
+ * it would make every call "close to expiry" and turn the threshold into a
+ * refresh on every use.
+ */
+const CREDENTIAL_REFRESH_MARGIN_RATIO = 0.25
 
 /** The vault document, as persisted. */
 interface VaultDocument {
@@ -1406,7 +1442,7 @@ export class WorkBuddyCredentialStore {
 
   constructor(options: WorkBuddyStoreOptions) {
     this.refresh = options.refresh
-    this.refreshMarginMs = options.refreshMarginMs ?? 5 * 60 * 1000
+    this.refreshMarginMs = options.refreshMarginMs ?? CREDENTIAL_REFRESH_MARGIN_MS
     this.region = options.region
     this.ownPathExplicit = options.ownPath
     this.legacyOwnPath = options.legacyOwnPath ?? legacyWorkbuddyOwnAuthPath()
@@ -2278,9 +2314,32 @@ export class WorkBuddyCredentialStore {
     this.invalidateScan()
   }
 
+  /**
+   * How early to refresh one credential, in milliseconds.
+   *
+   * `min(refreshMarginMs, lifetime x 25%)` — see both constants for why the
+   * ratio half exists. The `Ms` suffix is in the name because every caller
+   * compares this against an epoch difference; a bare "margin" reads like a
+   * duration in some other unit at each call site.
+   *
+   * The lifetime is `expiresAtMs - lastRefreshAtMs`, the upstream's own
+   * issuance time. When that is unknown (records imported from another tool,
+   * older writes) there is nothing to scale by, so the fixed margin is used
+   * unchanged rather than guessed at: a missing field must not silently
+   * produce a zero threshold, which would mean "never refresh".
+   */
+  private refreshMarginMsFor(credential: WorkBuddyCredential): number {
+    const issuedAt = credential.lastRefreshAtMs ?? 0
+    const lifetime = issuedAt > 0 && credential.expiresAtMs > issuedAt
+      ? credential.expiresAtMs - issuedAt
+      : 0
+    if (lifetime <= 0) return this.refreshMarginMs
+    return Math.min(this.refreshMarginMs, lifetime * CREDENTIAL_REFRESH_MARGIN_RATIO)
+  }
+
   private needsRefresh(credential: WorkBuddyCredential): boolean {
     if (credential.expiresAtMs <= 0) return true
-    return Date.now() + this.refreshMarginMs >= credential.expiresAtMs
+    return Date.now() + this.refreshMarginMsFor(credential) >= credential.expiresAtMs
   }
 
   private async refreshNow(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
@@ -2298,6 +2357,13 @@ export class WorkBuddyCredentialStore {
           ? Date.now() + outcome.expiresInSec * 1000
           : credential.expiresAtMs,
         ...outcome.domain === undefined || outcome.domain === '' ? {} : { domain: outcome.domain },
+        // Stamped HERE because this is the only place that knows a refresh
+        // actually happened. Without it the next read sees a fresh
+        // `expiresAtMs` next to the OLD issuance time, which makes the token
+        // lifetime read as "since the epoch" and silently disables the ratio
+        // cap in `refreshMarginMsFor` — the field the cap depends on would
+        // never be written by the very path that needs it.
+        lastRefreshAtMs: Date.now(),
         source: 'dsh',
       }
       // The refreshed token lands in the unified vault (one file per

@@ -317,6 +317,16 @@ export interface WorkBuddyTransferRecord {
   /** Access-token expiry in epoch MILLISECONDS, the sibling format's unit. */
   expiresAt?: number
   refreshExpiresAt?: number
+  /**
+   * The upstream issuance time, when the exporter tracks it.
+   *
+   * Not part of the shared contract — sibling exports omit it — so it is
+   * optional. When present it is the most direct answer to "how long is this
+   * token valid for", which the refresh-margin ratio needs; when absent the
+   * importer falls back to the token's own `iat` claim and then to
+   * `expiresAt - auth_raw.expiresIn`.
+   */
+  lastRefreshTime?: number
   /** The sibling tool's original credential document, preserved verbatim. */
   auth_raw?: unknown
 }
@@ -2466,6 +2476,19 @@ export interface WorkBuddyWebPool {
   growthRedeem?: boolean
   /** Auto-light "active today" via ACP (issue #286). Absent means OFF. */
   growthActivity?: boolean
+  /**
+   * Whether the plugin renews pooled credentials near expiry by itself.
+   *
+   * Opt-OUT: absent means ON. A deliberate departure from the three switches
+   * above, all of which default off — the difference is what it costs. A pass
+   * with nothing due is a local read, sends no upstream request, never spends
+   * credit, and never changes which account serves a request.
+   *
+   * A PEER of those three rather than a sub-option of any: it covers every pool
+   * member (consumer and enterprise alike) and runs on its own clock, so it keeps
+   * working on days when the rewards were already settled.
+   */
+  refreshCredentials?: boolean
   /**
    * What the automatic check-in has done today, when it is switched on.
    *

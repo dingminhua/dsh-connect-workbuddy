@@ -125,6 +125,14 @@ export interface PoolPreferences {
   /** Auto-light "active today" via ACP (issue #286). Draft, opt-in. */
   growthActivity: boolean
   /**
+   * Refresh credentials near expiry on a background pass. Draft, opt-OUT.
+   *
+   * A peer of the three reward switches, not a sub-option of check-in: it covers
+   * every pool member (consumer and enterprise alike) and runs on its own clock,
+   * so it keeps working on days when the rewards were already settled.
+   */
+  refreshCredentials: boolean
+  /**
    * Per-account test model, keyed by account id (issue #61).
    *
    * A MAP rather than a scalar because `6004` is an account × model condition:
@@ -433,6 +441,10 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     autoCheckin: pool?.autoCheckin === true,
     growthRedeem: pool?.growthRedeem === true,
     growthActivity: pool?.growthActivity === true,
+    // `!== false`, not `=== true`: this one is opt-OUT, so an absent key (an
+    // older Host, or a profile written before the field existed) must read as
+    // ON — the same value the config schema defaults to.
+    refreshCredentials: pool?.refreshCredentials !== false,
     // Copied verbatim (issue #61), including entries whose model has left the
     // catalog: the host keeps them for the same reason, and dropping one here
     // would make the next Save delete the user's choice.
@@ -478,6 +490,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     || draft.autoCheckin !== saved.autoCheckin
     || draft.growthRedeem !== saved.growthRedeem
     || draft.growthActivity !== saved.growthActivity
+    || draft.refreshCredentials !== saved.refreshCredentials
   )
 
   /**
@@ -1599,6 +1612,31 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
             autoCheckinStatus,
           )
         : null,
+      // CREDENTIAL RENEWAL: a PEER of the three reward jobs, not a sub-option of
+      // any of them. The reward jobs all target consumer accounts (an enterprise
+      // account has no check-in — that is exactly what `enterprise` in the auth
+      // store means), while renewal is about keeping a credential sendable, which
+      // every pool member needs. Its own clock, so it also keeps running on days
+      // when every reward was already settled. Same DOM shape and the same
+      // "draft until Save" rule keep the four switches one visual family.
+      h('div', { className: 'dsm-workbuddy-pool-auto-checkin' },
+        h('div', { className: 'dsm-workbuddy-pool-switchrow' },
+          h('label', { className: 'sw' },
+            h('input', {
+              type: 'checkbox',
+              checked: active.refreshCredentials,
+              disabled: !canEditPool,
+              onChange: (event: { currentTarget: { checked: boolean } }) => {
+                const next = event.currentTarget.checked
+                editDraft(current => ({ ...current, refreshCredentials: next }))
+              },
+            }),
+            h('span', { className: 'sw-track' }),
+          ),
+          h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t('row.poolRefreshCredentials')),
+        ),
+        h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolRefreshCredentialsHint')),
+      ),
       // GROWTH CENTER (issue #286): two opt-in background jobs, BOTH regions.
       // Same DOM shape as the check-in switch, same "draft until Save" rule. Kept
       // separate from check-in because the growth API exists in both regions —

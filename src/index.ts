@@ -739,6 +739,19 @@ export interface WorkBuddyPoolPreferences {
    * international gateway still offers.
    */
   growthActivity?: boolean
+  /**
+   * Whether the plugin renews pooled credentials near expiry by itself.
+   *
+   * A PEER of the three switches above, not a sub-option of any of them. Renewal
+   * is about keeping an account usable, which is orthogonal to claiming a reward:
+   * it covers every pool member — consumer AND enterprise — while check-in covers
+   * only consumer accounts, and it has its own clock so it keeps running on days
+   * when every reward was already settled.
+   *
+   * Opt-OUT (absent means ON): a pass with nothing due is a local read, sends no
+   * request and never spends credit.
+   */
+  refreshCredentials?: boolean
 }
 
 /** Plugin configuration. */
@@ -1091,6 +1104,30 @@ const poolConfig = z.object({
   autoCheckin: z.boolean().default(false).description('Claim the daily check-in automatically for the accounts checked into this pool (opt-in). Idempotent: an account already checked in today is reported, never re-claimed. Only the CN region has a daily check-in.'),
   growthRedeem: z.boolean().default(false).description('Redeem claimable streak-growth tiers automatically (opt-in, both regions). Only tiers the gateway marks available are written; a locked tier is skipped. Idempotent across repeat runs.'),
   growthActivity: z.boolean().default(false).description('Light up "active today" via one console ACP session per account per day (opt-in, both regions). Spends a small amount of credit. Idempotent: an already-active account sends no session.'),
+  /**
+   * Whether the plugin renews pooled credentials near expiry by itself
+   * (opt-out, default on).
+   *
+   * A PEER OF THE THREE SWITCHES ABOVE, and the reason is the target set. The
+   * three above all talk to the reward APIs, which a consumer account has and an
+   * enterprise account does not (`enterprise` in `auth.ts` exists precisely to
+   * say "no consumer check-in"). Renewal is about keeping a credential usable,
+   * which every pool member needs — an enterprise account can serve a request
+   * and its access token expires the same way. Hanging renewal off check-in would
+   * have inherited that filter and left enterprise members to expire silently.
+   *
+   * WHY IT NEEDS ITS OWN CLOCK. `credentialForUse` only runs when something else
+   * already needed a credential, so without a wake-up source the plugin refreshes
+   * a token only in the last moments before it dies — which is how a healthy
+   * account became permanently `credential-rejected` after a single upstream
+   * hiccup or after another client rotated its refresh token first.
+   *
+   * ON BY DEFAULT, a deliberate departure from the three opt-in switches above.
+   * The difference is what it spends: a pass where no credential is within its
+   * margin is a local read, sends no upstream request, never spends credit, and
+   * never changes which account serves a request.
+   */
+  refreshCredentials: z.boolean().default(true).description('Renew pooled credentials that are close to expiring, on a background pass (opt-out). Covers every checked-in account, consumer and enterprise alike. A pass with nothing due sends no upstream request and never spends credit.'),
   orderAccountIds: z.array(z.string()).default([]).description('The user\'s hand-ordered pool order, as account ids. Independent of membership: an id need not be checked in (it only takes effect once the account is a member), and ids not listed sort last. Separate from memberAccountIds so reordering never conflicts with, or is destroyed by, a membership edit.'),
 })
 
@@ -5054,6 +5091,12 @@ export function apply(ctx: Context, config: Config): void {
       autoCheckin: pool?.autoCheckin === true,
       growthRedeem: pool?.growthRedeem === true,
       growthActivity: pool?.growthActivity === true,
+      // `!== false`, not `=== true`: this switch is opt-OUT, so an absent key
+      // (an older profile, or one written before the field existed) must read as
+      // ON. Spelling it the other way would make the Host default it off while
+      // the card's own default says on — the exact Host/card skew the wire type
+      // documents.
+      refreshCredentials: pool?.refreshCredentials !== false,
     }
   }
 
@@ -5698,6 +5741,123 @@ export function apply(ctx: Context, config: Config): void {
   refreshGrowthSchedules()
   ctx.effect(() => () => { stopGrowth() })
 
+  /* ----------------------------------------------------------------------
+   * Credential renewal: its own clock, as a peer of the three reward jobs.
+   *
+   * WHY NOT A SUB-STEP of check-in. The reward jobs all talk to APIs a consumer
+   * account owns, so they deliberately skip enterprise members (`enterprise` in
+   * `auth.ts` means "no consumer check-in"). Renewal answers a different
+   * question — "can this credential still be sent" — and every pool member needs
+   * that answer, enterprise included. Hanging it off check-in would have
+   * inherited the skip and let enterprise tokens expire in silence.
+   *
+   * WHY IT NEEDS ONE AT ALL. `credentialForUse` only runs when something else
+   * already needed a credential, so without a wake-up source the only refresh
+   * attempt lands in the final minutes before expiry. That is the whole defect:
+   * one upstream hiccup, or another client having rotated the refresh token
+   * first, then turns a healthy account into a permanent `credential-rejected`.
+   *
+   * WHY EVERY 30 MINUTES when the token lives 28 days. The interval is not what
+   * decides whether a refresh happens — `refreshMarginMsFor` decides that per
+   * account, and in the steady state a pass is a local file read that sends
+   * nothing. The interval only bounds how late a refresh can be, and 30 minutes
+   * matches the two reward heartbeats so the whole plugin wakes on one rhythm.
+   * -------------------------------------------------------------------- */
+  const credentialTimers: Partial<Record<WorkBuddyRegion, ReturnType<typeof setTimeout>>> = {}
+  const credentialRunning: Partial<Record<WorkBuddyRegion, boolean>> = {}
+
+  /** The regions the renewal loop covers: both, like growth and unlike check-in. */
+  const CREDENTIAL_REGIONS: readonly WorkBuddyRegion[] = ['cn', 'global']
+  const CREDENTIAL_IDLE_MS = AUTO_CHECKIN_IDLE_MS
+
+  function credentialRefreshEnabled(region: WorkBuddyRegion): boolean {
+    // The opt-in switch alone decides, exactly as `growthEnabled` documents
+    // (#385): `pool.enabled` is the ROUTING switch, and gating automation on it
+    // is how the card once showed three switches on with only one working.
+    //
+    // A NON-EMPTY member list is required as well, and for a different reason: a
+    // pass over zero members provably does nothing, so arming a timer for it is a
+    // wake-up that can only re-arm itself. An empty list is a real state (a fresh
+    // profile, or the user unchecked everyone), and the settings-change hook
+    // re-syncs the moment it stops being empty.
+    const prefs = poolPreferencesOf(current(), region)
+    return prefs.refreshCredentials && prefs.memberAccountIds.length > 0
+  }
+
+  /**
+   * One pass over one region's pool members. Never throws.
+   *
+   * `credentialForUse` is the whole job: it reads the credential, asks
+   * `needsRefresh`, de-dupes a concurrent refresh of the same account and writes
+   * the result back. Nothing here looks at the outcome — a refresh that cannot
+   * succeed must not stop the rest of the pool, and `refreshNow` already leaves a
+   * usable unexpired token in place when it fails.
+   *
+   * Members only, and ALL of them: an account the user checked into the pool is
+   * one that can serve a request, whatever kind of account it is.
+   */
+  async function credentialRefreshTick(region: WorkBuddyRegion): Promise<void> {
+    if (credentialRunning[region] === true) return
+    credentialRunning[region] = true
+    try {
+      // Re-read the switch on EVERY tick, not once at `apply`: turning it off
+      // must stop the work, and the settings object is live.
+      if (!credentialRefreshEnabled(region)) return
+      for (const member of await poolMemberAccounts(region)) {
+        await stacks[region].store.credentialForUse(member.id).catch(() => undefined)
+      }
+      scheduleCredentialRefresh(region, CREDENTIAL_IDLE_MS)
+    } catch (error: unknown) {
+      // A background pass that takes down `apply` (or a later tick) over one bad
+      // read would be worse than not having it. Re-armed here as well: a
+      // transient failure must not be the reason the feature stops for good.
+      ctx.logger.warn(`dsh-connect-workbuddy: credential renewal tick failed (${region})`, error)
+      if (credentialRefreshEnabled(region)) scheduleCredentialRefresh(region, CREDENTIAL_IDLE_MS)
+    } finally {
+      // Deliberately NOT the re-arm site. Re-arming in `finally` would also fire
+      // on the disabled early-return above, so a switched-off region would keep
+      // waking forever to discover it is still switched off — the spin the
+      // multiplier job already had to be fixed for. The two exit paths re-arm
+      // themselves, and `syncCredentialRefresh` owns the armed/disarmed state.
+      credentialRunning[region] = false
+    }
+  }
+
+  function scheduleCredentialRefresh(region: WorkBuddyRegion, delayMs: number): void {
+    const existing = credentialTimers[region]
+    if (existing !== undefined) clearTimeout(existing)
+    // `unref` for the same reason as the reward timers: a background job must
+    // never be the thing keeping the host process alive.
+    const timer = setTimeout(() => { void credentialRefreshTick(region) }, delayMs)
+    timer.unref?.()
+    credentialTimers[region] = timer
+  }
+
+  function syncCredentialRefresh(): void {
+    for (const region of CREDENTIAL_REGIONS) {
+      if (credentialRefreshEnabled(region)) {
+        if (credentialTimers[region] === undefined) scheduleCredentialRefresh(region, 0)
+        continue
+      }
+      const timer = credentialTimers[region]
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        delete credentialTimers[region]
+      }
+    }
+  }
+
+  function stopCredentialRefresh(): void {
+    for (const timer of Object.values(credentialTimers)) clearTimeout(timer)
+    for (const key of Object.keys(credentialTimers)) delete credentialTimers[key as WorkBuddyRegion]
+  }
+
+  // Live settings: turning the switch off must stop the next pass, not the one
+  // after it. Called once here and again from the settings-change path below.
+  function refreshCredentialSchedules(): void { syncCredentialRefresh() }
+  refreshCredentialSchedules()
+  ctx.effect(() => () => { stopCredentialRefresh() })
+
   // Settings registration (0.1.7+ only).
   // `SettingsForms` dropped `installSection` entirely and exposes
   // `configure({auto}, owner)`; calling the removed method unconditionally made
@@ -5781,6 +5941,9 @@ export function apply(ctx: Context, config: Config): void {
       // The two growth switches (issue #286) are volatile siblings; re-arm or
       // disarm their timers on the same update so a toggle takes effect at once.
       refreshGrowthSchedules()
+      // Credential renewal is a sibling too, with its own clock: same rule, the
+      // switch has to bite on the next write rather than at the next restart.
+      refreshCredentialSchedules()
       // The price-refresh switch and its interval are volatile siblings of the
       // same slot: turning either one changes when the next tick is armed.
       syncMultiplierRefresh()

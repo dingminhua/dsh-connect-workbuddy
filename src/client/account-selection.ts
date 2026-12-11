@@ -1214,6 +1214,16 @@ export async function writePoolPreferences(
     growthRedeem?: boolean
     /** Auto-light "active today" via ACP (issue #286). Omitted = leave untouched. */
     growthActivity?: boolean
+    /**
+     * Renew credentials near expiry on a background pass. Omitted = leave
+     * untouched.
+     *
+     * Opt-OUT on the wire (absent reads as ON everywhere it is used), but the
+     * same "omitted means leave untouched" rule applies here as for the switches
+     * above: an older card whose save does not know this key must not silently
+     * flip it.
+     */
+    refreshCredentials?: boolean
   },
 ): Promise<void> {
   // The merge starts from the EXISTING slot, read here rather than taken from
@@ -1244,6 +1254,9 @@ export async function writePoolPreferences(
   if (preferences.growthActivity === undefined && typeof currentPool?.['growthActivity'] === 'boolean') {
     slot['growthActivity'] = currentPool['growthActivity']
   }
+  if (preferences.refreshCredentials === undefined && typeof currentPool?.['refreshCredentials'] === 'boolean') {
+    slot['refreshCredentials'] = currentPool['refreshCredentials']
+  }
   if (preferences.creditFloor === undefined && typeof currentPool?.['creditFloor'] === 'number') {
     slot['creditFloor'] = currentPool['creditFloor']
   }
@@ -1263,6 +1276,9 @@ export async function writePoolPreferences(
   }
   if (preferences.growthActivity !== undefined) {
     slot['growthActivity'] = preferences.growthActivity
+  }
+  if (preferences.refreshCredentials !== undefined) {
+    slot['refreshCredentials'] = preferences.refreshCredentials
   }
   const merged = nextRegionPool(scope.getSnapshot().value, region, slot)
   const next = merged[region] as Record<string, unknown>
@@ -1304,6 +1320,7 @@ export async function writePoolPreferences(
     // "leave untouched", so there is nothing to verify in that case.
     if (preferences.growthRedeem !== undefined && pool['growthRedeem'] !== preferences.growthRedeem) return false
     if (preferences.growthActivity !== undefined && pool['growthActivity'] !== preferences.growthActivity) return false
+    if (preferences.refreshCredentials !== undefined && pool['refreshCredentials'] !== preferences.refreshCredentials) return false
     // Everything compared above matched. Returning `undefined` here (which is
     // what a trailing `if` without a final `return` would do) reads as "did not
     // land" and would leave the draft on screen after a successful save.
