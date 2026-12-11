@@ -436,9 +436,10 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     // display, the draft and the disk in agreement; the explicit "switch back
     // to automatic" button is what clears it, as a deliberate act.
     targetModelId: (() => {
-      const stored = regionsMapOf(settingsScope?.getSnapshot().value)[region]?.pool as
-        | { targetModelId?: unknown }
-        | undefined
+      const regionState = regionsMapOf(settingsScope?.getSnapshot().value)[region]
+      const stored = typeof regionState === 'object' && regionState !== null && !Array.isArray(regionState)
+        ? (regionState as { pool?: { targetModelId?: unknown } }).pool
+        : undefined
       const persisted = stored?.targetModelId
       if (typeof persisted === 'string') return persisted
       return pool?.targetModelId || pool?.staleTargetModelId || ''
