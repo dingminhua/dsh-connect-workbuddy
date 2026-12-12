@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import { SlotCore } from './helpers/slots-client.ts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import { WorkBuddyTurnCredits } from '../src/client/WorkBuddyTurnCredits.tsx'

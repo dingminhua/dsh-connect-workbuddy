@@ -30,7 +30,7 @@
  * under test are the host's rather than this suite's invention.
  */
 import { describe, expect, it } from 'vitest'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import { SlotCore } from './helpers/slots-client.ts'
 import { declaredSlotKind, type ModelLabelSeatKind, modelLabelSeats, registerModelLabelSeats } from '../src/client/model-label-seat.ts'
 import { MODEL_LABEL_PRIORITY, WORKBUDDY_PROVIDER_IDS, WorkBuddyModelLabel } from '../src/client/WorkBuddyModelLabel.tsx'
 

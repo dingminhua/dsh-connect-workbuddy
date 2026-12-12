@@ -50,7 +50,7 @@ const CLIENT_UI_PEERS: readonly string[] = [
 ]
 
 /** The host line every `dsh-*` peer and devDependency is pinned to. */
-const HOST_RANGE = '>=0.1.7-rc.1 <0.3.0-0'
+const HOST_RANGE = '>=0.3.0-rc.1 <0.4.0-0'
 
 interface Manifest {
   version?: string
@@ -119,10 +119,12 @@ describe('issue #283 — client-ui peers are optional', () => {
   })
 
   it('leaves the client inject list alone (it is the host-side injection, not a peer)', () => {
+    // 0.3.0 dropped `dsh-client-ui-settings-plugins` from the host bundle, so
+    // its inject row (and the type-only import that justified it) went with it.
     const inject = manifest().dsh?.client?.inject ?? []
     expect(inject).toContain('@deepseek-ai/dsh-client-ui-settings')
     expect(inject).toContain('@deepseek-ai/dsh-client-ui-slots')
-    expect(inject).toContain('@deepseek-ai/dsh-client-ui-settings-plugins')
     expect(inject).toContain('@deepseek-ai/dsh-client-locale')
+    expect(inject).not.toContain('@deepseek-ai/dsh-client-ui-settings-plugins')
   })
 })
