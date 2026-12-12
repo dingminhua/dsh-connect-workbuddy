@@ -38,7 +38,7 @@ import type { ReactElement } from 'react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import { SlotCore } from './slot-core.ts'
 import { MODEL_LABEL_PRIORITY, resetBusyLevelCache, WorkBuddyModelLabel } from '../src/client/WorkBuddyModelLabel.tsx'
 import { mount } from './pool-render-helpers.tsx'
 
