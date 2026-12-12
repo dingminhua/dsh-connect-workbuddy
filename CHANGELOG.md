@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布
+
+- 宿主范围上界 `<0.3.0-0` → `<0.4.0-0`：`0.3.0-rc.1` 已在真机复核（peer 门禁、React 19 客户端、`SlotCore ./client`、pi-ai 1.9 目录），0.4 线仍未验证、继续明确拒绝。
+- 移除 `@deepseek-ai/dsh-client-ui-settings-plugins` 的全部引用：该包停在 `0.2.2-rc.5`，0.3 线不再发布；两处 `import type {}`、`dsh.client.inject`、peer/devDep 与 tsdown external 一并删除。
+- 依赖基线整体换到 `0.3.0-rc.1`（cordis 4.2.0、schemastery 3.20.0、pi-ai 1.10.0），客户端改为 React 19.3.1；0.3 的客户端 bundle 由 `window.__ModuleLoader__` 装载，测试用最小 loader 驱动真实 `SlotCore`。
+- `tests/dsh-line.spec.ts` 的宿主范围契据改为 0.4 上界，并区分「裸 semver」与宿主闸门的 `includePrerelease` 口径；全量 4288 项通过。
+
 ## 5.38.17 (2026-12-12)
 
 - 刷新响应中的 `refreshExpiresIn` 现在写回 `refreshExpiresAtMs`，诊断页并列显示 refresh token 到期时间，避免 vault 永远保留登录时的旧值（#402）。
