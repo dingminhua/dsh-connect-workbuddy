@@ -200,12 +200,14 @@ describe('dsh.client.inject', () => {
     expect(clientReferencedPackages()).not.toContain('@deepseek-ai/dsh-client-ui-primitives')
   })
 
-  it('keeps the four client packages the card genuinely composes against', () => {
+  it('keeps the three client packages the card genuinely composes against', () => {
     // The positive direction: these are the slots/settings/locale seats the
     // card registers into, so losing one from `inject` is also a defect.
+    // `dsh-client-ui-settings-plugins` used to be the fourth; 0.3.0 stopped
+    // publishing it and the card never imported more than its types, so the
+    // inject row and its type-only import were removed together.
     expect(manifest().dsh?.client?.inject ?? []).toEqual(expect.arrayContaining([
       '@deepseek-ai/dsh-client-ui-settings',
-      '@deepseek-ai/dsh-client-ui-settings-plugins',
       '@deepseek-ai/dsh-client-ui-slots',
       '@deepseek-ai/dsh-client-locale',
     ]))

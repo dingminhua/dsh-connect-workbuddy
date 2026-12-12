@@ -75,23 +75,24 @@ grep -n "## Platform support" README.en.md
 
 ### 2.6 宿主范围核对（peer 上界，**不得跳过**）
 
-每次发布前确认声明的宿主范围与当前 DSH 线一致。**上界写错不会让任何构建或测试失败**——它只在下一个 DSH 版本落地那一刻生效，且用户侧表现为插件**静默消失**（组合包被 `loadProfileDirectory` 跳过，只打到 stderr），详见 CHANGELOG 的 2.1.2 一节。
+每次发布前确认声明的宿主范围与当前 DSH 线一致。**上界写错不会让任何构建或测试失败**——它只在下一个 DSH 版本落地那一刻生效，且用户侧表现为插件**静默消失**（组合包被 `loadProfileDirectory` 跳过，只打到 stderr），详见 CHANGELOG 的 2.1.2 一节。本检出是 5.38.17 的本地 fork，声明线为 `>=0.3.0-rc.1 <0.4.0-0`。
 
 ```bash
 # 所有 dsh-* peer 必须是同一条范围，且上界带 -0（DSH 至今只发预发布）
-grep -c '">=0.1.7-rc.1 <0.3.0-0"' package.json
+grep -c '">=0.3.0-rc.1 <0.4.0-0"' package.json
+# 输出条数应等于 peer + devDeps 里 dsh-* 的总条数；数字变化就要先解释
 
 # devDeps 的 dsh-* 范围同样必须一致（tests/dsh-line.spec.ts 的 equality 断言）
-grep -c '"@deepseek-ai/dsh[a-z-]*": ">=0.1.7-rc.1 <0.3.0-0"' package.json
+grep -c '"@deepseek-ai/dsh[a-z-]*": ">=0.3.0-rc.1 <0.4.0-0"' package.json
 
 # overrides 必须整块指向本次复核过的那条宿主线，且不含任何别的版本串
-# 输出应是「条数 + 唯一版本号」，且版本号只有一条（例如 `25 0.2.2-rc.5`）。
+# 输出应是「条数 + 唯一版本号」，且版本号只有一条（例如 `25 0.3.0-rc.1`）。
 # 注意不要用 `awk '{print $3}'`：这些行只有两个字段，$3 恒为空 —— 那样这条
 # 「不得跳过」的检查会永远静默通过，恰好漏掉它本该抓的「混入别的版本串」。
 grep -E "'@deepseek-ai/dsh-[a-z-]+':" pnpm-workspace.yaml | sed -E "s/.*': *//" | sort | uniq -c
 
-# 宿主线是否已经前进？有 0.3.x 的 tag 就说明该复核上界了
-git -C ../deepseek-harness tag -l 'dsh-v0.3.*'
+# 宿主线是否已经前进？有 0.4.x 的 tag 就说明该复核上界了
+git -C ../deepseek-harness tag -l 'dsh-v0.4.*'
 ```
 
 核对清单：
@@ -99,11 +100,11 @@ git -C ../deepseek-harness tag -l 'dsh-v0.3.*'
 - [ ] `package.json` 里全部 `dsh-*` peer 范围完全一致（`tests/dsh-line.spec.ts` 会强制这一点）
 - [ ] `devDependencies` 的 `dsh-*` 与 `peerDependencies` **逐条相等**（同一个用例会强制这一点）
 - [ ] `pnpm-workspace.yaml` 的 `overrides` 整块指向同一条宿主线，**没有逐包挑版本**残留
-- [ ] 上界仍是 `<0.3.0-0`；若 DSH 已进入 0.3.x 线，先在真机或 tag 上复核再决定是否放宽，**不要只改数字**
-- [ ] 上界带 `-0` 后缀（写成 `<0.3.0` 等于不挡：DSH 至今全部 tag 都是预发布，围栏会静默失效）
+- [ ] 上界仍是 `<0.4.0-0`；若 DSH 已进入 0.4.x 线，先在真机或 tag 上复核再决定是否放宽，**不要只改数字**
+- [ ] 上界带 `-0` 后缀（写成 `<0.4.0` 等于不挡：DSH 至今全部 tag 都是预发布，围栏会静默失效）
 - [ ] 两条 README 的「受支持的宿主范围」表与 `package.json` 三者一致
 - [ ] 若本次放宽了上界，已在 `CHANGELOG.md` 说明**依据**（哪些包、如何复核），而不是只写「支持新版本」
-- [ ] **pi-ai 与宿主同批升级**：`dsh-llm-pi-ai` 的 `@earendil-works/pi-ai` 依赖是精确下限（0.2.2-rc.5 仍为 `^1.3.0`），把 pi-ai 单独留在旧代会因 `providers/all` 缺导出而**启动失败**，不是类型问题
+- [ ] **pi-ai 与宿主同批升级**：`dsh-llm-pi-ai@0.3.0-rc.1` 的 `@earendil-works/pi-ai` 依赖是 `^1.9.0`，把 pi-ai 单独留在旧代会因 `providers/all` 缺导出而**启动失败**，不是类型问题
 - [ ] **overrides 里每一条都真的能解析**：`pnpm why <pkg>` 无输出、且 lockfile 里也没有它，说明这条 override
       指向的版本**从未被任何包依赖**（`dsh-invariants` 就这样挂了一年多，而它锁的版本在 npm 上根本不存在）。
       逐条查：有依赖的必须能解析，没依赖的直接删，别让它继续在清单里声称一份不存在的依赖

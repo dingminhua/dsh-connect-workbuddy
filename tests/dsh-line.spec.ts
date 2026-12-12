@@ -25,18 +25,21 @@ import { describe, expect, it } from 'vitest'
  * `@changfenhuang/dsh-genui` 四个组合包都因此**没有出现在实时组合里**
  * （`listConfigs` 共 203 条，其中无一条来自它们；同 profile 内 peer 全通过的包全部在场）。
  *
- * ## 为什么是 `<0.3.0-0` 而不是 `<0.3.0`
+ * ## 为什么上界是 `<0.4.0-0`，下界是 `>=0.3.0-rc.1`
  *
- * DSH 至今 **23 个 tag 全部是预发布**（`-alpha.N` / `-rc.N`），从未发过 GA。所以：
+ * 0.2.x 线期间，同样的形状在 `<0.3.0-0` 上成立：DSH 至今只发预发布，所以
+ * `<0.3.0` 这种「只挡 GA」的上界永远不生效，会静默放行整条未验证的线。
  *
- *   - `<0.3.0`   只挡 `0.3.0` GA —— 而 GA 永远不来 —— 上界**永不生效**，
- *                同时静默放行 `0.3.0-alpha.1` / `0.3.0-rc.1` 整条从未验证过的线。
- *                这正是今天这个缺陷的形状：**看起来是围栏，实际不挡任何东西。**
- *   - `<0.3.0-0` 显式挡掉 `0.3.0-0`（含）以上的一切预发布与 GA，围栏真的会响。
+ * 这份 fork 已经把宿主基线换到 **0.3.0-rc.1**（桌面 3.x 随包的那条线），因此：
  *
- * `-0` 是 semver 里"该版本线的最小可能预发布"，因此 `<0.3.0-0` 的意思是
- * 「0.3.0 线一个都不放」。这与同作者同架构的 `dsh-connect-trae` 2.3.0 的处置一致
- * （其 `docs/DSH_0.2.0_RC1_IMPACT_CHECK.md` §4 记录了同一处判断）。
+ *   - 下界 `>=0.3.0-rc.1`：基线之下（0.3.0-alpha.* / 0.3.0-rc.0）拒绝；
+ *   - 上界 `<0.4.0-0`：`-0` 仍是「该线最小预发布」，所以 0.4.0 线的
+ *     alpha / rc / GA 一个都放不进来——`<0.4.0` 则挡不住 `0.4.0-rc.1`；
+ *   - 0.3.0 的 rc 与 GA 都放行：宿主闸门用 `includePrerelease` 求值，
+ *     rc 宿主必须能装；GA 一发布也不应把插件扫掉。
+ *
+ * 这不是「放宽」，是**换线**：插件的 Host/Client 代码已按 0.3.0 的 API 面
+ * 移植（会话包、槽位、React 19、settings 分组槽），0.2.x 不再是支持面。
  *
  * ## 这些用例为什么读文件而不是导入
  *
@@ -45,8 +48,8 @@ import { describe, expect, it } from 'vitest'
  * 3. 本仓库没有 `semver` 依赖，而引入它只为跑一条断言不划算；下面用一个
  *    小而完整的 semver 序比较直接判定边界，不依赖任何第三方解析器。
  *
- * 变异验证：把任一条改回 `<0.2.0` → 上界用例变红；把 `<0.3.0-0` 改成 `<0.3.0` →
- * 「上界必须真的挡住下一线预发布」那条变红；把下界抬到 `>=0.2.0-rc.1` → 下界用例变红。
+ * 变异验证：把任一条改回 `<0.3.0-0` → 0.3.0 线用例变红；把 `<0.4.0-0` 改成 `<0.4.0` →
+ * 「上界必须真的挡住下一线预发布」那条变红；把下界抬到 `>=0.3.0` → 下界用例变红。
  */
 
 const repoRoot = new URL('../', import.meta.url)
@@ -65,8 +68,8 @@ function manifest(): {
  * 写成常量而不是就地拼字符串，是为了让「上界该是多少」这件事只有一个出处：
  * 改这里就等于改口径，而下面的用例会同时盯住声明与实际边界行为。
  */
-const UPPER_BOUND = '<0.3.0-0'
-const LOWER_BOUND = '>=0.1.7-rc.1'
+const UPPER_BOUND = '<0.4.0-0'
+const LOWER_BOUND = '>=0.3.0-rc.1'
 
 /** 每个声明了 `dsh-*` peer 的包名与其范围。 */
 function dshPeers(section: 'peerDependencies' | 'devDependencies'): Array<[string, string]> {
@@ -219,65 +222,49 @@ describe('declared DSH host line', () => {
     }
   })
 
-  it('admits the whole 0.2.0 line, including its GA release', () => {
-    // 回归本体：`0.2.0` 曾被 `<0.2.0` 挡在门外——「GA 放不进来」的悬崖。
-    // 这件事对**正式版**成立：`0.2.0` / `0.2.1` 都被现声明放行。
+  it('admits the whole 0.3.0 line, including its GA release', () => {
+    // 回归本体：0.2.0 线时 `<0.2.0` 会挡住 GA；换线到 0.3.0 后，同一形状的
+    // 悬崖又在 `<0.3.0` 上重演——所以上界必须写成 `<0.4.0-0`，下界写成
+    // `>=0.3.0-rc.1`（宿主当前就是 rc.1，且 0.3.0 的 rc/GA 都要放进来）。
     //
-    // 关键：对**声明里的那条范围**求值，而不是对测试自己另写的字面量求值。
-    // 否则清单与断言各自漂移也能全绿。
-    //
-    // ⚠️ 本用例原先还把 `0.2.0-rc.1` / `0.2.0-rc.9` 也列为 admitted。那是**错的**：
-    // npm semver 对两者都判 false（元组 `0.2.0` 上没有任何预发布比较符）。
-    // 旧比较器判 true，才让这条错误夹具一直是绿的。它们现在归到下面的
-    // 「已知预发布悬崖」用例里，作为应被记录的偏差。
+    // 对**声明里的那条范围**求值，而不是对测试自己另写的字面量求值。
     const declared = declaredRange()
-    for (const host of ['0.1.7-rc.1', '0.1.7-rc.2', '0.2.0', '0.2.1', '0.2.99']) {
+    for (const host of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.3.1', '0.3.99']) {
       expect(satisfiesRange(host, declared), `${host} in ${JSON.stringify(declared)}`).toBe(true)
     }
+    // 基线之前的 0.3.0 预发布不在支持面内。
+    expect(satisfiesRange('0.3.0-alpha.1', declared)).toBe(false)
+    expect(satisfiesRange('0.3.0-rc.0', declared)).toBe(false)
   })
 
-  it('records the known 0.2.x-prerelease cliff rather than hiding it', () => {
-    // 已知偏差，**不是**通过项：现声明 `>=0.1.7-rc.1 <0.3.0-0` 在 npm semver
-    // 下**不**放行 `0.2.1-rc.1` 这类序号 > 0.2.0 的预发布（元组上没有预发布
-    // 比较符）。这条用例把这个事实**钉成期望值**，于是：
-    //   - 若有人把范围改对（例如逐补丁追加 rc 窗口），这条会变红，提醒同步
-    //     更新说明，而不是静默漂移；
-    //   - 若有人「修」比较器把它判成 true，这条同样变红。
-    //
-    // 为什么 rc 宿主上插件照常加载（0.2.1-rc.3 实测）——**原因是宿主的判定口径**，
-    // 不是链接方式。`evaluatePluginCompatibility()`（`dsh-app-boot/lib/index.js`）
-    // 用 `semver.satisfies(rt, range, { includePrerelease: true })` 求值（其内部
-    // `:276` 的 `satisfies` 包装即带该第三参数）。因此 `0.2.1-rc.3` 对现声明判
-    // **true**，兼容闸门从未拦过 rc 宿主。
-    //
-    // ⚠️ 此处原先写的是「闸门只校验 `@deepseek-ai/dsh*` 命名空间；profile 用
-    // `link:` 且默认不自动装 peer，所以 rc 宿主照常加载」。那个解释是**错的**：
-    // 闸门确实校验，只是用 `includePrerelease` 放过。本用例钉的「裸 semver 判
-    // false」始终成立，错的只是对**为什么没被拦**的归因，现已按实测订正。
-    //
-    // 范围本身仍不改：`includePrerelease` 也会放行 `0.3.0-rc.1`，而 `<0.3.0-0`
-    // 把它挡住（见下一条用例）。等宿主发 `0.2.1` GA，现声明同样放行。
+  it('records the known next-line prerelease cliff rather than hiding it', () => {
+    // 已知偏差，**不是**通过项：裸 semver 下 `>=0.3.0-rc.1 <0.4.0-0` 只在
+    // 0.3.0 元组上开了预发布口，`0.3.1-rc.1` 这类补丁版预发布仍判 false，
+    // 0.4.x 的预发布则被上界挡住。宿主闸门实际用
+    // `semver.satisfies(rt, range, { includePrerelease: true })` 求值
+    // （`packages/boot/app-boot/src/plugin-compatibility.ts`），所以真实加载
+    // 面比裸 semver 宽；这里把两个口径都钉住，改口径时不会静默漂移。
     const declared = declaredRange()
-    expect(satisfiesRange('0.2.1-rc.1', declared)).toBe(false)
-    expect(satisfiesRange('0.2.0-rc.1', declared)).toBe(false)
+    expect(satisfiesRange('0.3.1-rc.1', declared)).toBe(false)
+    expect(satisfiesRange('0.4.0-rc.1', declared)).toBe(false)
     // GA 是被放行的 —— 这正是「等 GA」策略成立的前提。
-    expect(satisfiesRange('0.2.1', declared)).toBe(true)
+    expect(satisfiesRange('0.3.1', declared)).toBe(true)
   })
 
   it('the upper bound actually stops the next line, prereleases included', () => {
-    // 这条是 `<0.3.0-0` 与 `<0.3.0` 的唯一区别，也是本次复核最重要的一条：
-    // DSH 至今 23 个 tag 全部是预发布，所以「只挡 GA」的上界等于不挡。
+    // 这条是 `<0.4.0-0` 与 `<0.4.0` 的唯一区别，也是本次换线最重要的一条：
+    // DSH 至今只发预发布，所以「只挡 GA」的上界等于不挡。
     const declared = declaredRange()
-    for (const host of ['0.3.0-0', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '0.4.0-rc.1']) {
+    for (const host of ['0.4.0-0', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0']) {
       expect(satisfiesRange(host, declared), `${host} must be blocked by ${JSON.stringify(declared)}`).toBe(false)
     }
   })
 
   it('still refuses hosts older than the declared baseline', () => {
-    // 下界不是本次改动对象，但同一处口径必须一起守住：0.1.5 线已移除，
-    // 停在 v2.0.15 的用户不应被这一版静默接受。
+    // 下界与上界是同一处口径：0.2.x 线已不在支持面内，停在旧线的宿主
+    // 不应被这一版静默接受。
     const declared = declaredRange()
-    for (const host of ['0.1.5-rc.3', '0.1.6-alpha.1', '0.1.7-alpha.2']) {
+    for (const host of ['0.1.7-rc.1', '0.2.2-rc.5', '0.3.0-rc.0']) {
       expect(satisfiesRange(host, declared), `${host} must be refused`).toBe(false)
     }
   })
@@ -312,7 +299,7 @@ describe('declared DSH host line', () => {
     // The range itself must NOT move: marking it optional is about install
     // validation, not about what this plugin supports at run time.
     const peers = manifest().peerDependencies ?? {}
-    expect(peers['@earendil-works/pi-ai']).toBe('>=0.85.0 <0.88.0 || >=1.0.0-0 <2.0.0')
+    expect(peers['@earendil-works/pi-ai']).toBe('>=1.9.0 <2.0.0')
   })
 
   it('does not keep a devDependency on a package that stopped publishing', () => {
@@ -348,7 +335,7 @@ describe('host-range policy is written down where releases read it', () => {
     expect(read('README.en.md')).toContain('Supported host range')
     // 两语的表都必须点名被拒绝的那条线，而不是只写好话。
     for (const doc of ['README.md', 'README.en.md']) {
-      expect(read(doc), doc).toContain('0.3.0-0')
+      expect(read(doc), doc).toContain('0.4.0-0')
     }
   })
 })
@@ -415,18 +402,18 @@ describe('version-comparator self-check', () => {
   it('applies the prerelease cliff exactly as npm semver does', () => {
     // These five lines are literal transcriptions of npm semver 7.x output.
     // The first one is the defect the old comparator had: it said `true`.
-    const range = '>=0.1.7-rc.1 <0.3.0-0'
-    expect(satisfiesRange('0.2.1-rc.1', range)).toBe(false)
-    expect(satisfiesRange('0.2.0-rc.1', range)).toBe(false)
-    expect(satisfiesRange('0.1.7-rc.1', range)).toBe(true)
-    expect(satisfiesRange('0.2.1', range)).toBe(true)
+    const range = '>=0.3.0-rc.1 <0.4.0-0'
+    expect(satisfiesRange('0.3.1-rc.1', range)).toBe(false)
+    expect(satisfiesRange('0.4.0-rc.1', range)).toBe(false)
+    expect(satisfiesRange('0.3.0-rc.1', range)).toBe(true)
+    expect(satisfiesRange('0.3.0', range)).toBe(true)
 
     // A comparator carrying a prerelease on the SAME tuple admits it...
-    expect(satisfiesRange('0.2.1-rc.1', '>=0.2.1-rc.1 <0.3.0-0')).toBe(true)
+    expect(satisfiesRange('0.3.1-rc.1', '>=0.3.1-rc.1 <0.4.0-0')).toBe(true)
     // ...and one on a DIFFERENT tuple does not.
-    expect(satisfiesRange('0.2.5-rc.1', '>=0.2.1-rc.1 <0.3.0-0')).toBe(false)
+    expect(satisfiesRange('0.3.5-rc.1', '>=0.3.1-rc.1 <0.4.0-0')).toBe(false)
     // The `-0` upper bound still bites the next line, prereleases included.
-    for (const host of ['0.3.0-0', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0']) {
+    for (const host of ['0.4.0-0', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0']) {
       expect(satisfiesRange(host, range), host).toBe(false)
     }
   })
