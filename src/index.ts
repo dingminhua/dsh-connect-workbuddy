@@ -112,6 +112,7 @@ import {
 } from './web-search-provider-setting.ts'
 import {
   clearWebSearchTakeover,
+  markWebSearchTakeoverApplied,
   readWebSearchTakeover,
   writeWebSearchTakeover,
 } from './web-search-takeover-store.ts'
@@ -2025,6 +2026,12 @@ export function apply(ctx: Context, config: Config): void {
           warnCnBaseInvalidOnce(resolved.reason, resolved.value)
           return ''
         },
+        // #404: an edge-auth 401 is not a revocation verdict. Demote only the
+        // rejected file for this process so a same-account vault credential can
+        // serve on the next read; a sole credential remains visible for errors.
+        onGatewayAuth: provenance => {
+          stacks[regionOf(provenance.domain ?? '')]?.store.demoteEdgeRejectedFile(provenance.filePath)
+        },
       }
     })(),
   )
@@ -3328,6 +3335,9 @@ export function apply(ctx: Context, config: Config): void {
         }
         if (applied) {
           hostProviderTakenOver = true
+          await markWebSearchTakeoverApplied().catch(error => {
+            ctx.logger.warn('dsh-connect-workbuddy: could not mark web.searchProvider takeover as applied', error)
+          })
           webSearchTakeoverState = 'ok'
         } else {
           await clearWebSearchTakeover()
@@ -3351,17 +3361,27 @@ export function apply(ctx: Context, config: Config): void {
       const settings = asWebSettings()
       if (settings === undefined) return
       try {
-        const plan = await readWebSearchTakeover()
-        if (plan === undefined) {
+        const marker = await readWebSearchTakeover()
+        if (marker === undefined) {
           // 没有标记 = 本插件没有可恢复的改写。用户手工 pin 自己的 id 也必须
           // 原样保留，不能按值猜测后删掉（issue #394）。
           hostProviderTakenOver = false
           webSearchTakeoverState = 'not-attempted'
           return
         }
+        const enabled = unwrapVolatile(current().webSearch)?.enabled === true
+        if (!marker.applied || (marker.legacy === true && enabled)) {
+          // Pending marker = the host write threw (#400). Legacy marker while
+          // the switch is on may be a user's manual pin from the 5.38.14 era;
+          // never restore it during a normal enabled-session dispose.
+          await clearWebSearchTakeover()
+          hostProviderTakenOver = false
+          webSearchTakeoverState = 'not-attempted'
+          return
+        }
         const entry = webEntry(settings)
         const decision = providerRestoreDecision(
-          plan,
+          marker.plan,
           entry?.user?.[SEARCH_PROVIDER_PATH[0]],
           WORKBUDDY_SEARCH_PROVIDER_ID,
         )

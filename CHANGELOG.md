@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.38.17 (2026-12-12)
+
+- 刷新响应中的 `refreshExpiresIn` 现在写回 `refreshExpiresAtMs`，诊断页并列显示 refresh token 到期时间，避免 vault 永远保留登录时的旧值（#402）。
+- 边缘网关 401 只降级当前凭据文件：同账号有可用 vault 副本时自动回退，没有副本时仍保留原文件以显示 401；不把边缘 401 误判成凭据吊销（#404）。
+- web.searchProvider 接管标记升级为版本 2，记录 `applied` 状态；5.38.14/15 遗留的 version 1 标记在开关开启时不再于 disposer 误恢复（#400 补充）。
+
 ## 5.38.16 (2026-12-12)
 
 - 修复 `web.searchProvider` 接管抛异常时留下陈旧标记、且用户看不到失败的问题；失败会清除标记并在卡片提示手动选择 WorkBuddy 搜索提供方（#400）。

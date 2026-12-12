@@ -133,6 +133,7 @@ export const en = {
   'row.diagDomain': 'Upstream domain',
   'row.diagAccount': 'Serving account',
   'row.diagToken': 'Sign-in expires',
+  'row.diagRefreshToken': 'Refresh token expires',
   'row.diagCatalog': 'Models in the catalog',
   'row.diagEnabled': 'Enabled models',
   // #377: show the EFFECTIVE count when no explicit selection is saved.
@@ -1021,6 +1022,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.diagDomain': '上游域名',
   'row.diagAccount': '当前服务账号',
   'row.diagToken': '登录有效期至',
+  'row.diagRefreshToken': '刷新令牌有效期至',
   'row.diagCatalog': '目录中的模型',
   'row.diagEnabled': '已启用的模型',
   // #377: an empty selection means "all models", so printing 0 contradicts

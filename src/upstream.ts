@@ -485,6 +485,8 @@ export interface WorkBuddyRefreshOutcome {
   accessToken: string
   refreshToken?: string
   expiresInSec?: number
+  /** New refresh-token lifetime, when the upstream returns it (#402). */
+  refreshExpiresInSec?: number
   domain?: string
 }
 
@@ -5384,6 +5386,7 @@ export function isCredentialRejectedError(value: unknown): value is WorkBuddyCre
 async function readEnvelope(
   response: Response,
   provenance?: WorkBuddyCredentialProvenance,
+  onGatewayAuth?: (provenance: WorkBuddyCredentialProvenance) => void,
 ): Promise<Envelope> {
   const text = await response.text()
   let parsed: unknown
@@ -5391,6 +5394,7 @@ async function readEnvelope(
     parsed = JSON.parse(text)
   } catch {
     if (isGatewayAuthRejection(response.status, text)) {
+      if (provenance !== undefined) onGatewayAuth?.(provenance)
       // #366: a bare APISIX/openresty HTML 401 is NOT proof the credential was
       // revoked — #305 measured the same page on a token that answered 200 on
       // other routes, and the reporter measured an ANONYMOUS request getting
@@ -5988,6 +5992,8 @@ export class WorkBuddyUpstreamClient {
    * 这回事。返回值必须已由 `resolveCnGateway` 的允许清单校验过，这个类不重新校验。
    */
   private readonly cnBaseOf: () => string
+  /** Edge-auth failure observer; the host uses it to demote one file (#404). */
+  private readonly onGatewayAuth: ((provenance: WorkBuddyCredentialProvenance) => void) | undefined
 
   constructor(
     private readonly onFallback?: (message: string) => void,
@@ -6010,8 +6016,11 @@ export class WorkBuddyUpstreamClient {
        * 同一条规则。返回空串表示用内置网关。
        */
       cnBase?: () => string
+      /** Observe an edge-auth 401 for one credential file (#404). */
+      onGatewayAuth?: (provenance: WorkBuddyCredentialProvenance) => void
     } = {},
   ) {
+    this.onGatewayAuth = options.onGatewayAuth
     this.cnBaseOf = options.cnBase === undefined ? () => '' : options.cnBase
     this.baseIdentity = resolveWireIdentity(identity)
     this.deviceProfiles = options.deviceProfiles
@@ -6024,6 +6033,11 @@ export class WorkBuddyUpstreamClient {
         ...options.deviceTokenTtlMs === undefined ? {} : { ttlMs: options.deviceTokenTtlMs },
         warn: message => this.onFallback?.(message),
       })
+  }
+
+  /** Read one envelope and report edge-auth failures without calling them revocations. */
+  private async readEnvelopeFor(response: Response, credential: WorkBuddyCredential): Promise<Envelope> {
+    return readEnvelope(response, provenanceOf(credential), provenance => this.onGatewayAuth?.(provenance))
   }
 
   /**
@@ -6245,7 +6259,7 @@ export class WorkBuddyUpstreamClient {
       headers: refreshHeaders(credential),
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
-    const envelope = await readEnvelope(response, provenanceOf(credential))
+    const envelope = await this.readEnvelopeFor(response, credential)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
     const data = typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>
@@ -6255,6 +6269,7 @@ export class WorkBuddyUpstreamClient {
     const outcome: WorkBuddyRefreshOutcome = { accessToken }
     if (typeof data['refreshToken'] === 'string' && data['refreshToken'] !== '') outcome.refreshToken = data['refreshToken']
     if (typeof data['expiresIn'] === 'number' && data['expiresIn'] > 0) outcome.expiresInSec = data['expiresIn']
+    if (typeof data['refreshExpiresIn'] === 'number' && data['refreshExpiresIn'] > 0) outcome.refreshExpiresInSec = data['refreshExpiresIn']
     if (typeof data['domain'] === 'string' && data['domain'] !== '') outcome.domain = data['domain']
     return outcome
   }
@@ -6335,7 +6350,7 @@ export class WorkBuddyUpstreamClient {
           },
           signal: timeout,
         })
-        const envelope = await readEnvelope(response, provenanceOf(credential))
+        const envelope = await this.readEnvelopeFor(response, credential)
         if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
         const data = typeof envelope.data === 'object' && envelope.data !== null
           ? envelope.data as Record<string, unknown>
@@ -6402,7 +6417,7 @@ export class WorkBuddyUpstreamClient {
         },
         signal: timeout,
       })
-      const envelope = await readEnvelope(response, provenanceOf(credential))
+      const envelope = await this.readEnvelopeFor(response, credential)
       if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
       const data = typeof envelope.data === 'object' && envelope.data !== null
         ? envelope.data as Record<string, unknown>
@@ -6463,7 +6478,7 @@ export class WorkBuddyUpstreamClient {
         body: JSON.stringify({ models: batch }),
         signal: signal ?? AbortSignal.timeout(MODEL_BUSY_TIMEOUT_MS),
       })
-      const envelope = await readEnvelope(response, provenanceOf(credential))
+      const envelope = await this.readEnvelopeFor(response, credential)
       if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
       for (const [id, level] of parseBusyLevels(envelope.data)) levels.set(id, level)
     }
@@ -6523,7 +6538,7 @@ export class WorkBuddyUpstreamClient {
         },
         signal: signal ?? AbortSignal.timeout(JSON_TIMEOUT_MS),
       })
-      const envelope = await readEnvelope(response, provenanceOf(credential))
+      const envelope = await this.readEnvelopeFor(response, credential)
       if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
       const data = typeof envelope.data === 'object' && envelope.data !== null
         ? envelope.data as Record<string, unknown>
@@ -6864,7 +6879,7 @@ export class WorkBuddyUpstreamClient {
       body: '{}',
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
-    const envelope = await readEnvelope(response, provenanceOf(credential))
+    const envelope = await this.readEnvelopeFor(response, credential)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
     const data = typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>
@@ -6933,7 +6948,7 @@ export class WorkBuddyUpstreamClient {
       body: '{}',
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
-    const envelope = await readEnvelope(response, provenanceOf(credential))
+    const envelope = await this.readEnvelopeFor(response, credential)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
     const data = typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>
@@ -6984,7 +6999,7 @@ export class WorkBuddyUpstreamClient {
       body: '{}',
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
-    const envelope = await readEnvelope(response, provenanceOf(credential))
+    const envelope = await this.readEnvelopeFor(response, credential)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
   }
 
@@ -6996,7 +7011,7 @@ export class WorkBuddyUpstreamClient {
       body: '{}',
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
-    const envelope = await readEnvelope(response, provenanceOf(credential))
+    const envelope = await this.readEnvelopeFor(response, credential)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
     const data = typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>
@@ -7131,7 +7146,7 @@ export class WorkBuddyUpstreamClient {
       body: JSON.stringify({ tier, client_token: randomUUID() }),
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
-    const envelope = await readEnvelope(response, provenanceOf(credential))
+    const envelope = await this.readEnvelopeFor(response, credential)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
     const data = typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>
@@ -7179,7 +7194,7 @@ export class WorkBuddyUpstreamClient {
       body: JSON.stringify({}),
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
-    const envelope = await readEnvelope(response, provenanceOf(credential))
+    const envelope = await this.readEnvelopeFor(response, credential)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
     const wrapper = typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>
@@ -7269,7 +7284,7 @@ export class WorkBuddyUpstreamClient {
       }),
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
-    const envelope = await readEnvelope(response, provenanceOf(credential))
+    const envelope = await this.readEnvelopeFor(response, credential)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
     const responseWrapper = typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>

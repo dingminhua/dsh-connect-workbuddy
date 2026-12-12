@@ -4971,6 +4971,14 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                             {formatDate(status.tokenExpiresAtMs)}
                           </span>
                         </div>
+                        {status.refreshExpiresAtMs === undefined ? null : (
+                          <div className="dsm-workbuddy-diag-row">
+                            <span className="dsm-workbuddy-diag-label">{t('row.diagRefreshToken')}</span>
+                            <span className="dsm-workbuddy-diag-value dsm-workbuddy-diag-mono">
+                              {formatDate(status.refreshExpiresAtMs)}
+                            </span>
+                          </div>
+                        )}
                         <div className="dsm-workbuddy-diag-row">
                           <span className="dsm-workbuddy-diag-label">{t('row.diagCatalog')}</span>
                           <span className="dsm-workbuddy-diag-value">{formatNumber(status.models.length)}</span>

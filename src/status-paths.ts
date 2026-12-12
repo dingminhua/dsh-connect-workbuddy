@@ -1949,6 +1949,8 @@ export type WorkBuddyWebUsage =
     creditPosition?: WorkBuddyCreditPosition
     source?: 'desktop' | 'dsh'
     tokenExpiresAtMs: number
+    /** Refresh-token expiry, when known (#402); absent on older records. */
+    refreshExpiresAtMs?: number
     /** A saved per-region choice is in effect (false = following the app). */
     selectionExplicit: boolean
     accounts: readonly WorkBuddyWebAccount[]

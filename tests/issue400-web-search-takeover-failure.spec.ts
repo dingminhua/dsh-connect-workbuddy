@@ -28,6 +28,12 @@ describe('web search takeover failure is consistent and visible (#400)', () => {
     expect(failure).toContain('name: error.name, message: error.message')
   })
 
+  it('does not restore a legacy marker during an enabled-session dispose', () => {
+    const body = functionBody('restoreHostProvider')
+    expect(body).toContain('!marker.applied || (marker.legacy === true && enabled)')
+    expect(body).toContain('await clearWebSearchTakeover()')
+  })
+
   it('carries the failure through web status to the card', () => {
     expect(status).toContain("webSearchTakeover?: 'ok' | 'failed' | 'not-attempted'")
     expect(web).toContain('webSearchTakeover')

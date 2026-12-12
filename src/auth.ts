@@ -1696,11 +1696,18 @@ export class WorkBuddyCredentialStore {
     // reported "cannot delete a desktop-scanned account").
     const dismissed = await readDismissed(this.vaultDir())
     const byId = new Map<string, WorkBuddyCredential>()
+    const rejectedById = new Map<string, WorkBuddyCredential>()
     for (const file of files) {
       const credential = await readAuthFile(file, this.resolveAtRestKey)
       if (credential === undefined || !this.matchesRegion(credential.domain)) continue
       const id = workbuddyAccountId(credential)
       if (dismissed.has(id)) continue
+      if (this.edgeRejectedFiles.has(file)) {
+        // Keep it only as a last resort: the vault may hold a working credential
+        // for this same account, and a live file must not permanently shadow it.
+        rejectedById.set(id, credential)
+        continue
+      }
       const existing = byId.get(id)
       if (existing === undefined) {
         byId.set(id, credential)
@@ -1736,6 +1743,12 @@ export class WorkBuddyCredentialStore {
     // set — that is how an OAuth-added account (which no desktop scan will
     // ever re-find) stays selectable across restarts.
     await this.syncVault(byId, dismissed)
+    // No vault/alternate credential was found for a demoted file. Restore it so
+    // a genuinely single dead credential still reports the useful edge 401,
+    // instead of making the account vanish from the card.
+    for (const [id, credential] of rejectedById) {
+      if (!byId.has(id)) byId.set(id, credential)
+    }
     // FROZEN because this exact array is now handed to several callers (see
     // {@link scanInflight}). They all treat it as read-only today — find, some,
     // map — but a future `sort()` or `splice()` on it would silently reorder
@@ -1790,6 +1803,7 @@ export class WorkBuddyCredentialStore {
       // its vault file is gone, but a stale entry can outlive the delete when
       // the write and the delete interleave.
       if (dismissed.has(id)) continue
+      if (this.edgeRejectedFiles.has(entry.credential.filePath)) continue
       // A vault entry the scan did not re-find is exactly the OAuth case (no
       // desktop file backs it), so it joins unconditionally.
       //
@@ -2032,6 +2046,20 @@ export class WorkBuddyCredentialStore {
    * read in try/catch and file it as that one account's failed row.
    */
   private readonly refreshByAccount = new Map<string, Promise<WorkBuddyCredential>>()
+  /**
+   * Files rejected by the edge gateway during this process (#404). This is not
+   * a revocation verdict: it only lets another credential for the SAME account
+   * (usually the vault copy) serve instead. If no alternative exists the file
+   * is restored to the scan so the user still sees the informative 401.
+   */
+  private readonly edgeRejectedFiles = new Set<string>()
+
+  /** Demote one credential file after an edge-auth 401; never revokes the account. */
+  demoteEdgeRejectedFile(filePath: string | undefined): void {
+    if (filePath === undefined || filePath === '') return
+    this.edgeRejectedFiles.add(filePath)
+    this.invalidateScan()
+  }
 
   async credentialForUse(accountId: string): Promise<WorkBuddyCredential | undefined> {
     const credential = await this.credentialFor(accountId)
@@ -2349,13 +2377,20 @@ export class WorkBuddyCredentialStore {
     }
     try {
       const outcome = await this.refresh(credential)
+      const now = Date.now()
       const refreshed: WorkBuddyCredential = {
         ...credential,
         accessToken: outcome.accessToken,
         ...outcome.refreshToken === undefined ? {} : { refreshToken: outcome.refreshToken },
         expiresAtMs: outcome.expiresInSec !== undefined
-          ? Date.now() + outcome.expiresInSec * 1000
+          ? now + outcome.expiresInSec * 1000
           : credential.expiresAtMs,
+        // #402: the refresh endpoint rotates the refresh token too. Keeping the
+        // previous `refreshExpiresAtMs` made every refreshed credential claim a
+        // stale refresh-token expiry (observed 28 days behind the token's own exp).
+        ...outcome.refreshExpiresInSec === undefined
+          ? {}
+          : { refreshExpiresAtMs: now + outcome.refreshExpiresInSec * 1000 },
         ...outcome.domain === undefined || outcome.domain === '' ? {} : { domain: outcome.domain },
         // Stamped HERE because this is the only place that knows a refresh
         // actually happened. Without it the next read sees a fresh
@@ -2363,7 +2398,7 @@ export class WorkBuddyCredentialStore {
         // lifetime read as "since the epoch" and silently disables the ratio
         // cap in `refreshMarginMsFor` — the field the cap depends on would
         // never be written by the very path that needs it.
-        lastRefreshAtMs: Date.now(),
+        lastRefreshAtMs: now,
         source: 'dsh',
       }
       // The refreshed token lands in the unified vault (one file per

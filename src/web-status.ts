@@ -1687,6 +1687,7 @@ export async function workBuddyWebStatus(
     region,
     source: credential.source,
     tokenExpiresAtMs: credential.expiresAtMs,
+    ...credential.refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs: credential.refreshExpiresAtMs },
     selectionExplicit,
     enabled,
     showCreditsInMainUi,
