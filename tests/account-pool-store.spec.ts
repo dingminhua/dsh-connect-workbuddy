@@ -4,9 +4,13 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   mergePoolProbe,
+  readPoolCredits,
   readPoolProbes,
+  readPoolRotation,
   workbuddyPoolStorePath,
+  writePoolCredits,
   writePoolProbes,
+  writePoolRotation,
   reconcilePoolCredits,
 } from '../src/account-pool-store.ts'
 
@@ -367,5 +371,36 @@ describe('mergePoolProbe: a transport blip must not downgrade a conclusive verdi
     // 5xx still supersedes the conclusion — its own retryAtMs inheritance is a
     // separate, pre-existing behaviour. Assert only that the guard did not fire.
     expect(mergePoolProbe(prior, fivexx)?.outcome).toBe('unavailable')
+  })
+})
+
+
+describe('shared balance and rotation state (#411)', () => {
+  const credits = { total: 123, expiringSoon: 0 }
+
+  it('round-trips balance readings and ignores older writes', async () => {
+    await writePoolCredits('cn', [{ accountId: 'alpha', atMs: 100, credits }])
+    await writePoolCredits('cn', [{ accountId: 'alpha', atMs: 90, credits: { total: 1, expiringSoon: 0 } }])
+    expect((await readPoolCredits('cn'))['alpha']).toEqual({ atMs: 100, credits })
+  })
+
+  it('preserves shared fields when probes are written or reconciled', async () => {
+    await writePoolCredits('cn', [{ accountId: 'alpha', atMs: 100, credits }])
+    await writePoolRotation('cn', 'alpha', 101)
+    await writePoolProbes('cn', { alpha: { outcome: 'ok', atMs: 102 } })
+    expect((await readPoolCredits('cn'))['alpha']?.credits).toEqual(credits)
+    expect((await readPoolRotation('cn'))?.accountId).toBe('alpha')
+    await writePoolProbes('cn', { alpha: { outcome: 'out-of-credit', atMs: 103 } })
+    await reconcilePoolCredits('cn', [{ accountId: 'alpha', startedAtMs: 104, total: 20 }])
+    expect((await readPoolCredits('cn'))['alpha']?.credits).toEqual(credits)
+    expect((await readPoolRotation('cn'))?.accountId).toBe('alpha')
+  })
+
+  it('keeps the newest shared rotation and supports clearing it', async () => {
+    await writePoolRotation('cn', 'alpha', 100)
+    await writePoolRotation('cn', 'beta', 90)
+    expect((await readPoolRotation('cn'))?.accountId).toBe('alpha')
+    await writePoolRotation('cn', '', 101)
+    expect((await readPoolRotation('cn'))?.accountId).toBe('')
   })
 })

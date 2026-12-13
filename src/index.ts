@@ -156,7 +156,7 @@ import {
   rankPool,
   TRANSPORT_COOLDOWN_MS,
 } from './account-pool.ts'
-import { readPoolProbes, writePoolProbes, reconcilePoolCredits } from './account-pool-store.ts'
+import { readPoolCredits, readPoolProbes, readPoolRotation, writePoolCredits, writePoolProbes, writePoolRotation, reconcilePoolCredits } from './account-pool-store.ts'
 import {
   autoCheckinRegions,
   emptyAutoCheckinState,
@@ -2235,6 +2235,11 @@ export function apply(ctx: Context, config: Config): void {
           }
         }
         pendingUsage?.(usage)
+        // #411: shorten the balance blind spot after a billed turn. The helper
+        // debounces per account and is a no-op unless a credit floor is set.
+        void stacks[region].store.current().then(credential => {
+          if (credential !== undefined) schedulePoolCreditRefresh(region, workbuddyAccountId(credential))
+        }).catch(() => undefined)
       },
       // #392: response-side reasoning counts complete the self-check. They are
       // attached to the same body-report line, independently of token usage.
@@ -2246,7 +2251,7 @@ export function apply(ctx: Context, config: Config): void {
       reportRefusal: report => { recordRefusal(report) },
       prepareAccount: async signal => {
         await refreshDepletedPoolCredits(region, signal)
-        if (!signal?.aborted) await applyPoolSelection(region)
+        if (!signal?.aborted) await applyPoolSelection(region, signal)
       },
       failoverAccount: triedAccountIds => failoverAccountFor(region, triedAccountIds),
       // Asked only after a request has ALREADY failed and the pool found nowhere
@@ -3299,11 +3304,11 @@ export function apply(ctx: Context, config: Config): void {
       return raw as unknown as WebSettingsServiceLike
     }
     /**
-     * 每次开/关递增，用来丢弃在途的异步接管：若 await mutate 期间开关被关掉，
-     * 这次接管的写入必须回滚，不能把宿主钉死在一个已注销的 provider 上。
+     * 把宿主的搜索提供方指向本插件。写前先记下原值（只记一次），关掉时用它恢复。
+     * 在途期间只关心「开关此刻是否仍开启」，不使用调用代数：启动时同一个
+     * `syncSearch()` 会被 inject/volatile-update 重复调用，代数会误伤正常接管（#413）。
      */
-    let searchGeneration = 0
-    const takeOverHostProvider = async (generation: number): Promise<void> => {
+    const takeOverHostProvider = async (): Promise<void> => {
       // 只在 provider 真正注册成功后接管，避免「宿主已指向我们、provider 却没注册」
       // 的窗口让所有 web_search 报 CONFIGURED_MISSING。
       if (disposeSearch === undefined) return
@@ -3326,8 +3331,10 @@ export function apply(ctx: Context, config: Config): void {
         // 先落标记再改写：没有持久标记就不接管，避免关掉/卸载时无法恢复。
         await writeWebSearchTakeover(plan)
         const applied = await applyProviderSetting(settings, takeoverPlan(WORKBUDDY_SEARCH_PROVIDER_ID))
-        if (generation !== searchGeneration) {
-          // 在途期间开关被关掉：刚写进去的值要撤销，不能留下失效 id。
+        if (unwrapVolatile(current().webSearch)?.enabled !== true) {
+          // 只有在途期间开关真的被关闭才回滚。重复 syncSearch() 不代表取消：
+          // 启动时 inject 与 volatile-update 会同时调用，旧 generation 比较会把
+          // 一次成功写入立刻撤销（#413）。
           if (applied) await applyProviderSetting(settings, plan)
           await clearWebSearchTakeover()
           webSearchTakeoverState = 'not-attempted'
@@ -3395,8 +3402,6 @@ export function apply(ctx: Context, config: Config): void {
       }
     }
     const syncSearch = (): void => {
-      searchGeneration += 1
-      const generation = searchGeneration
       const wanted = unwrapVolatile(current().webSearch)?.enabled === true
       if (wanted) {
         if (disposeSearch === undefined && web !== undefined) {
@@ -3406,7 +3411,7 @@ export function apply(ctx: Context, config: Config): void {
             ctx.logger.warn('dsh-connect-workbuddy: could not register the WorkBuddy search provider', error)
           }
         }
-        if (!hostProviderTakenOver) void takeOverHostProvider(generation)
+        if (!hostProviderTakenOver) void takeOverHostProvider()
         return
       }
       if (disposeSearch !== undefined) {
@@ -4665,6 +4670,7 @@ export function apply(ctx: Context, config: Config): void {
     triedAccountIds: readonly string[],
   ): Promise<WorkBuddyCredential | undefined> => {
     if (!poolPreferencesOf(current(), region).enabled) return undefined
+    await ensurePoolCredits(region)
     const tried = new Set(triedAccountIds)
     // The saved manual order, so failover honors the user's preference order
     // (issue #70's expiry guard still outranks it, inside `rankPool`).
@@ -4770,8 +4776,8 @@ export function apply(ctx: Context, config: Config): void {
   /** How long a credits reading may steer routing. */
   const CREDITS_SNAPSHOT_MS = 10 * 60_000
 
-  /** When each region's snapshot was taken, for the freshness check above. */
-  const creditsSnapshotAt: Partial<Record<WorkBuddyRegion, number>> = {}
+  /** Per-account reading times, so one fresh balance cannot mask another stale one. */
+  const creditsSnapshotAt: Partial<Record<WorkBuddyRegion, ReadonlyMap<string, number>>> = {}
 
   /**
    * One region's pool members from LOCAL sources only: the credential store and
@@ -4785,21 +4791,47 @@ export function apply(ctx: Context, config: Config): void {
   async function localPoolMembers(region: WorkBuddyRegion): Promise<WorkBuddyPoolMember[]> {
     const accounts = await poolMemberAccounts(region)
     const probes = await readPoolProbes(region)
-    const fresh = Date.now() - (creditsSnapshotAt[region] ?? 0) <= CREDITS_SNAPSHOT_MS
-    const credits = fresh ? creditsSnapshot[region] : undefined
+    const now = Date.now()
+    const credits = creditsSnapshot[region]
+    const times = creditsSnapshotAt[region]
     return accounts.map(account => {
       const reading = credits?.get(account.id)
+      const atMs = times?.get(account.id)
+      const fresh = reading !== undefined && atMs !== undefined && now - atMs <= CREDITS_SNAPSHOT_MS
       return {
         account: {
           id: account.id,
           accountName: account.accountName,
           ...account.enterprise === true ? { enterprise: true } : {},
         },
-        ...reading === undefined ? {} : { credits: reading },
+        ...fresh ? { credits: reading } : {},
         ...probes[account.id] === undefined ? {} : { probe: probes[account.id] as WorkBuddyPoolProbe },
         tokenExpiresAtMs: account.tokenExpiresAtMs,
       }
     })
+  }
+
+  /** Merge fresh balance readings into memory and the shared pool file (#411). */
+  async function rememberPoolCredits(
+    region: WorkBuddyRegion,
+    readings: readonly { accountId: string, startedAtMs: number, credits: WorkBuddyPoolCredits }[],
+  ): Promise<void> {
+    if (readings.length === 0) return
+    const updated = new Map(creditsSnapshot[region])
+    const times = new Map(creditsSnapshotAt[region])
+    for (const reading of readings) {
+      if ((times.get(reading.accountId) ?? 0) <= reading.startedAtMs) {
+        updated.set(reading.accountId, reading.credits)
+        times.set(reading.accountId, reading.startedAtMs)
+      }
+    }
+    creditsSnapshot[region] = updated
+    creditsSnapshotAt[region] = times
+    await writePoolCredits(region, readings.map(reading => ({
+      accountId: reading.accountId,
+      atMs: reading.startedAtMs,
+      credits: reading.credits,
+    })))
   }
 
   /**
@@ -4831,15 +4863,7 @@ export function apply(ctx: Context, config: Config): void {
         }))
         const completed = readings.filter(reading => reading !== undefined)
         await reconcilePoolCredits(region, completed)
-        const snapshot = creditsSnapshot[region]
-        if (snapshot !== undefined) {
-          const updated = new Map(snapshot)
-          for (const reading of completed) {
-            // A later whole-pool read wins over a recovery query started earlier.
-            if ((creditsSnapshotAt[region] ?? 0) <= reading.startedAtMs) updated.set(reading.accountId, reading.credits)
-          }
-          creditsSnapshot[region] = updated
-        }
+        await rememberPoolCredits(region, completed)
       })().catch((error: unknown) => {
         ctx.logger.warn('dsh-connect-workbuddy: pool credit recovery failed', error)
       }).finally(() => { delete depletedRefreshInFlight[region] })
@@ -4858,6 +4882,98 @@ export function apply(ctx: Context, config: Config): void {
       if (signal.aborted) finish()
       void task.then(finish, finish)
     })
+  }
+
+  /**
+   * Make the credit safety line effective before selection (#411).
+   *
+   * `localPoolMembers` is deliberately network-free, so a cold process used to
+   * see `credits: undefined` for every member and fail open. When a floor is set
+   * we first seed from the shared pool file, then fetch only missing/stale
+   * balances. A region-level in-flight promise and a one-minute throttle keep
+   * concurrent desktop/acp processes from stampeding the billing route.
+   */
+  const floorRefreshAt: Partial<Record<WorkBuddyRegion, number>> = {}
+  const floorRefreshInFlight: Partial<Record<WorkBuddyRegion, Promise<void>>> = {}
+  async function ensurePoolCredits(region: WorkBuddyRegion, signal?: AbortSignal): Promise<void> {
+    const prefs = poolPreferencesOf(current(), region)
+    if (!prefs.enabled || prefs.creditFloor <= 0 || signal?.aborted) return
+
+    const shared = await readPoolCredits(region)
+    const times = new Map(creditsSnapshotAt[region])
+    const snapshot = new Map(creditsSnapshot[region])
+    let seeded = false
+    for (const [accountId, reading] of Object.entries(shared)) {
+      if ((times.get(accountId) ?? 0) >= reading.atMs) continue
+      snapshot.set(accountId, reading.credits)
+      times.set(accountId, reading.atMs)
+      seeded = true
+    }
+    if (seeded) {
+      creditsSnapshot[region] = snapshot
+      creditsSnapshotAt[region] = times
+    }
+
+    const members = await localPoolMembers(region)
+    const missing = members.filter(member => member.credits === undefined)
+    if (missing.length === 0 || signal?.aborted) return
+
+    let task = floorRefreshInFlight[region]
+    if (task === undefined && Date.now() >= (floorRefreshAt[region] ?? 0)) {
+      floorRefreshAt[region] = Date.now() + 60_000
+      task = (async () => {
+        const readings = await Promise.all(missing.map(async member => {
+          const credential = await stacks[region].store.credentialForUse(member.account.id).catch(() => undefined)
+          if (credential === undefined) return undefined
+          const startedAtMs = Date.now()
+          const credits = await client.fetchCredits(credential).catch(() => undefined)
+          return credits === undefined
+            ? undefined
+            : { accountId: member.account.id, startedAtMs, total: credits.total, credits }
+        }))
+        const completed = readings.filter(reading => reading !== undefined)
+        await rememberPoolCredits(region, completed)
+        await reconcilePoolCredits(region, completed)
+      })().catch((error: unknown) => {
+        ctx.logger.warn('dsh-connect-workbuddy: pool credit-floor refresh failed', error)
+      }).finally(() => { delete floorRefreshInFlight[region] })
+      floorRefreshInFlight[region] = task
+    }
+    if (task === undefined || signal === undefined) return task
+    await new Promise<void>(resolve => {
+      const finish = (): void => {
+        signal.removeEventListener('abort', finish)
+        resolve()
+      }
+      signal.addEventListener('abort', finish, { once: true })
+      if (signal.aborted) finish()
+      void task.then(finish, finish)
+    })
+  }
+
+  /** Debounce post-request balance refreshes per account (#411). */
+  const postCreditRefreshTimers: Partial<Record<WorkBuddyRegion, Map<string, ReturnType<typeof setTimeout>>>> = {}
+  function schedulePoolCreditRefresh(region: WorkBuddyRegion, accountId: string): void {
+    if (poolPreferencesOf(current(), region).creditFloor <= 0 || accountId === '') return
+    const timers = postCreditRefreshTimers[region] ??= new Map()
+    if (timers.has(accountId)) return
+    const timer = setTimeout(() => {
+      timers.delete(accountId)
+      void (async () => {
+        const credential = await stacks[region].store.credentialForUse(accountId).catch(() => undefined)
+        if (credential === undefined) return
+        const startedAtMs = Date.now()
+        const credits = await client.fetchCredits(credential).catch(() => undefined)
+        if (credits === undefined) return
+        const reading = { accountId, startedAtMs, total: credits.total, credits }
+        await rememberPoolCredits(region, [reading])
+        await reconcilePoolCredits(region, [reading])
+      })().catch((error: unknown) => {
+        ctx.logger.warn('dsh-connect-workbuddy: post-request pool credit refresh failed', error)
+      })
+    }, 60_000)
+    timer.unref?.()
+    timers.set(accountId, timer)
   }
 
   /**
@@ -4996,25 +5112,27 @@ export function apply(ctx: Context, config: Config): void {
    * request still goes out (to the user's account when the pool is off, which is
    * the safe default).
    */
-  const applyPoolSelection = async (region: WorkBuddyRegion): Promise<void> => {
+  const applyPoolSelection = async (region: WorkBuddyRegion, signal?: AbortSignal): Promise<void> => {
     const store = stacks[region].store
     if (!poolPreferencesOf(current(), region).enabled) {
       store.setRotatedAccount(undefined)
       return
     }
+    // A floor without a balance is not a safety line. Seed/fetch before ranking
+    // so a cold desktop/acp process cannot fail open on every member (#411).
+    await ensurePoolCredits(region, signal)
+    if (signal?.aborted) return
+
     // WHO IS SERVING RIGHT NOW, so a tie cannot flip the pool (issue #347).
-    //
-    // This runs once per chat request, and the ranking it performs is otherwise
-    // a pure function of balances that the previous request CHANGED — so two
-    // accounts whose deadlines tie (which same-plan monthly allowances always
-    // do, resetting on calendar boundaries) take turns being "the one with more
-    // at risk". Read the override this same function wrote last time: that is
-    // the account that actually served, and it stays until a ranking that is
-    // NOT a tie says otherwise.
-    //
-    // Undefined on the very first request of a session/process, which is
-    // exactly when there is no incumbent to protect.
-    const incumbent = store.rotatedAccount()
+    // Prefer this process's override; a new process adopts the last shared
+    // decision so desktop/acp/headless do not all pick the same first account.
+    let incumbent = store.rotatedAccount()
+    if (incumbent === undefined) {
+      const shared = await readPoolRotation(region)
+      if (shared !== undefined && shared.accountId !== '' && Date.now() - shared.atMs <= CREDITS_SNAPSHOT_MS) {
+        incumbent = shared.accountId
+      }
+    }
     const prefs = poolPreferencesOf(current(), region)
     const winner = rankPool(
       await localPoolMembers(region),
@@ -5028,6 +5146,9 @@ export function apply(ctx: Context, config: Config): void {
     // being masked by a pool with nothing better to offer. (The card does not
     // present that fallback as healthy — see `servingAccountIsExcluded`.)
     store.setRotatedAccount(winner?.account.id)
+    if ((winner?.account.id ?? '') !== (incumbent ?? '')) {
+      void writePoolRotation(region, winner?.account.id ?? '', Date.now())
+    }
   }
 
   /**
@@ -5070,14 +5191,14 @@ export function apply(ctx: Context, config: Config): void {
     const store = stacks[region].store
     const accounts = await poolMemberAccounts(region)
     const recordedProbes = await readPoolProbes(region)
-    const creditReadings: { accountId: string, startedAtMs: number, total: number }[] = []
+    const creditReadings: { accountId: string, startedAtMs: number, total: number, credits: WorkBuddyPoolCredits }[] = []
     const rows = await Promise.all(accounts.map(async account => {
       const credential = await store.credentialForUse(account.id).catch(() => undefined)
       const startedAtMs = Date.now()
       const credits = credential === undefined
         ? undefined
         : await client.fetchCredits(credential).catch(() => undefined)
-      if (credits !== undefined) creditReadings.push({ accountId: account.id, startedAtMs, total: credits.total })
+      if (credits !== undefined) creditReadings.push({ accountId: account.id, startedAtMs, total: credits.total, credits })
       return {
         account: {
           id: account.id,
@@ -5105,12 +5226,7 @@ export function apply(ctx: Context, config: Config): void {
     // pool pays for a credits reading — the card's poll and every batch test run
     // through it — so the snapshot is exactly as fresh as the numbers the user
     // is looking at.
-    creditsSnapshot[region] = new Map(
-      rows
-        .filter(row => row.credits !== undefined)
-        .map(row => [row.account.id, row.credits as WorkBuddyPoolCredits]),
-    )
-    creditsSnapshotAt[region] = Date.now()
+    await rememberPoolCredits(region, creditReadings)
     return rows.map(row => ({
       ...row,
       ...probes[row.account.id] === undefined ? {} : { probe: probes[row.account.id] as WorkBuddyPoolProbe },

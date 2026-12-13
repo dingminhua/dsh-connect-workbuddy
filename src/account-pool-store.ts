@@ -25,7 +25,7 @@ import { join } from 'node:path'
 // Host-first with a local fallback; see `src/host-peers.ts` and issue #47.
 import { resolveDshHome, withFileLock, writeFileAtomic } from './host-peers.ts'
 import { parseUpstreamResetAt } from './probe.ts'
-import type { WorkBuddyPoolProbe, WorkBuddyPoolProbeSource } from './account-pool.ts'
+import type { WorkBuddyPoolCredits, WorkBuddyPoolProbe, WorkBuddyPoolProbeSource } from './account-pool.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 
 /** On-disk format version; readers reject anything else. */
@@ -39,6 +39,61 @@ interface PoolDocument {
   version: typeof STORE_FORMAT_VERSION
   /** Account id → its most recent measurement of the region's target model. */
   probes: Record<string, WorkBuddyPoolProbe>
+  /** Account id → last shared balance reading (#411). */
+  credits?: Record<string, StoredPoolCredits>
+  /** Last shared serving-account decision (#411). */
+  rotation?: StoredPoolRotation
+}
+
+interface StoredPoolCredits {
+  atMs: number
+  credits: WorkBuddyPoolCredits
+}
+
+interface StoredPoolRotation {
+  accountId: string
+  atMs: number
+}
+
+/** Whether a parsed value looks like a stored balance reading. */
+function isCredits(value: unknown): value is WorkBuddyPoolCredits {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const candidate = value as Record<string, unknown>
+  if (typeof candidate['total'] !== 'number' || !Number.isFinite(candidate['total'])) return false
+  if (typeof candidate['expiringSoon'] !== 'number' || !Number.isFinite(candidate['expiringSoon'])) return false
+  for (const key of ['nearestExpiryMs', 'resettingSoon', 'nearestResetMs']) {
+    const field = candidate[key]
+    if (field !== undefined && (typeof field !== 'number' || !Number.isFinite(field))) return false
+  }
+  const packages = candidate['packages']
+  return packages === undefined || (Array.isArray(packages) && packages.every(pkg => {
+    if (typeof pkg !== 'object' || pkg === null || Array.isArray(pkg)) return false
+    const row = pkg as Record<string, unknown>
+    return typeof row['monthly'] === 'boolean'
+      && typeof row['remain'] === 'number'
+      && Number.isFinite(row['remain'])
+      && (row['refreshAtMs'] === undefined || (typeof row['refreshAtMs'] === 'number' && Number.isFinite(row['refreshAtMs'])))
+  }))
+}
+
+/** Whether a parsed value looks like a stored balance reading. */
+function isStoredCredits(value: unknown): value is StoredPoolCredits {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const candidate = value as Record<string, unknown>
+  return typeof candidate['atMs'] === 'number'
+    && Number.isFinite(candidate['atMs'])
+    && candidate['atMs'] > 0
+    && isCredits(candidate['credits'])
+}
+
+/** Whether a parsed value looks like a stored serving-account decision. */
+function isStoredRotation(value: unknown): value is StoredPoolRotation {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const candidate = value as Record<string, unknown>
+  return typeof candidate['accountId'] === 'string'
+    && typeof candidate['atMs'] === 'number'
+    && Number.isFinite(candidate['atMs'])
+    && candidate['atMs'] > 0
 }
 
 /** Whether a parsed value looks like a stored probe. */
@@ -146,25 +201,43 @@ function retryAtMsOf(probe: WorkBuddyPoolProbe): number | undefined {
  * version-mismatched file: all four mean "nothing measured yet", which is a
  * valid state the pool renders as "untested".
  */
-export async function readPoolProbes(
-  region: WorkBuddyRegion,
-): Promise<Record<string, WorkBuddyPoolProbe>> {
+async function readPoolDocument(region: WorkBuddyRegion): Promise<PoolDocument | undefined> {
   let raw: string
   try {
     raw = await readFile(workbuddyPoolStorePath(region), 'utf8')
   } catch {
-    return {}
+    return undefined
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return {}
+    return undefined
   }
-  if (typeof parsed !== 'object' || parsed === null) return {}
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
   const document = parsed as Partial<PoolDocument>
-  if (document.version !== STORE_FORMAT_VERSION) return {}
-  if (typeof document.probes !== 'object' || document.probes === null) return {}
+  if (document.version !== STORE_FORMAT_VERSION) return undefined
+  if (typeof document.probes !== 'object' || document.probes === null || Array.isArray(document.probes)) return undefined
+  const credits: Record<string, StoredPoolCredits> = {}
+  if (typeof document.credits === 'object' && document.credits !== null && !Array.isArray(document.credits)) {
+    for (const [accountId, reading] of Object.entries(document.credits)) {
+      if (accountId !== '' && isStoredCredits(reading)) credits[accountId] = reading
+    }
+  }
+  return {
+    version: STORE_FORMAT_VERSION,
+    probes: document.probes,
+    ...Object.keys(credits).length === 0 ? {} : { credits },
+    ...isStoredRotation(document.rotation) ? { rotation: document.rotation } : {},
+  }
+}
+
+/** Read one region's measured facts, including shared balance/rotation state. */
+export async function readPoolProbes(
+  region: WorkBuddyRegion,
+): Promise<Record<string, WorkBuddyPoolProbe>> {
+  const document = await readPoolDocument(region)
+  if (document === undefined) return {}
   const probes: Record<string, WorkBuddyPoolProbe> = {}
   for (const [accountId, probe] of Object.entries(document.probes)) {
     if (accountId === '' || !isProbe(probe)) continue
@@ -187,6 +260,20 @@ export async function readPoolProbes(
     }
   }
   return probes
+}
+
+/** Read the shared balance snapshot written by any process (#411). */
+export async function readPoolCredits(
+  region: WorkBuddyRegion,
+): Promise<Readonly<Record<string, StoredPoolCredits>>> {
+  return (await readPoolDocument(region))?.credits ?? {}
+}
+
+/** Read the last shared serving-account decision (#411). */
+export async function readPoolRotation(
+  region: WorkBuddyRegion,
+): Promise<StoredPoolRotation | undefined> {
+  return (await readPoolDocument(region))?.rotation
 }
 
 /**
@@ -301,12 +388,14 @@ export async function writePoolProbes(
   const path = workbuddyPoolStorePath(region)
   try {
     await withFileLock(path, async () => {
+      const stored = await readPoolDocument(region)
       const existing = await readPoolProbes(region)
       const merged: Record<string, WorkBuddyPoolProbe> = { ...existing }
       for (const [accountId, update] of Object.entries(updates)) {
         merged[accountId] = mergePoolProbe(existing[accountId], update)
       }
       const document: PoolDocument = {
+        ...stored,
         version: STORE_FORMAT_VERSION,
         probes: merged,
       }
@@ -318,6 +407,70 @@ export async function writePoolProbes(
   } catch {
     // Deliberately swallowed; see the function note. The pool degrades to
     // "measured a moment ago, but not remembered", never to a failed action.
+  }
+}
+
+/**
+ * Merge shared balance readings into one region's store (#411).
+ *
+ * A reading older than the one already on disk is ignored, so a slow request
+ * from one process cannot roll back a newer balance another process just wrote.
+ * Never throws: a failed shared write only loses cross-process acceleration.
+ */
+export async function writePoolCredits(
+  region: WorkBuddyRegion,
+  readings: readonly { accountId: string, atMs: number, credits: WorkBuddyPoolCredits }[],
+): Promise<void> {
+  if (readings.length === 0) return
+  const path = workbuddyPoolStorePath(region)
+  try {
+    await withFileLock(path, async () => {
+      const stored = await readPoolDocument(region)
+      const credits: Record<string, StoredPoolCredits> = { ...stored?.credits }
+      for (const reading of readings) {
+        if (reading.accountId === '' || !Number.isFinite(reading.atMs) || reading.atMs <= 0 || !isCredits(reading.credits)) continue
+        const existing = credits[reading.accountId]
+        if (existing !== undefined && existing.atMs >= reading.atMs) continue
+        credits[reading.accountId] = { atMs: reading.atMs, credits: reading.credits }
+      }
+      const document: PoolDocument = {
+        ...stored,
+        version: STORE_FORMAT_VERSION,
+        probes: stored?.probes ?? {},
+        credits,
+      }
+      await writeFileAtomic(path, `${JSON.stringify(document, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
+    })
+  } catch {
+    // Shared state is an acceleration, never a reason to fail a request.
+  }
+}
+
+/**
+ * Record the last serving-account decision for other processes (#411).
+ * Empty `accountId` clears the slot. Older writes never replace newer ones.
+ */
+export async function writePoolRotation(
+  region: WorkBuddyRegion,
+  accountId: string,
+  atMs: number,
+): Promise<void> {
+  if (!Number.isFinite(atMs) || atMs <= 0) return
+  const path = workbuddyPoolStorePath(region)
+  try {
+    await withFileLock(path, async () => {
+      const stored = await readPoolDocument(region)
+      if (stored?.rotation !== undefined && stored.rotation.atMs > atMs) return
+      const document: PoolDocument = {
+        ...stored,
+        version: STORE_FORMAT_VERSION,
+        probes: stored?.probes ?? {},
+        rotation: { accountId, atMs },
+      }
+      await writeFileAtomic(path, `${JSON.stringify(document, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
+    })
+  } catch {
+    // A missing shared rotation only loses stickiness, never correctness.
   }
 }
 
@@ -337,6 +490,7 @@ export async function reconcilePoolCredits(
   const path = workbuddyPoolStorePath(region)
   try {
     return await withFileLock(path, async () => {
+      const stored = await readPoolDocument(region)
       const probes = await readPoolProbes(region)
       let changed = false
       for (const reading of readings) {
@@ -353,7 +507,7 @@ export async function reconcilePoolCredits(
         changed = true
       }
       if (changed) {
-        const document: PoolDocument = { version: STORE_FORMAT_VERSION, probes }
+        const document: PoolDocument = { ...stored, version: STORE_FORMAT_VERSION, probes }
         await writeFileAtomic(path, `${JSON.stringify(document, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
       }
       return probes
