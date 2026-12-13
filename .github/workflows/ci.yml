@@ -30,7 +30,9 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          # DSH 0.3.0-rc.1 declares `^24.22.3 || >=26.13.1`; the 0.3-line dev
+          # dependencies are only exercised on the same runtime the host ships.
+          node-version: 24.22.3
           cache: pnpm
 
       - name: Install dependencies
@@ -60,17 +62,18 @@ jobs:
 
   # The pi-ai generation matrix.
   #
-  # WHY THE MAIN JOB IS NOT ENOUGH. `pnpm-workspace.yaml` pins the pi-ai that
-  # the workspace installs, and since 5.23.0 that pin is 1.3.0 — the version the
-  # current host bundles. A single pin can only ever exercise ONE generation,
-  # and this plugin's behaviour around thinking blocks depends on which
-  # generation is loaded:
+    # WHY THE MAIN JOB IS NOT ENOUGH. `pnpm-workspace.yaml` pins the pi-ai that
+    # the workspace installs — 1.9.0 on the current (0.3.0-rc.1) line, which is
+    # what `dsh-llm-pi-ai@0.3.0-rc.1` requires (`^1.9.0`). A single pin can only
+    # ever exercise ONE generation, and this plugin's behaviour around thinking
+    # blocks depends on which generation is loaded:
   #
-  #   - up to 1.2 a foreign thinking block is REWRITTEN into assistant prose
-  #     (the #147/#163 defect), so the plugin's repair is what prevents it;
-  #   - from 1.3 the block is DISCARDED by the library, so the repair is a
-  #     redundant no-op and the premise tests must say so instead of asserting
-  #     a defect that no longer exists.
+    #   - on the `flattened` disposition a foreign thinking block is REWRITTEN
+    #     into assistant prose (the #147/#163 defect), so the plugin's repair is
+    #     what prevents it;
+    #   - on the `discarded` disposition the block is DISCARDED by the library, so
+    #     the repair is a redundant no-op and the premise tests must say so
+    #     instead of asserting a defect that no longer exists.
   #
   # `tests/foreign-thinking-helpers.ts` measures which of the two is in effect
   # rather than comparing versions, so both legs run the SAME test bodies and
@@ -92,7 +95,7 @@ jobs:
   # `adapter.spec.ts` could not see it because it mocks the api; only a body-
   # level assertion against a REAL 1.x api catches it.
   #
-  # Verified to bite: with the modern-branch fix reverted, the 1.x legs fail 4
+    # Verified to bite: with the modern-branch fix reverted, the 1.x legs fail 4
   # body tests while the main job (which the workspace pin puts on 1.3.0 today)
   # stays green; with the disposition probe inverted, the 1.3.0 leg fails the 5
   # premise tests.
@@ -104,13 +107,15 @@ jobs:
   # assertion, not a platform one, and the `test` job already covers the OS
   # matrix.
   #
-  # `1.1.0` is kept beside `1.3.0` on purpose: it is the OTHER disposition
-  # (`flattened`), i.e. the generation the plugin's repair was written for.
-  # Dropping it would leave the repair's own regression protection unexercised.
-  # Both are inside the declared peer range and both can coexist with the
-  # 0.2.2 `dsh-llm-pi-ai` (its `^1.3.0` dependency is overridden here on
-  # purpose — `providers/all` exports `getAllBuiltinModels` in both, which is
-  # the only symbol that package imports from it at load time).
+    # `1.10.0` is kept beside `1.9.0` on purpose: it is the newest release the
+    # declared `^1.9.0` range admits, so an upstream patch that changes a
+    # disposition (or the catalog) is exercised without waiting for a new host.
+    # `tests/foreign-thinking-helpers.ts` MEASURES which disposition is in effect
+    # rather than comparing versions, so the same test bodies run on both legs.
+    # Both are inside the declared peer range and both can coexist with the
+    # 0.3.0 `dsh-llm-pi-ai` (its `^1.9.0` dependency is overridden here on
+    # purpose — `providers/all` exports `getAllBuiltinModels` in both, which is
+    # the only symbol that package imports from it at load time).
   test-pi-ai-next:
     name: test (pi-ai ${{ matrix.pi-ai }})
     timeout-minutes: 20
@@ -118,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pi-ai: ['1.1.0', '1.3.0']
+        pi-ai: ['1.9.0', '1.10.0']
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -131,7 +136,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24.22.3
           cache: pnpm
 
       - name: Pin pi-ai ${{ matrix.pi-ai }} in the override block
@@ -156,3 +161,75 @@ jobs:
 
       - name: Build against pi-ai ${{ matrix.pi-ai }}
         run: pnpm run build
+
+  # The 0.1.7/0.2 host line is DECLARED as supported (engines.dsh has two
+  # clauses) and must not rot behind the 0.3 line. This job exercises the
+  # previous line's real dependency stack: dsh-* 0.2.2-rc.5, cordis 4.1.0,
+  # schemastery 3.19.0, pi-ai 1.3.0, Node 22.19.0.
+  #
+  # SCOPE: host half + logic tests only. `pnpm run typecheck` is NOT run here:
+  # `tests/slot-core.ts` imports the 0.3 source path of dsh-client-ui-slots,
+  # while on 0.2 the same module lives at `src/index.ts` and the package root
+  # still exports SlotCore. The client half is tested by the main 0.3 job and
+  # by the live-slot inspection; claiming 0.2 client coverage here would be
+  # false. When 0.2 reaches end of life, delete this job and the first clause
+  # of engines.dsh together.
+  test-dsh-previous-line:
+    name: test (dsh 0.2 line, host half)
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    env:
+      DSH_BASELINE: 0.2.2-rc.5
+      CORDIS: 4.1.0
+      SCHEMASTERY: 3.19.0
+      PI_AI: 1.3.0
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - name: Set up Node.js (0.2-line baseline)
+        uses: actions/setup-node@v7
+        with:
+          # 0.2 lines run on Node 22; the plugin's engines.node keeps ^22.19.0.
+          node-version: 22.19.0
+
+      - name: Pin the 0.2-line stack in the override block
+        run: |
+          sed -i -E "s|'@deepseek-ai/cordis': .*|'@deepseek-ai/cordis': ${CORDIS}|" pnpm-workspace.yaml
+          sed -i -E "s|'(@deepseek-ai/dsh[^']*)': 0\.3\.0-rc\.1|'\1': ${DSH_BASELINE}|" pnpm-workspace.yaml
+          sed -i -E "s|'@deepseek-ai/schemastery': .*|'@deepseek-ai/schemastery': ${SCHEMASTERY}|" pnpm-workspace.yaml
+          sed -i -E "s|'@earendil-works/pi-ai': .*|'@earendil-works/pi-ai': ${PI_AI}|" pnpm-workspace.yaml
+          grep -E "cordis|dsh-llm'|dsh-settings'|schemastery|pi-ai" pnpm-workspace.yaml
+
+      - name: Install dependencies (lockfile re-resolved for the previous line)
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Assert the installed stack is the 0.2 line
+        run: |
+          for spec in @deepseek-ai/cordis @deepseek-ai/dsh-llm @deepseek-ai/schemastery @earendil-works/pi-ai; do
+            ACTUAL=$(node -p "require('./node_modules/$spec/package.json').version")
+            echo "$spec: $ACTUAL"
+          done
+          test "$(node -p "require('./node_modules/@deepseek-ai/dsh-llm/package.json').version")" = "${DSH_BASELINE}"
+          test "$(node -p "require('./node_modules/@earendil-works/pi-ai/package.json').version")" = "${PI_AI}"
+
+      - name: Build against the 0.2 line
+        run: pnpm run build
+
+      - name: Run logic tests against the 0.2 line
+        # Client component tests and slot-core need the 0.3 type path; the
+        # 0.3 contract spec asserts schemastery overrides === dependencies
+        # (3.20.0), which this job deliberately rewrites to the 0.2 line's
+        # 3.19.0. dsh-line.spec.ts and ci-workflow.spec.ts read only the
+        # manifest/workflow text and are version-independent, so they stay.
+        run: |
+          pnpm exec vitest run \
+            --exclude 'tests/**/*.spec.tsx' \
+            --exclude 'tests/model-label-*.spec.ts' \
+            --exclude 'tests/workbuddy-turn-footer.spec.ts' \
+            --exclude 'tests/host-0-3-contract.spec.ts'

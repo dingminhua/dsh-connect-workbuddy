@@ -200,15 +200,22 @@ describe('dsh.client.inject', () => {
     expect(clientReferencedPackages()).not.toContain('@deepseek-ai/dsh-client-ui-primitives')
   })
 
-  it('keeps the four client packages the card genuinely composes against', () => {
+  it('keeps the three client packages the card genuinely composes against', () => {
     // The positive direction: these are the slots/settings/locale seats the
     // card registers into, so losing one from `inject` is also a defect.
+    //
+    // `settings-plugins` was the fourth until the 0.3.0 line: that package's
+    // npm line stops at 0.2.2-rc.5, and a `dsh.client.inject` entry naming a
+    // package the host does not ship leaves the client half waiting forever —
+    // no card, no error. Its only job here was a type-only augmentation of the
+    // old plugin-detail page slot, which this plugin stopped registering in
+    // 5.19.0.
     expect(manifest().dsh?.client?.inject ?? []).toEqual(expect.arrayContaining([
       '@deepseek-ai/dsh-client-ui-settings',
-      '@deepseek-ai/dsh-client-ui-settings-plugins',
       '@deepseek-ai/dsh-client-ui-slots',
       '@deepseek-ai/dsh-client-locale',
     ]))
+    expect(manifest().dsh?.client?.inject ?? []).not.toContain('@deepseek-ai/dsh-client-ui-settings-plugins')
   })
 })
 

@@ -49,8 +49,13 @@ const CLIENT_UI_PEERS: readonly string[] = [
   '@deepseek-ai/dsh-client-ui-settings',
 ]
 
-/** The host line every `dsh-*` peer and devDependency is pinned to. */
-const HOST_RANGE = '>=0.1.7-rc.1 <0.3.0-0'
+/**
+ * The host lines every `dsh-*` peer and devDependency is pinned to.
+ *
+ * Two clauses since the 0.3.0 adaptation: the first is the 0.1.7/0.2 line, the
+ * second starts at the first 0.3 release this build was actually run on.
+ */
+const HOST_RANGE = '>=0.1.7-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0'
 
 interface Manifest {
   version?: string
@@ -122,7 +127,9 @@ describe('issue #283 — client-ui peers are optional', () => {
     const inject = manifest().dsh?.client?.inject ?? []
     expect(inject).toContain('@deepseek-ai/dsh-client-ui-settings')
     expect(inject).toContain('@deepseek-ai/dsh-client-ui-slots')
-    expect(inject).toContain('@deepseek-ai/dsh-client-ui-settings-plugins')
     expect(inject).toContain('@deepseek-ai/dsh-client-locale')
+    // 0.3.0 removed the package; naming it here is what would make the client
+    // half wait forever instead of loading.
+    expect(inject).not.toContain('@deepseek-ai/dsh-client-ui-settings-plugins')
   })
 })

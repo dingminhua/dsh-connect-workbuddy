@@ -1,5 +1,66 @@
 # Changelog
 
+## 5.39.0 (2026-12-13)
+
+### 适配 DSH 0.3.0 线：两条宿主线、React 19、删除一个已消失的客户端包
+
+**问题。** 宿主一进 `0.3.0-rc.1`，插件就**静默消失**：10 条 `dsh-*` peer 的上界是
+`<0.3.0-0`，随包门禁逐条判定，任一条不满足就跳过整个组合包——provider 不注册、设置页
+没有 WorkBuddy、模型列表清空，页面上没有任何报错。本机实测 `Config.listConfigs` 对
+`dsh-connect-workbuddy` 返回 `entries: []`，而 `package.json` 里它明明装着。
+
+**为什么不是「把上界改大」就完事。** 0.3 线同时换了三样东西：
+
+- **React 18 → 19**：`react-dom/test-utils` 整体移除，`act` 只能在 `react` 上；客户端包
+  由浏览器模块表提供 React 19，插件自带的 18 副本创建的元素无法渲染。
+- **`@deepseek-ai/dsh-client-ui-settings-plugins` 被删除**：npm 上停在 `0.2.2-rc.5`。它写在
+  `dsh.client.inject` 里，而指向一个宿主不再提供的包会让**客户端半永远等待**——没有卡片、
+  没有日志，正是本项目最熟悉的那种失败形状。
+- **`main` 槽变成 `keyed`**：插件早在 5.21.0 就带 `key` 注册，这次实测确认没有踩到；
+  `conversation.input.model.label` **仍是 `single`**，所以 keyed 就绪逻辑继续待命。
+
+**改动。**
+
+- 声明改为 `engines.dsh` 一处：`>=0.1.7-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`。宿主读到它
+  就**只读它**，`dsh-*` peer 范围被整组忽略；两者逐字一致。0.3 的下界取**实测过的第一个
+  版本** `0.3.0-rc.1`，不是 `0.3.0-0`——`0.3.0-alpha.*` 恰好是没跑过的那一段，故意挡掉。
+- `engines.node` 加 `^24.22.3 || >=26.13.1`（0.3 宿主自己的基线），第一条线仍允许 Node 22。
+- React 19：peer 改 `^18.2.0 || ^19.3.1`（双线、仍 optional），devDeps 与 `@types/*` 升 19。
+- `schemastery` 升 `3.20.0` 并与 overrides 同版——两处不同会装出嵌套旧副本，`asVolatile()`
+  退化成恒等，设置卡片那条路径一次都不会执行。
+- 从 `dsh.client.inject`、devDeps、两处 `import type` 与 tsdown external 中删除
+  `dsh-client-ui-settings-plugins`。
+- `SlotCore` 的测试引入改走包的 `src`：0.3 起包根是空 Host 入口、`/client` 是浏览器 bundle。
+- CI 升到 Node 24.22.3；pi-ai 矩阵改为 `1.9.0` / `1.10.0`（0.3 的 `dsh-llm-pi-ai` 声明 `^1.9.0`）。
+
+**验证。** 新增 `tests/host-0-3-contract.spec.ts`（7 例：React 19 版本与已移除 API、被删包、
+inject↔devDeps 双向一致、schemastery 单版本、Node 基线、无按宿主分叉的构建开关）与
+`tests/slot-core.ts`；`tests/dsh-line.spec.ts` 重写成以 `engines.dsh` 为权威、按宿主真实的
+`includePrerelease` 口径求值。变异验证逐条做过：删 `engines.dsh`、改回 `<0.3.0-0`、
+`<0.4.0`、下界写成 `0.3.0-0`、React 回 18、加回被删包、schemastery 换版、去掉 `hoc`——各自
+让对应测试变红。全量 `pnpm run check` 通过，PII clean。完整取证与未验证项见
+[`docs/DSH-0.3.0-FOLLOWUP.md`](docs/DSH-0.3.0-FOLLOWUP.md)。
+
+**真机挂载已验证**（本机 0.3.0-rc.1）：改写前 `list_bundles` 报
+`incompatible-version`（10 条 peer 全不满足），改写后 `Config.listConfigs` 出现
+`include:dsh-connect-workbuddy`，客户端 `settings.section` 的占用者里出现
+`dsh-connect-workbuddy-client` 且 `active: true`——host 与 client 两半都挂上了，无需重启。
+**仍未验证**：`ctx.slots.spec()` 是否仍在 0.3 的服务实例上（缺失时保守回退 single，当前行为
+不变），以及各业务功能的真实请求（会消耗真实额度）。
+
+**二次审查（同日）又修了两处 CI 缺陷**：① `test-pi-ai-next` 的 job 缩进成了 `test` 的属性，
+GitHub Actions 会把整个 workflow 判为非法结构——新增 `tests/ci-workflow.spec.ts` 读原始文本
+钉住 job 缩进（变异验证：改回错误缩进即红）。② `engines.dsh` 宣称双线但 CI 两个 job 全锁
+0.3 栈，0.2 线零覆盖——补 `test-dsh-previous-line` job（Node 22.19.0 / dsh 0.2.2-rc.5 /
+cordis 4.1.0 / schemastery 3.19.0 / pi-ai 1.3.0），本地实跑该栈逻辑测试 3662/3663 通过，
+唯一冲突是 0.3 专用契约断言（故意要求 overrides === dependencies），故该 leg 排除该文件。
+**范围如实限定 host 半**：0.2 客户端半（`slot-core` 源码路径不同、且需要已删除的
+`settings-plugins`）未覆盖，不假称双线全覆盖。
+
+另有四项审查判定无缺陷：`agent.followup()` 签名（0.3 仍是 `followup(UserMessage)`）、
+`EffortNormalizingAdapter` 的 override 签名、react/schemastery 清单自洽、客户端 9 个槽位与
+React 19 API。详见 [`docs/DSH-0.3.0-FOLLOWUP.md`](docs/DSH-0.3.0-FOLLOWUP.md) §9。
+
 ## 5.38.17 (2026-12-12)
 
 - 刷新响应中的 `refreshExpiresIn` 现在写回 `refreshExpiresAtMs`，诊断页并列显示 refresh token 到期时间，避免 vault 永远保留登录时的旧值（#402）。

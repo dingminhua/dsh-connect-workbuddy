@@ -73,34 +73,38 @@ grep -n "## Platform support" README.en.md
 - [ ] 两份 README 的「平台支持」表与本文件、`docs/WINDOWS.md` 三者一致
 - [ ] 若本次修复的是 Windows 专有故障：已在 `docs/WINDOWS.md` §3 的历史表补一行
 
-### 2.6 宿主范围核对（peer 上界，**不得跳过**）
+### 2.6 宿主范围核对（`engines.dsh` 与 peer 上界，**不得跳过**）
 
 每次发布前确认声明的宿主范围与当前 DSH 线一致。**上界写错不会让任何构建或测试失败**——它只在下一个 DSH 版本落地那一刻生效，且用户侧表现为插件**静默消失**（组合包被 `loadProfileDirectory` 跳过，只打到 stderr），详见 CHANGELOG 的 2.1.2 一节。
 
-```bash
-# 所有 dsh-* peer 必须是同一条范围，且上界带 -0（DSH 至今只发预发布）
-grep -c '">=0.1.7-rc.1 <0.3.0-0"' package.json
+现在的口径是**两条线**（2026-12 起）：0.1.7/0.2 线，以及从实测过的第一个 0.3 版本起的 0.3 线。权威副本是 `engines.dsh`；宿主的 `evaluatePluginCompatibility()` 一旦看到它就**只读它**，peer 范围被整组忽略——peer 那份是给没有 `engines.dsh` 的宿主与人工阅读的第二份事实，必须逐字相同。
 
-# devDeps 的 dsh-* 范围同样必须一致（tests/dsh-line.spec.ts 的 equality 断言）
-grep -c '"@deepseek-ai/dsh[a-z-]*": ">=0.1.7-rc.1 <0.3.0-0"' package.json
+```bash
+# 唯一的权威副本。任何一处改动都先改这里。
+grep -n '"dsh":' package.json
+
+# 全部 dsh-* peer 与 devDep 必须是同一条范围（tests/dsh-line.spec.ts 逐条断言）
+grep -c '">=0.1.7-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"' package.json
 
 # overrides 必须整块指向本次复核过的那条宿主线，且不含任何别的版本串
-# 输出应是「条数 + 唯一版本号」，且版本号只有一条（例如 `25 0.2.2-rc.5`）。
+# 输出应是「条数 + 唯一版本号」，且版本号只有一条（例如 `36 0.3.0-rc.1`）。
 # 注意不要用 `awk '{print $3}'`：这些行只有两个字段，$3 恒为空 —— 那样这条
 # 「不得跳过」的检查会永远静默通过，恰好漏掉它本该抓的「混入别的版本串」。
 grep -E "'@deepseek-ai/dsh-[a-z-]+':" pnpm-workspace.yaml | sed -E "s/.*': *//" | sort | uniq -c
 
-# 宿主线是否已经前进？有 0.3.x 的 tag 就说明该复核上界了
-git -C ../deepseek-harness tag -l 'dsh-v0.3.*'
+# 宿主线是否已经前进？出现 0.4.x 的 tag 就说明该复核上界了
+git -C ../deepseek-harness tag -l 'dsh-v0.4.*'
 ```
 
 核对清单：
 
-- [ ] `package.json` 里全部 `dsh-*` peer 范围完全一致（`tests/dsh-line.spec.ts` 会强制这一点）
-- [ ] `devDependencies` 的 `dsh-*` 与 `peerDependencies` **逐条相等**（同一个用例会强制这一点）
+- [ ] `engines.dsh` 存在且非空（空串或非法范围会让**每一个**宿主都拒绝装载）
+- [ ] `package.json` 里全部 `dsh-*` peer 与 devDep 范围**逐字等于** `engines.dsh`（`tests/dsh-line.spec.ts` 会强制这一点）
+- [ ] 上界仍是 `<0.4.0-0`；0.3 线的下界若是新加的，必须是**实测过的第一个 0.3 版本**，不是 `0.3.0-0`
+- [ ] 上界带 `-0` 后缀（写成 `<0.4.0` 等于不挡：DSH 至今全部 tag 都是预发布，围栏会静默失效）
 - [ ] `pnpm-workspace.yaml` 的 `overrides` 整块指向同一条宿主线，**没有逐包挑版本**残留
-- [ ] 上界仍是 `<0.3.0-0`；若 DSH 已进入 0.3.x 线，先在真机或 tag 上复核再决定是否放宽，**不要只改数字**
-- [ ] 上界带 `-0` 后缀（写成 `<0.3.0` 等于不挡：DSH 至今全部 tag 都是预发布，围栏会静默失效）
+- [ ] `@deepseek-ai/schemastery` 的 `dependencies` 版本与 overrides 相同（两处不同会装出嵌套副本）
+- [ ] `dsh.client.inject` 里没有一个在目标宿主上**已不存在**的包（0.3.0 删除了 `dsh-client-ui-settings-plugins`）
 - [ ] 两条 README 的「受支持的宿主范围」表与 `package.json` 三者一致
 - [ ] 若本次放宽了上界，已在 `CHANGELOG.md` 说明**依据**（哪些包、如何复核），而不是只写「支持新版本」
 - [ ] **pi-ai 与宿主同批升级**：`dsh-llm-pi-ai` 的 `@earendil-works/pi-ai` 依赖是精确下限（0.2.2-rc.5 仍为 `^1.3.0`），把 pi-ai 单独留在旧代会因 `providers/all` 缺导出而**启动失败**，不是类型问题

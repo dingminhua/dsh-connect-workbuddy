@@ -19,13 +19,14 @@
  */
 import * as React from 'react'
 import { act as actFromReact } from 'react'
-import { act as actTestUtils } from 'react-dom/test-utils'
 import { createRoot, type Root } from 'react-dom/client'
 import { vi } from 'vitest'
 
-// React 18.3 moved `act` onto the react export; the test-utils copy warns.
-const act: typeof actFromReact = ((React as unknown as { act?: typeof actFromReact }).act
-  ?? actTestUtils) as typeof actFromReact
+// React 19 REMOVED `react-dom/test-utils` outright — importing it is a module
+// error, not a deprecation. `act` has lived on the `react` export since 18.3, so
+// the fallback that used to sit here is now the only copy. Keeping it would have
+// made every jsdom component test fail at import time on the 0.3 host line.
+const act: typeof actFromReact = actFromReact
 
 declare global {
   // eslint-disable-next-line no-var

@@ -48,9 +48,9 @@
  *     upstream proposal does not mention.
  *
  * So the kind is READ AT MOUNT (`ctx.slots.spec(key).kind`, a public accessor on
- * both 0.1.7 and 0.2.2) and the seat list is derived from it. One build serves
- * both lines, and the day the host flips to `keyed` this plugin starts drawing
- * only its own rows without a release.
+ * every supported host line — 0.1.7, 0.2.2 and 0.3.0) and the seat list is
+ * derived from it. One build serves all of them, and the day the host flips to
+ * `keyed` this plugin starts drawing only its own rows without a release.
  *
  * WHY THE PRIORITY SURVIVES THE KEYED PATH. Under `keyed`, priority stops
  * deciding visibility — but it still decides who wins a cell when TWO plugins
@@ -61,8 +61,15 @@
  * do not share a cell with it.
  */
 
-/** The `kind` values a host may declare for a slot. */
-export type ModelLabelSeatKind = 'single' | 'list' | 'keyed' | 'chain'
+/**
+ * The `kind` values a host may declare for a slot.
+ *
+ * `hoc` was added on the 0.3.0 line. It is listed here so the reader can TELL IT
+ * APART from the seat shapes below rather than treating it as unknown: an
+ * unknown kind and a known-but-unusable kind both end at the single seat, but
+ * only the second one is a deliberate answer (see {@link modelLabelSeats}).
+ */
+export type ModelLabelSeatKind = 'single' | 'list' | 'keyed' | 'chain' | 'hoc'
 
 /** One `register()` options object for the model-label slot. */
 export interface ModelLabelSeat {
@@ -77,7 +84,7 @@ export interface ModelLabelSeat {
  * Read the declared kind of a slot, or `undefined` when it is not declared yet.
  *
  * `spec()` is the documented read-only accessor (`SlotRegistry.spec`), present
- * on 0.1.7 and on 0.2.2. It is also the only way to learn the kind: the
+ * on 0.1.7, 0.2.2 and 0.3.0. It is also the only way to learn the kind: the
  * declaration lives in the host package, and a plugin's own `SlotMap`
  * augmentation says what this plugin HOPES the slot is, not what the running
  * host declared.
@@ -104,7 +111,7 @@ export function declaredSlotKind(slots: unknown, key: string): ModelLabelSeatKin
     return undefined
   }
   const kind = spec?.kind
-  if (kind === 'single' || kind === 'list' || kind === 'keyed' || kind === 'chain') return kind
+  if (kind === 'single' || kind === 'list' || kind === 'keyed' || kind === 'chain' || kind === 'hoc') return kind
   return undefined
 }
 
@@ -135,14 +142,16 @@ export function modelLabelSeats(params: {
   priority: number
 }): ModelLabelSeat[] {
   const { name, kind, providerIds, priority } = params
-  // `list` and `chain` are NOT single: their `register()` requires options this
-  // planner does not supply (`list` needs `options.id`, `chain` needs
-  // `options.select`), so the single-seat fallback below would be REFUSED — a
-  // plan that cannot register is worse than no plan, because it looks like an
-  // attempt. Returning an empty list is the honest answer: this plugin has no
-  // seat in either contract. Serving them would be a different design (an id to
-  // filter on, or a selector to elect with), not a shape change.
-  if (kind === 'list' || kind === 'chain') return []
+  // `list`, `chain` and `hoc` are NOT single: their `register()` requires
+  // options this planner does not supply (`list` needs `options.id`, `chain`
+  // needs `options.select`, `hoc` needs `children` and wraps the owner's own
+  // content), so the single-seat fallback below would be REFUSED — a plan that
+  // cannot register is worse than no plan, because it looks like an attempt.
+  // Returning an empty list is the honest answer: this plugin has no seat in any
+  // of those contracts. Serving them would be a different design (an id to
+  // filter on, a selector to elect with, or a wrapper to draw), not a shape
+  // change.
+  if (kind === 'list' || kind === 'chain' || kind === 'hoc') return []
   if (kind === 'keyed' && providerIds.length > 0) {
     // Same priority on every key: priority is a per-cell tie-breaker, and all
     // these cells belong to this plugin, so there is nothing to rank.

@@ -278,8 +278,10 @@ DSH's shipped gate (`evaluatePluginCompatibility` in `packages/boot/app-boot/src
 | --- | --- |
 | `0.1.7-rc.1` – `0.1.7-rc.2` | ✅ supported |
 | `0.2.x` **GA** (`0.2.0`, `0.2.1`, …) | ✅ supported (verified from 2.1.2) |
-| `0.2.x` **prerelease** (`0.2.0-rc.1`, `0.2.1-rc.1`, …) | ⚠️ outside the declared range — see below |
-| `0.3.0-0` and above | ❌ explicitly refused (that line is unverified) |
+| `0.2.x` **prerelease** (`0.2.0-rc.1`, `0.2.1-rc.1`, …) | ⚠️ bare-semver cliff — admitted by the host, see below |
+| `0.3.0-rc.1` and later `0.3.x` | ✅ supported (Node 24.22.3+, React 19) |
+| `0.3.0-alpha.*` / `0.3.0-rc.0` | ❌ explicitly refused (never run on) |
+| `0.4.0-0` and above | ❌ explicitly refused (that line is unverified) |
 | `0.1.6` and earlier | ❌ explicitly refused (0.1.5 users should stay on v2.0.15) |
 
 > **`0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` are verified working** (5.24.0); **`0.2.2-rc.4` /
@@ -300,7 +302,9 @@ DSH's shipped gate (`evaluatePluginCompatibility` in `packages/boot/app-boot/src
 > can cover "any `0.2.x` prerelease"; five candidate formulations were computed and refuted (see CHANGELOG 4.7.0). It resolves itself once
 > the host ships `0.2.1` GA.
 
-> The upper bound is written `<0.3.0-0`, not `<0.3.0`: **every DSH tag to date is a prerelease** (`-alpha.N` / `-rc.N`), so `<0.3.0` alone would admit the entire unverified `0.3.0-alpha.1` / `0.3.0-rc.1` line, leaving the guardrail inert — exactly the defect shape 2.1.2 fixes. `tests/dsh-line.spec.ts` guards this contract, including the prerelease cliff.
+> The range is declared once, in `engines.dsh`: `>=0.1.7-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`.
+> When `engines.dsh` is present it **decides alone** and the `dsh-*` peers are ignored; this manifest keeps both identical so a host without it see the same boundary.
+> The upper bounds are written `<0.3.0-0` and `<0.4.0-0`, not `<0.3.0` / `<0.4.0`: **every DSH tag to date is a prerelease** (`-alpha.N` / `-rc.N`), so a bound of `<0.4.0` would admit the entire unverified `0.4.0-alpha.*` line, leaving the guardrail inert — exactly the defect shape 2.1.2 fixes. The 0.3 clause deliberately starts at `0.3.0-rc.1`, the first 0.3 release this build was run on. `tests/dsh-line.spec.ts` guards this contract, including the prerelease cliff.
 
 > 🪟 **Platform support: Windows, macOS, and Linux are supported side by side.** **Windows is a first-class target**, not an afterthought: CI runs the full suite on `windows-latest`, and four areas carry Windows-specific branches with their own tests — credential paths, process heartbeat, desktop-app executable lookup, and settings writes. **When fixing a defect that only reproduces on Windows, the Windows reporter's field evidence and an encryption vector captured from a real Windows install are what the fix is judged against** (see the 2.0.6 / 2.0.11 / 2.0.12 sections of [CHANGELOG](CHANGELOG.md)). See the [Platform support](#platform-support) section for the per-platform differences and known limitations.
 

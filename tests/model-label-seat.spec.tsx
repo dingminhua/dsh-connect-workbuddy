@@ -30,7 +30,7 @@
  * under test are the host's rather than this suite's invention.
  */
 import { describe, expect, it } from 'vitest'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import { SlotCore } from './slot-core.ts'
 import { declaredSlotKind, type ModelLabelSeatKind, modelLabelSeats, registerModelLabelSeats } from '../src/client/model-label-seat.ts'
 import { MODEL_LABEL_PRIORITY, WORKBUDDY_PROVIDER_IDS, WorkBuddyModelLabel } from '../src/client/WorkBuddyModelLabel.tsx'
 
@@ -77,6 +77,13 @@ describe('declaredSlotKind', () => {
     expect(declaredSlotKind(core('list'), SLOT)).toBe('list')
   })
 
+  it('recognises `hoc`, the kind the 0.3 line added', () => {
+    // 0.3.0's `SlotKind` grew a fifth member. Reporting it as UNKNOWN would be
+    // wrong in a way that matters for diagnosis: unknown and known-but-unusable
+    // both end at the single seat, but only the second is a deliberate answer.
+    expect(declaredSlotKind({ spec: () => ({ kind: 'hoc' }) }, SLOT)).toBe('hoc')
+  })
+
   it('reports undefined rather than guessing when the slot is not declared', () => {
     // A `slots` service with no declaration for this key yet: the inject
     // callback can run before the parent mounts. Guessing here would choose a
@@ -110,13 +117,13 @@ describe('modelLabelSeats', () => {
     expect(seats.every(seat => seat.priority === MODEL_LABEL_PRIORITY)).toBe(true)
   })
 
-  it('plans NOTHING for `list` / `chain`, because their seats need options we do not have', () => {
-    // `list` requires `options.id` and `chain` requires `options.select`. The
-    // single-seat fallback would therefore be REFUSED by the registry — a plan
-    // that cannot register is worse than no plan, because it reads as an
-    // attempt. An empty plan is the honest answer for a contract this plugin
-    // does not serve.
-    for (const kind of ['list', 'chain'] as const) {
+  it('plans NOTHING for `list` / `chain` / `hoc`, because their seats need options we do not have', () => {
+    // `list` requires `options.id`, `chain` requires `options.select`, and `hoc`
+    // wraps the owner's own children. The single-seat fallback would therefore
+    // be REFUSED by the registry — a plan that cannot register is worse than no
+    // plan, because it reads as an attempt. An empty plan is the honest answer
+    // for a contract this plugin does not serve.
+    for (const kind of ['list', 'chain', 'hoc'] as const) {
       expect(modelLabelSeats({ name: SLOT, kind, providerIds: WORKBUDDY_PROVIDER_IDS, priority: MODEL_LABEL_PRIORITY }))
         .toEqual([])
     }
