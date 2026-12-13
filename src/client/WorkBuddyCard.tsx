@@ -29,7 +29,6 @@ import { lapsingOf } from './credit-lapse.ts'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
 import { createElement as h } from 'react'
 import type { ErrorInfo, ReactElement, ReactNode } from 'react'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
 import {
   nextRegionCnBase,
   nextRegionCreditPosition,

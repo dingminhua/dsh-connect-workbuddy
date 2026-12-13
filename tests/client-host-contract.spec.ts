@@ -56,9 +56,9 @@ function manifest(): { dsh?: { client?: { inject?: string[] } } } {
  * imports. The kernel's own convention proves it in both directions, so this
  * suite asserts neither:
  *
- * - `@deepseek-ai/dsh-client-ui-settings-plugins` imports `dsh-client-locale`
- *   and `dsh-client-ui-settings` as bare `import type {}` augmentation and
- *   still injects both (`packages/client/ui-settings-plugins/src/client/index.ts:11,15`).
+ * - The kernel's settings pages import `dsh-client-locale` and
+ *   `dsh-client-ui-settings` as bare `import type {}` augmentation and still
+ *   inject both.
  * - `@deepseek-ai/dsh-client-ui-theme` imports real `ui-primitives` COMPONENTS
  *   (`AppearanceRow.tsx:11`) and does NOT inject it.
  *
@@ -200,12 +200,11 @@ describe('dsh.client.inject', () => {
     expect(clientReferencedPackages()).not.toContain('@deepseek-ai/dsh-client-ui-primitives')
   })
 
-  it('keeps the four client packages the card genuinely composes against', () => {
+  it('keeps the three client packages the card genuinely composes against', () => {
     // The positive direction: these are the slots/settings/locale seats the
     // card registers into, so losing one from `inject` is also a defect.
     expect(manifest().dsh?.client?.inject ?? []).toEqual(expect.arrayContaining([
       '@deepseek-ai/dsh-client-ui-settings',
-      '@deepseek-ai/dsh-client-ui-settings-plugins',
       '@deepseek-ai/dsh-client-ui-slots',
       '@deepseek-ai/dsh-client-locale',
     ]))
