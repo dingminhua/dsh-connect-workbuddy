@@ -601,8 +601,16 @@ describe('the pool table fits the Settings panel width', () => {
     const row = /\.dsm-workbuddy-pool-row\{([^}]*)\}/u.exec(css)?.[1] ?? ''
     expect(row, 'the pool row grid rule is missing').not.toBe('')
     const tracks = (/grid-template-columns:\s*([^;]+);/u.exec(row)?.[1] ?? '').trim().split(/\s+/u)
-    expect(tracks, 'the grid must declare its tracks').toHaveLength(3)
+    // FOUR tracks since the credential-validity column: identity | check-in |
+    // validity | actions. The count is asserted so a template/area mismatch
+    // cannot hide, and every flexible track keeps the zero minimum that lets it
+    // give way instead of widening the table.
+    expect(tracks, 'the grid must declare its tracks').toHaveLength(4)
     expect(tracks[0], 'the flexible track needs a zero minimum or long text widens the row')
+      .toMatch(/^minmax\(0,/u)
+    // The validity track holds 「还剩 23 天 01/08」 plus a bar at the widest and
+    // simply ellipsizes at the narrowest, so it gives way on the same terms.
+    expect(tracks[2], 'the validity track needs a zero minimum too')
       .toMatch(/^minmax\(0,/u)
   })
 
@@ -1144,9 +1152,11 @@ describe('the per-row actions close the second line', () => {
     // assertion here would pass no matter which track width was used.
     const tracks = (/grid-template-columns:\s*([^;]+);/u.exec(ruleFor('.dsm-workbuddy-pool-row'))?.[1] ?? '')
       .trim().split(/\s+/u)
-    expect(tracks, 'the grid declares three tracks').toHaveLength(3)
+    // Four tracks since the validity column was added; the LAST is still the
+    // actions, which is the one the two containers disagree about.
+    expect(tracks, 'the grid declares four tracks').toHaveLength(4)
     // The LAST track is what the header and rows disagree about.
-    expect(tracks[2], 'the actions track must not be auto/fr — that is the 76px drift')
+    expect(tracks[3], 'the actions track must not be auto/fr — that is the 76px drift')
       .toMatch(/^\d+px$/u)
     // The check-in track may be flexible (it has to hold a 96px enterprise label)
     // but needs a ZERO minimum, or it widens the row instead of shrinking.

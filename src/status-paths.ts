@@ -2361,6 +2361,23 @@ export interface WorkBuddyWebPoolAccount {
   testModelSource?: 'preferred' | 'free' | 'none' | 'stale' | 'observed'
   /** This row's saved override that the region no longer offers. */
   staleTestModelId?: string
+  /**
+   * When this account's stored credential expires, in epoch ms.
+   *
+   * ABSENT when the row resolves to no readable credential — an unchecked
+   * account the pool never opened, or a saved member whose sign-in is gone. The
+   * card then renders no validity block at all rather than a zero, which would
+   * read as "expired".
+   */
+  credentialExpiresAtMs?: number
+  /**
+   * When the upstream issued that credential, in epoch ms.
+   *
+   * The other half of the validity proportion: `expiresAtMs - issuedAtMs` is the
+   * lifetime the bar is drawn against. ABSENT whenever the documented field is
+   * missing, so the card must not treat the expiry alone as a full bar.
+   */
+  credentialIssuedAtMs?: number
 }
 
 /**

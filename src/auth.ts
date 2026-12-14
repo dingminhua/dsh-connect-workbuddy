@@ -287,6 +287,15 @@ export interface WorkBuddyAccountChoice {
   domain: string
   source: 'desktop' | 'dsh'
   tokenExpiresAtMs: number
+  /**
+   * Epoch ms the upstream issued the stored token (`auth.lastRefreshTime`).
+   *
+   * Carried so a surface can state how much of the credential's own lifetime is
+   * left instead of comparing the expiry against a guess. Undefined when the
+   * document omits the field — the caller must then fall back rather than treat
+   * a missing value as "issued now".
+   */
+  credentialIssuedAtMs?: number
   /** The auth file this account was read from; newest is preferred. */
   filePath: string
   selected: boolean
@@ -834,6 +843,45 @@ export function expiryToMs(value: number): number {
 }
 
 /**
+ * When a token was issued, read from the token itself (its `iat` claim).
+ *
+ * The SINGLE authority when the surrounding document carries no issuance time —
+ * which is every desktop sign-in this plugin reads, and every vault document it
+ * writes without one (measured: the live desktop file has `lastRefreshTime`, but
+ * the vault copy written from it keeps only `expiresAt`, so a second read loses
+ * the fact). Deriving it here means both paths answer.
+ *
+ * `exp - iat` is exactly the lifetime these tokens are issued for (measured 28
+ * days across a sampled vault), so the pair is enough to draw a proportion that
+ * starts full and only ever shrinks.
+ *
+ * The signature is NOT verified: this reads a token the plugin already holds and
+ * already sends upstream, so authenticating it again would only add a key
+ * dependency to a pure parse. An opaque or malformed token yields nothing rather
+ * than a guess — a bogus timestamp would draw a bar that means nothing.
+ */
+export function issuanceFromJwt(accessToken: string): number | undefined {
+  const dot = accessToken.indexOf('.')
+  if (dot <= 0) return undefined
+  const second = accessToken.indexOf('.', dot + 1)
+  if (second <= dot + 1) return undefined
+  let payload: unknown
+  try {
+    payload = JSON.parse(Buffer.from(accessToken.slice(dot + 1, second), 'base64url').toString('utf8'))
+  } catch {
+    return undefined
+  }
+  const iat = typeof payload === 'object' && payload !== null
+    ? (payload as Record<string, unknown>)['iat']
+    : undefined
+  if (typeof iat !== 'number' || !Number.isFinite(iat) || iat <= 0) return undefined
+  const issuedAtMs = iat * 1000
+  // Past the epoch ceiling this is not a date the process can represent; treat it
+  // as unreadable rather than letting it through as "issued in year 5xxx".
+  return issuedAtMs > 0 && issuedAtMs < 8.64e15 ? issuedAtMs : undefined
+}
+
+/**
  * Resolve one string field, transparently opening the desktop app's
  * encrypted-field wrapper when present.
  *
@@ -926,7 +974,14 @@ export function parseWorkBuddyAuth(
   if (accessToken === undefined || accessToken === '') return undefined
   const expiresAtMs = typeof auth['expiresAt'] === 'number' ? expiryToMs(auth['expiresAt']) : 0
   const refreshExpiresAtMs = typeof auth['refreshExpiresAt'] === 'number' ? expiryToMs(auth['refreshExpiresAt']) : undefined
-  const lastRefreshAtMs = typeof auth['lastRefreshTime'] === 'number' ? expiryToMs(auth['lastRefreshTime']) : undefined
+  // The document's own `lastRefreshTime` wins; the token's `iat` is the fallback.
+  // Both describe the same instant, but an OAuth-written document (and every
+  // vault copy) omits the field entirely, so without the fallback those accounts
+  // would lose the only signal that lets a surface show how much lifetime is
+  // left — and the renewal margin would stay at its fixed ceiling for them.
+  const lastRefreshAtMs = typeof auth['lastRefreshTime'] === 'number'
+    ? expiryToMs(auth['lastRefreshTime'])
+    : issuanceFromJwt(accessToken)
   const enterpriseId = optionalCredentialField(identity['enterpriseId'], atRestKey)
   const nickname = optionalCredentialField(identity['nickname'], atRestKey)
   const displayName = optionalCredentialField(identity['displayName'], atRestKey)
@@ -1912,6 +1967,7 @@ export class WorkBuddyCredentialStore {
           : { enterprise: true },
         source: credential.source,
         tokenExpiresAtMs: credential.expiresAtMs,
+        ...credential.lastRefreshAtMs === undefined ? {} : { credentialIssuedAtMs: credential.lastRefreshAtMs },
         filePath: credential.filePath,
         // A live rotation is what `current()` returns, so it is what the card
         // must mark; without it the row and the billed account drifted apart on

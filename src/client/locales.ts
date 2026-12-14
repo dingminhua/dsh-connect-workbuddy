@@ -590,6 +590,14 @@ export const en = {
   'row.poolCurrentHeader': 'In use: {account}',
   'row.poolNotMember': 'Not in pool',
   'row.poolNotMemberHint': 'Not in the pool: rotation skips it, and batch check-in and test leave it alone.',
+  // The row's credential-validity block: how long this sign-in lasts, and when
+  // it was last issued. A plain count of days, because that is the unit the
+  // decision ("do I need to sign in again this month?") is made in.
+  'row.poolValidityLeft': '{days} days left',
+  'row.poolValidityDueToday': 'Expires today',
+  'row.poolValidityExpired': 'Sign-in expired',
+  'row.poolValidityRenewed': 'Renewed {date}',
+  'row.poolValidityRenewedUnknown': 'Renewal date unknown',
   'row.poolServingOutside': '“{account}” is serving right now but is not in this pool: rotation will not pick it, and batch check-in and test will not touch it.',
   'row.poolUnsavedMembers': 'Selection changed — save to apply',
   // Manual priority ordering: the rank badge and the ↑/↓ move arrows. The badge
@@ -1443,6 +1451,12 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.poolCurrentHeader': '当前使用：{account}',
   'row.poolNotMember': '未入池',
   'row.poolNotMemberHint': '不在池里：不参与轮换，也不进批量签到与测试。',
+  // 账号行里的凭证有效期区块：这份登录还能用多久，上一次续期是哪天。
+  'row.poolValidityLeft': '还剩 {days} 天',
+  'row.poolValidityDueToday': '今天到期',
+  'row.poolValidityExpired': '登录已过期',
+  'row.poolValidityRenewed': '续期于 {date}',
+  'row.poolValidityRenewedUnknown': '续期日期未知',
   'row.poolServingOutside': '「{account}」正在使用，但不在这个池里：轮换不会挑它，批量签到与测试也不会动它。',
   'row.poolUnsavedMembers': '勾选已改动 —— 保存后生效',
   // 手动优先级排序：排序徽标与 ↑/↓ 移动按钮。徽标不可点（只描述当前顺序），箭头负责调整。
