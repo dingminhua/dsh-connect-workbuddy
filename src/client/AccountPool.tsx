@@ -47,6 +47,7 @@ import { exclusionText } from './exclusion-text.ts'
 import { availabilityLine, formatShortClock, outcomeOk, outcomeText, stateColor } from './account-state.ts'
 import { formatCredits } from './credit-format.ts'
 import { lapsingOf } from './credit-lapse.ts'
+import { credentialValidity, credentialValidityText } from './credential-validity.ts'
 import { BusyOverlay } from './BusyOverlay.tsx'
 import { DeviceModeBlockedDialog, DeviceProfileDialog } from './DeviceProfileDialog.tsx'
 import type { RealTierAvailability, WorkBuddyDeviceDerived, WorkBuddyDeviceMode, WorkBuddyDeviceProfile } from './device-profile.ts'
@@ -2301,6 +2302,13 @@ function renderAccountRow(input: {
     .filter(part => part !== undefined && part !== '')
     .join(' · ')
 
+  // How long this sign-in lasts. Read from the two timestamps the Host already
+  // sends, so the block is a REFORMATTING of an existing fact rather than a new
+  // measurement: a row with no readable credential renders nothing here, and one
+  // whose issuance time is missing says so instead of drawing an invented bar.
+  const validity = credentialValidity(account.credentialExpiresAtMs, account.credentialIssuedAtMs, Date.now())
+  const validityText = validity === undefined ? undefined : credentialValidityText(t, validity)
+
   return h('div', {
     className: `dsm-workbuddy-pool-row${account.current ? ' dsm-workbuddy-pool-row-current' : ''}`,
     key: account.accountId,
@@ -2392,6 +2400,34 @@ function renderAccountRow(input: {
           : h('span', { className: 'dsm-workbuddy-pool-not-member' }, t('row.poolNotMember')),
       ),
     ),
+    // THE VALIDITY BLOCK, in the row's own middle column so it never competes
+    // with the identity line or the credits for horizontal space. Line one is
+    // the count, the date and the bar; line two is when it was last issued.
+    validity === undefined || validityText === undefined
+      ? null
+      : h('span', {
+          className: 'dsm-workbuddy-pool-validity'
+            + (validity.expired ? ' dsm-workbuddy-pool-validity-expired' : validity.urgent ? ' dsm-workbuddy-pool-validity-urgent' : ''),
+        },
+          h('span', { className: 'dsm-workbuddy-pool-validity-line' },
+            h('span', { className: 'dsm-workbuddy-pool-validity-head' }, validityText.head),
+            h('span', { className: 'dsm-workbuddy-pool-validity-date' }, validity.expiresLabel),
+            // The bar is drawn ONLY when the proportion is known. An empty
+            // shell next to a date would read as "0% left" on an account that
+            // is fine, which is the one misreading this block must not cause.
+            validity.remaining === undefined
+              ? null
+              : h('span', {
+                  className: 'dsm-workbuddy-pool-validity-bar',
+                  role: 'img',
+                  'aria-label': validityText.head,
+                }, h('span', {
+                  className: 'dsm-workbuddy-pool-validity-fill',
+                  style: { width: `${Math.round(validity.remaining * 100)}%` },
+                })),
+          ),
+          h('span', { className: 'dsm-workbuddy-pool-validity-issued' }, validityText.issued),
+        ),
     h('span', { className: 'dsm-workbuddy-pool-credits' },
       account.credits === undefined
         ? h('span', null, '—')

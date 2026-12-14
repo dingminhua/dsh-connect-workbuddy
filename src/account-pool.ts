@@ -199,6 +199,17 @@ export interface WorkBuddyPoolMember {
   probe?: WorkBuddyPoolProbe
   /** When the stored credential expires, used as the final tie-break. */
   tokenExpiresAtMs?: number
+  /**
+   * When the upstream issued that credential (`auth.lastRefreshTime`).
+   *
+   * The expiry alone cannot say how much of the lifetime is left: a token is
+   * typically issued weeks before it lapses, so `expiresAtMs - now` shrinks from
+   * 28 days and reads as "almost out" from day one. The card needs the pair to
+   * draw a meaningful bar. Undefined when the document omitted the field: the
+   * caller then shows the remaining time without a proportion rather than
+   * inventing one.
+   */
+  tokenIssuedAtMs?: number
 }
 
 /**

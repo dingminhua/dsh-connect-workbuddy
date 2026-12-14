@@ -4134,6 +4134,8 @@ export function apply(ctx: Context, config: Config): void {
             id: account.id,
             accountName: account.accountName,
             ...account.enterprise === true ? { enterprise: true } : {},
+            tokenExpiresAtMs: account.tokenExpiresAtMs,
+            ...account.credentialIssuedAtMs === undefined ? {} : { tokenIssuedAtMs: account.credentialIssuedAtMs },
           }))
       },
       /**
@@ -4807,6 +4809,7 @@ export function apply(ctx: Context, config: Config): void {
         ...fresh ? { credits: reading } : {},
         ...probes[account.id] === undefined ? {} : { probe: probes[account.id] as WorkBuddyPoolProbe },
         tokenExpiresAtMs: account.tokenExpiresAtMs,
+        ...account.credentialIssuedAtMs === undefined ? {} : { tokenIssuedAtMs: account.credentialIssuedAtMs },
       }
     })
   }
@@ -5210,6 +5213,7 @@ export function apply(ctx: Context, config: Config): void {
         // status still projects only the one-off expiry totals for display.
         ...credits === undefined ? {} : { credits },
         tokenExpiresAtMs: account.tokenExpiresAtMs,
+        ...account.credentialIssuedAtMs === undefined ? {} : { tokenIssuedAtMs: account.credentialIssuedAtMs },
       }
     }))
     // 签到或充值后的正余额可以提前解除旧的月度等待记录；查询失败或仍为零时保留。

@@ -785,8 +785,19 @@ export interface WorkBuddyPoolDeps {
   /**
    * Every local sign-in the pool does NOT cover, so the card can offer them to
    * check in. Absent means the card lists only pool members.
+   *
+   * The two credential timestamps travel with each row because the card draws a
+   * validity block for EVERY listed sign-in, not only for pool members: how
+   * long this login lasts is a property of the account, and it is the one fact
+   * an unchecked account still has.
    */
-  otherAccounts?(region: WorkBuddyRegion): Promise<readonly { id: string, accountName: string, enterprise?: boolean }[]>
+  otherAccounts?(region: WorkBuddyRegion): Promise<readonly {
+    id: string
+    accountName: string
+    enterprise?: boolean
+    tokenExpiresAtMs?: number
+    tokenIssuedAtMs?: number
+  }[]>
   /** The account currently billing traffic for the region, when known. */
   currentAccountId?(region: WorkBuddyRegion): Promise<string | undefined>
   /**
@@ -1880,7 +1891,13 @@ async function workBuddyWebPool(
     : await pool.benefits?.(region).catch(() => ({} as Record<string, readonly WorkBuddyBenefitView[]>))
       ?? {} as Record<string, readonly WorkBuddyBenefitView[]>
   const rows: readonly {
-    account: { id: string, accountName: string, enterprise?: boolean }
+    account: {
+      id: string
+      accountName: string
+      enterprise?: boolean
+      tokenExpiresAtMs?: number
+      tokenIssuedAtMs?: number
+    }
     member: boolean
     ranked?: (typeof ranked)[number]
   }[] = [
@@ -1933,6 +1950,19 @@ async function workBuddyWebPool(
       accountId: account.id,
       accountName: account.accountName,
       ...account.enterprise === true ? { enterprise: true } : {},
+      // The credential's own validity, for the row's validity block. A member
+      // carries it on its pool record; an unchecked sign-in carried it on the
+      // account listing itself. NEITHER source is invented: an account the pool
+      // never opened has no readable credential, and its block is simply absent.
+      ...(() => {
+        const expiresAtMs = measured?.tokenExpiresAtMs ?? account.tokenExpiresAtMs
+        const issuedAtMs = measured?.tokenIssuedAtMs ?? account.tokenIssuedAtMs
+        if (expiresAtMs === undefined || expiresAtMs <= 0) return {}
+        return {
+          credentialExpiresAtMs: expiresAtMs,
+          ...issuedAtMs === undefined || issuedAtMs <= 0 ? {} : { credentialIssuedAtMs: issuedAtMs },
+        }
+      })(),
       ...measured?.credits === undefined ? {} : {
         credits: measured.credits.total,
         expiringSoon: measured.credits.expiringSoon,
