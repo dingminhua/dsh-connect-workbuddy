@@ -2429,6 +2429,16 @@ function renderAccountRow(input: {
           h('span', { className: 'dsm-workbuddy-pool-validity-issued' }, validityText.issued),
         ),
     h('span', { className: 'dsm-workbuddy-pool-credits' },
+      // The NOT-checked-in hint belongs with the credits, BEFORE the figure:
+      // the success stamps live here too (issue #286), and the check-in cell is
+      // a different track (middle of line two, after the verdict). Once 5.40.0
+      // added the validity column between them, that cell ended a whole column
+      // away from the number it describes, and the user saw 「未签到」 detached.
+      // Only the pending text moves: the unread dash and the enterprise label
+      // stay in the check-in cell, which is sized for the longer label.
+      checkinSupported && account.enterprise !== true && account.checkedInToday === false
+        ? h('span', { className: 'dsm-workbuddy-pool-not-checked' }, t('row.poolNotCheckedIn'))
+        : null,
       account.credits === undefined
         ? h('span', null, '—')
         // #352: the credits figure carries a hover-only lookup of the next
@@ -2667,8 +2677,9 @@ function renderAccountRow(input: {
     // The check-in cell stays as a GRID CELL (the template names its area), but
     // the successful 已签到 stamp now lives with the other two in the credits
     // column — the user asked for all three state stamps together, beside the
-    // credits. What remains here is only the NOT-done / unread hints, which are
-    // the actionable half ("you should check in") rather than a duplicate stamp.
+    // credits. The pending 「未签到」 hint sits there as well, before the figure.
+    // What remains here is only the unread dash and the enterprise label, which
+    // are states rather than duplicate stamps.
     checkinSupported
       ? h('span', { className: 'dsm-workbuddy-pool-checkin' },
           account.enterprise === true
@@ -2676,9 +2687,7 @@ function renderAccountRow(input: {
             : account.checkedInToday === undefined
               ? h('span', { className: 'dsm-workbuddy-pool-unknown', title: t('row.poolNeverTested') },
                   t('row.poolCheckinUnknown'))
-              : account.checkedInToday
-                ? null
-                : t('row.poolNotCheckedIn'),
+              : null,
         )
       : null,
     // Per-row actions, LAST cell of the row: test this one account, and forget
