@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Windows 自定义盘符安装且卸载项缺少 `InstallLocation` 时，注册表回退现在从 `UninstallString` 推导安装根，并逐个尝试所有 WorkBuddy 卸载项候选，避免被旧路径挡住（#423）。
+
 ## 5.39.1 (2026-12-14)
 
 - 修复 `web.searchProvider` 接管被自身 `generation` 竞态回滚：重复 `syncSearch()` 不再取消进行中的成功写入，只在开关当前确实关闭时回滚（#413）。
