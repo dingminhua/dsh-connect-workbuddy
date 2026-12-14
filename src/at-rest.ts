@@ -312,24 +312,41 @@ export function macosBundleExecutable(bundle: string): string | undefined {
 export function windowsRegistryAppExecutable(
   query: (args: readonly string[]) => string | undefined = queryRegistry,
 ): string | undefined {
-  // `DisplayIcon` is tried first because it names the binary directly;
-  // `InstallLocation` is the fallback for a registration that omits the icon
-  // (the icon value is optional, whereas the install directory is what the
-  // uninstaller is anchored to, so it is the more reliable of the two).
+  return windowsRegistryAppExecutableCandidates(query)[0]
+}
+
+/**
+ * Every executable path implied by the WorkBuddy uninstall registrations (#423).
+ *
+ * A machine can contain several WorkBuddy uninstall keys (old builds, domestic
+ * and international side by side). Returning only the first `DisplayIcon` made
+ * discovery stop at a stale path even when a later key named the live custom
+ * drive install. Candidates are ordered by evidence strength and deduplicated;
+ * callers probe each one instead of treating the first parse as the answer.
+ */
+export function windowsRegistryAppExecutableCandidates(
+  query: (args: readonly string[]) => string | undefined = queryRegistry,
+): string[] {
   const keys = [
     'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
     'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
     'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
   ]
+  const candidates: string[] = []
   for (const root of keys) {
     const listing = query(['query', root, '/s', '/f', 'WorkBuddy', '/t', 'REG_SZ'])
     if (listing === undefined) continue
-    const executable = registryExecutableFromQuery(listing)
-    if (executable !== undefined) return executable
-    const fromDirectory = registryInstallLocationFromQuery(listing)
-    if (fromDirectory !== undefined) return fromDirectory
+    candidates.push(
+      ...registryExecutablesFromQuery(listing),
+      ...registryInstallLocationsFromQuery(listing),
+      ...registryInstallLocationsFromUninstallString(listing),
+    )
+    // Preserve the historical hive preference: once the user hive names any
+    // candidate, machine-wide hives are not consulted. Multiple entries inside
+    // the answering hive are still all returned for existence probing.
+    if (candidates.length > 0) break
   }
-  return undefined
+  return [...new Set(candidates.filter(candidate => candidate !== ''))]
 }
 
 /**
@@ -343,13 +360,19 @@ export function windowsRegistryAppExecutable(
  * desktop executable.
  */
 export function registryExecutableFromQuery(output: string): string | undefined {
+  return registryExecutablesFromQuery(output)[0]
+}
+
+/** All valid `DisplayIcon` executable paths, in registry output order. */
+export function registryExecutablesFromQuery(output: string): string[] {
+  const executables: string[] = []
   for (const rawLine of output.split(/\r?\n/u)) {
     const match = /^\s*DisplayIcon\s+REG_SZ\s+(.*?)\s*$/u.exec(rawLine)
     if (match === null) continue
     const executable = normalizeRegistryExecutable(match[1]!)
-    if (executable !== undefined) return executable
+    if (executable !== undefined) executables.push(executable)
   }
-  return undefined
+  return executables
 }
 
 /**
@@ -367,14 +390,40 @@ export function registryExecutableFromQuery(output: string): string | undefined 
  * match it. The separator here is fixed by the DATA, not by the host.
  */
 export function registryInstallLocationFromQuery(output: string): string | undefined {
+  return registryInstallLocationsFromQuery(output)[0]
+}
+
+/** All valid `InstallLocation`-derived executable paths. */
+export function registryInstallLocationsFromQuery(output: string): string[] {
+  const executables: string[] = []
   for (const rawLine of output.split(/\r?\n/u)) {
     const match = /^\s*InstallLocation\s+REG_SZ\s+(.*?)\s*$/u.exec(rawLine)
     if (match === null) continue
     const directory = stripRegistryQuotes(match[1]!)
     if (directory === undefined || directory === '') continue
-    return win32.join(directory, APP_EXECUTABLE_NAME)
+    executables.push(win32.join(directory, APP_EXECUTABLE_NAME))
   }
-  return undefined
+  return executables
+}
+
+/**
+ * Install roots implied by `UninstallString` when `InstallLocation` is empty
+ * (#423). The uninstaller lives beside the app executable, so its directory is
+ * the install root; try every known desktop binary name in that directory.
+ */
+export function registryInstallLocationsFromUninstallString(output: string): string[] {
+  const executables: string[] = []
+  for (const rawLine of output.split(/\r?\n/u)) {
+    const match = /^\s*UninstallString\s+REG_SZ\s+(.*?)\s*$/u.exec(rawLine)
+    if (match === null) continue
+    const uninstaller = stripRegistryQuotes(match[1]!)
+    if (uninstaller === undefined || uninstaller === '') continue
+    const base = win32.basename(uninstaller).toLowerCase()
+    if (!base.includes('uninstall') || !base.includes('workbuddy')) continue
+    const directory = win32.dirname(uninstaller)
+    for (const name of APP_EXECUTABLE_NAMES) executables.push(win32.join(directory, name))
+  }
+  return executables
 }
 
 /**
@@ -626,6 +675,7 @@ export function findWorkbuddyAppExecutableWithSource(
   home: string = homedir(),
   env: NodeJS.ProcessEnv = process.env,
   readRegistryAppPath: () => string | undefined = windowsRegistryAppExecutable,
+  readRegistryAppCandidates?: () => readonly string[],
 ): { executable: string; source: WorkbuddyAppExecutableSource } | undefined {
   const fromEnv = env[WORKBUDDY_APP_EXECUTABLE_ENV]?.trim()
   for (const candidate of workbuddyAppExecutableCandidates(platform, home, env)) {
@@ -646,14 +696,19 @@ export function findWorkbuddyAppExecutableWithSource(
     }
   }
   if (platform === 'win32') {
-    const fromRegistry = readRegistryAppPath()
-    if (fromRegistry !== undefined) {
+    const registryCandidates = readRegistryAppCandidates
+      ?? (readRegistryAppPath === windowsRegistryAppExecutable
+        ? windowsRegistryAppExecutableCandidates
+        : () => {
+            const first = readRegistryAppPath()
+            return first === undefined ? [] : [first]
+          })
+    for (const fromRegistry of registryCandidates()) {
       try {
-        if (existsSync(fromRegistry)) {
-          return { executable: correctVersionedExecutable(platform, fromRegistry), source: 'registry' }
-        }
+        if (!existsSync(fromRegistry)) continue
+        return { executable: correctVersionedExecutable(platform, fromRegistry), source: 'registry' }
       } catch {
-        // Unreadable: fall through.
+        // Unreadable: try the next registration.
       }
     }
   }
@@ -672,6 +727,7 @@ export function findWorkbuddyAppExecutable(
   home: string = homedir(),
   env: NodeJS.ProcessEnv = process.env,
   readRegistryAppPath: () => string | undefined = windowsRegistryAppExecutable,
+  readRegistryAppCandidates?: () => readonly string[],
 ): string | undefined {
   for (const candidate of workbuddyAppExecutableCandidates(platform, home, env)) {
     try {
@@ -692,12 +748,18 @@ export function findWorkbuddyAppExecutable(
   // without a seam the "nothing exists" expectation below would depend on
   // whether the host running the suite happens to have WorkBuddy installed.
   if (platform === 'win32') {
-    const fromRegistry = readRegistryAppPath()
-    if (fromRegistry !== undefined) {
+    const registryCandidates = readRegistryAppCandidates
+      ?? (readRegistryAppPath === windowsRegistryAppExecutable
+        ? windowsRegistryAppExecutableCandidates
+        : () => {
+            const first = readRegistryAppPath()
+            return first === undefined ? [] : [first]
+          })
+    for (const fromRegistry of registryCandidates()) {
       try {
         if (existsSync(fromRegistry)) return correctVersionedExecutable(platform, fromRegistry)
       } catch {
-        // Unreadable: fall through to undefined.
+        // Unreadable: try the next registration.
       }
     }
   }

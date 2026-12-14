@@ -26,7 +26,9 @@ import {
   openEncryptedField,
   registryExecutableFromQuery,
   registryInstallLocationFromQuery,
+  registryInstallLocationsFromUninstallString,
   windowsRegistryAppExecutable,
+  windowsRegistryAppExecutableCandidates,
   workbuddyAppExecutableCandidates,
   WORKBUDDY_APP_EXECUTABLE_ENV,
 } from '../src/at-rest.ts'
@@ -633,6 +635,38 @@ describe('windows registry app discovery', () => {
     ].join('\r\n')
     expect(registryExecutableFromQuery(output)).toBeUndefined()
     expect(registryInstallLocationFromQuery(output)).toBe(win32.join('E:\\workbuddy', 'WorkBuddy.exe'))
+  })
+
+  it('derives the install root from UninstallString when InstallLocation is empty (#423)', () => {
+    const output = [
+      'HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{GUID}',
+      '    DisplayName    REG_SZ    WorkBuddy 5.13.1',
+      '    InstallLocation    REG_SZ    ',
+      '    UninstallString    REG_SZ    "E:\\workBuddy\\Uninstall WorkBuddy.exe" /allusers',
+      '',
+    ].join('\r\n')
+    expect(registryInstallLocationFromQuery(output)).toBeUndefined()
+    expect(registryInstallLocationsFromUninstallString(output)).toEqual([
+      win32.join('E:\\workBuddy', 'WorkBuddy.exe'),
+      win32.join('E:\\workBuddy', 'WorkBuddyAI.exe'),
+    ])
+  })
+
+  it('returns every registry candidate instead of stopping at a stale DisplayIcon (#423)', () => {
+    const output = [
+      'HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\old',
+      '    DisplayIcon    REG_SZ    E:\\old\\WorkBuddy.exe,0',
+      '',
+      'HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\live',
+      '    InstallLocation    REG_SZ    E:\\workBuddy',
+      '    UninstallString    REG_SZ    "E:\\workBuddy\\Uninstall WorkBuddy.exe" /allusers',
+      '',
+    ].join('\r\n')
+    expect(windowsRegistryAppExecutableCandidates(() => output)).toEqual([
+      'E:\\old\\WorkBuddy.exe',
+      win32.join('E:\\workBuddy', 'WorkBuddy.exe'),
+      win32.join('E:\\workBuddy', 'WorkBuddyAI.exe'),
+    ])
   })
 
   it('queries both hives and prefers the user hive that answers first', () => {

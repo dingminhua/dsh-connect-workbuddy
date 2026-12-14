@@ -57,6 +57,7 @@ const repoRoot = new URL('../', import.meta.url)
 
 /** Parsed `package.json` of the published package. */
 function manifest(): {
+  engines?: Record<string, string>
   peerDependencies?: Record<string, string>
   devDependencies?: Record<string, string>
 } {
@@ -343,6 +344,45 @@ describe('declared DSH host line', () => {
     // 清单与 lockfile 继续声称一份并不存在的依赖。
     const dev = manifest().devDependencies ?? {}
     expect(dev['@deepseek-ai/dsh-client-runtime']).toBeUndefined()
+  })
+})
+
+describe('engines.dsh declares the host line for markets that read it', () => {
+  /**
+   * 为什么单独声明 engines.dsh：
+   *
+   * 宿主闸门与市场（dsh-market）对 engines.dsh 用 includePrerelease 求值，并在它
+   * 存在时**只**看它、忽略 dsh-* peer。只在 peer 里写 `>=0.1.7-rc.1 <0.4.0-0`
+   * 时，默认 semver（不开 includePrerelease）会判 `0.3.0-rc.1` 不兼容，因为
+   * 预发布版本仅在同一 major.minor.patch 元组上有预发布比较符时才被放行——
+   * 这正是一些市场把本插件判成“不兼容”、进而从发现列表里移除它的原因。
+   *
+   * 所以这里把 engines.dsh 钉成与 peer 一致的范围：声明唯一、判定入口唯一，
+   * 无论消费方是否开启 includePrerelease，都有同一处可读的宿主范围。
+   */
+  it('declares engines.dsh equal to the dsh-* peer range', () => {
+    expect(manifest().engines?.dsh).toBe(`${LOWER_BOUND} ${UPPER_BOUND}`)
+  })
+
+  it('admits the verified 0.3 prerelease line via engines.dsh under both semver modes', () => {
+    const declared = manifest().engines?.dsh
+    if (declared === undefined) throw new Error('engines.dsh must be declared')
+    // 宿主/市场口径：includePrerelease 放行 0.3.0-rc.1。
+    expect(satisfiesRange('0.3.0-rc.1', declared, { includePrerelease: true })).toBe(true)
+    // 裸 semver 对这条范围判 false 是已知事实（预发布悬崖），这里记录它，
+    // 避免有人误以为“加了 engines.dsh 默认 semver 就会放行”。
+    expect(satisfiesRange('0.3.0-rc.1', declared)).toBe(false)
+  })
+
+  it('still blocks the unverified 0.4 line via engines.dsh', () => {
+    const declared = manifest().engines?.dsh
+    if (declared === undefined) throw new Error('engines.dsh must be declared')
+    for (const host of ['0.4.0-0', '0.4.0-rc.1', '0.4.0']) {
+      expect(
+        satisfiesRange(host, declared, { includePrerelease: true }),
+        `${host} must be blocked by ${JSON.stringify(declared)}`,
+      ).toBe(false)
+    }
   })
 })
 
