@@ -2430,3 +2430,106 @@ describe('the pool states which of its two ordering modes it is in (issue #240)'
     await m.unmount()
   })
 })
+
+describe('the pending check-in hint sits before the credits figure', () => {
+  /**
+   * THE REPORT: the user saw 「未签到」 floating in the middle of the account row,
+   * far left of the credits number, after 5.40.0 added the credential-validity
+   * column between the check-in cell and the credits cell. The done stamps
+   * (✔/🎁/⚡) already live in the credits cell; the pending hint belongs there
+   * too, BEFORE the figure: 「未签到 2,573」.
+   *
+   * These assertions are rendered DOM checks, not CSS source greps: the defect
+   * is which CELL the text is in and its order relative to the figure.
+   */
+  const mountUnchecked = (overrides: Record<string, unknown> = {}) => mount(AccountPool, baseProps({
+    pool: poolOf({
+      memberAccountIds: ['a-1'],
+      effectiveMemberAccountIds: ['a-1'],
+      accounts: [
+        accountOf({
+          accountId: 'a-1',
+          accountName: 'Acct',
+          credits: 2573,
+          checkedInToday: false,
+          ...overrides,
+        }),
+      ],
+    }),
+  }))
+
+  it('renders 「未签到」 inside the credits cell, immediately before the number', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mountUnchecked()
+    const credits = m.container.querySelector('.dsm-workbuddy-pool-credits')
+    expect(credits, 'the credits cell is missing').not.toBeNull()
+    const hint = credits?.querySelector('.dsm-workbuddy-pool-not-checked')
+    expect(hint, 'the pending hint must live in the credits cell').not.toBeNull()
+    expect(hint?.textContent).toBe('row.poolNotCheckedIn')
+    const figure = credits?.querySelector('b')
+    expect(figure?.textContent, 'the credits figure must still print').toBe('2,573')
+    // BEFORE in document order — a CSS `order` or grid placement cannot put a
+    // sibling in a different cell ahead of the figure, so this is the real check.
+    expect(
+      hint!.compareDocumentPosition(figure!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      '「未签到」 must come before the credits figure',
+    ).not.toBe(0)
+    await m.unmount()
+  })
+
+  it('leaves the old check-in cell empty for the pending state, so it is not printed twice', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mountUnchecked()
+    const cell = m.container.querySelector('.dsm-workbuddy-pool-checkin')
+    expect(cell, 'the check-in cell still exists as a grid placeholder').not.toBeNull()
+    expect((cell?.textContent ?? '').trim(), 'the hint moved, it is not duplicated').toBe('')
+    expect(m.container.textContent.match(/row\.poolNotCheckedIn/g)?.length, 'exactly one pending hint').toBe(1)
+    await m.unmount()
+  })
+
+  it('keeps the done stamps (and no pending hint) for a checked-in account', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mountUnchecked({ checkedInToday: true })
+    const credits = m.container.querySelector('.dsm-workbuddy-pool-credits')
+    expect(credits?.querySelector('.dsm-workbuddy-pool-not-checked'), 'no pending hint once checked in').toBeNull()
+    expect(credits?.querySelector('.dsm-workbuddy-pool-daystamps .dsm-workbuddy-pool-daystamp'), 'the ✔ stamp stays').not.toBeNull()
+    await m.unmount()
+  })
+
+  it('keeps the unknown and enterprise labels in the check-in cell, not in credits', async () => {
+    stubFetch(() => ({ body: {} }))
+    const unknown = await mountUnchecked({ checkedInToday: undefined })
+    const unknownCell = unknown.container.querySelector('.dsm-workbuddy-pool-checkin')
+    expect(unknownCell?.textContent).toBe('row.poolCheckinUnknown')
+    expect(unknown.container.querySelector('.dsm-workbuddy-pool-credits .dsm-workbuddy-pool-not-checked')).toBeNull()
+    await unknown.unmount()
+
+    const enterprise = await mountUnchecked({ enterprise: true })
+    const entCell = enterprise.container.querySelector('.dsm-workbuddy-pool-checkin')
+    expect(entCell?.textContent).toBe('row.poolCheckinEnterprise')
+    expect(enterprise.container.querySelector('.dsm-workbuddy-pool-credits .dsm-workbuddy-pool-not-checked')).toBeNull()
+    await enterprise.unmount()
+  })
+
+  it('renders no pending hint in a region that has no check-in at all (international)', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mount(AccountPool, baseProps({
+      pool: poolOf({
+        checkinSupported: false,
+        memberAccountIds: ['i-1'],
+        effectiveMemberAccountIds: ['i-1'],
+        accounts: [
+          accountOf({
+            accountId: 'i-1',
+            accountName: 'Intl',
+            credits: 900,
+            checkedInToday: false,
+          }),
+        ],
+      }),
+    }))
+    expect(m.container.querySelector('.dsm-workbuddy-pool-not-checked'), 'no check-in, no pending hint').toBeNull()
+    expect(m.container.querySelector('.dsm-workbuddy-pool-checkin'), 'no check-in cell').toBeNull()
+    await m.unmount()
+  })
+})
