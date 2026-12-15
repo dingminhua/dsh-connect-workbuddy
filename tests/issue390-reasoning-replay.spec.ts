@@ -56,6 +56,18 @@ describe('issue #390 — reasoning_content mirrored onto reasoning for the gatew
     expect(a['reasoning_content']).toBe('faithful')
   })
 
+  it('keeps an explicit empty reasoning untouched', () => {
+    const a = preparedAssistant({ reasoning_content: 'faithful', reasoning: '' })
+    expect(a['reasoning']).toBe('')
+    expect(a['reasoning_content']).toBe('faithful')
+  })
+
+  it.each([null, 0, { text: 'caller-owned' }])('keeps a non-string reasoning value untouched: %j', reasoning => {
+    const a = preparedAssistant({ reasoning_content: 'faithful', reasoning })
+    expect(a['reasoning']).toEqual(reasoning)
+    expect(a['reasoning_content']).toBe('faithful')
+  })
+
   it('leaves an explicit empty reasoning_content alone (no empty mirror)', () => {
     const a = preparedAssistant({ reasoning_content: '' })
     expect(a['reasoning']).toBeUndefined()
@@ -120,6 +132,15 @@ describe('issue #390 — unsigned own thinking blocks regain their signature', (
     expect(out.messages[0]).toBe(signed)
   })
 
+  it('leaves an explicitly empty signature untouched', () => {
+    const signed = unsignedAssistant(WORKBUDDY_PROVIDER)
+    ;(signed['content'] as Record<string, unknown>[])[0]!['thinkingSignature'] = ''
+    const input = contextOf([signed])
+    const out = recoverUnsignedThinkingSignatures(input) as unknown as { messages: Record<string, unknown>[] }
+    expect(out.messages[0]).toBe(signed)
+    expect((out.messages[0]!['content'] as Record<string, unknown>[])[0]!['thinkingSignature']).toBe('')
+  })
+
   it('leaves foreign-provider reasoning untouched', () => {
     const foreign = unsignedAssistant('some-other-provider')
     const input = contextOf([foreign])
@@ -129,11 +150,19 @@ describe('issue #390 — unsigned own thinking blocks regain their signature', (
     expect(block['thinkingSignature']).toBeUndefined()
   })
 
-  it('leaves redacted and empty thinking blocks alone', () => {
+  it('leaves redacted thinking blocks alone', () => {
     const redacted = unsignedAssistant(WORKBUDDY_PROVIDER)
     ;(redacted['content'] as Record<string, unknown>[])[0]!['redacted'] = true
     const out = recoverUnsignedThinkingSignatures(contextOf([redacted])) as unknown as { messages: Record<string, unknown>[] }
     expect(out.messages[0]).toBe(redacted)
     expect(WORKBUDDY_MODEL_IDENTITY).toBe('workbuddy')
+  })
+
+  it('leaves empty thinking blocks alone', () => {
+    const empty = unsignedAssistant(WORKBUDDY_PROVIDER)
+    ;(empty['content'] as Record<string, unknown>[])[0]!['thinking'] = '   '
+    const out = recoverUnsignedThinkingSignatures(contextOf([empty])) as unknown as { messages: Record<string, unknown>[] }
+    expect(out.messages[0]).toBe(empty)
+    expect((out.messages[0]!['content'] as Record<string, unknown>[])[0]!['thinkingSignature']).toBeUndefined()
   })
 })
