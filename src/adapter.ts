@@ -884,15 +884,16 @@ function transcript<T>(context: Context): T {
  * host fallback and not this plugin's own wire format: `dsh-foreign`. Any other
  * api is left exactly as it is.
  *
- * WHY THAT IS NOT FORGING A SIGNATURE. A `foreignAssistant()` message carries
- * thinking blocks with NO `thinkingSignature` (`dsh-llm-pi-ai` builds them as
- * `{type:'thinking', thinking}`), and pi-ai's request builder only emits
- * `reasoning_content` when a signature exists
- * (`api/openai-completions.js`, the `if (signature && isOpenAICompletionsReasoningField(...))`
- * branch). The block is therefore OMITTED from the request, never replayed as
- * signed reasoning — the same thing that happens today, minus the visible text.
- * The message's own `api` field is not read by the request builder at all
- * (grep: only `model.api` is), so this changes no wire shape.
+ * WHY ALIGNMENT ALONE DOES NOT FORGE A SIGNATURE. A `foreignAssistant()`
+ * message carries thinking blocks with NO `thinkingSignature`
+ * (`dsh-llm-pi-ai` builds them as `{type:'thinking', thinking}`). Alignment only
+ * repairs provenance; it deliberately does not invent a signature. The later
+ * {@link recoverUnsignedThinkingSignatures} step restores the field-name
+ * signature for THIS bundle's own unsigned blocks, after identity alignment and
+ * before transcript repair. Foreign-provider blocks remain unsigned and are
+ * still removed by the repair below. The message's own `api` field is not read
+ * by pi-ai's request builder at all (only `model.api` is), so alignment itself
+ * changes no wire shape.
  *
  * A genuinely different model still degrades, because `isSameModel` requires the
  * model id to match and this function deliberately does not rewrite it: the
@@ -954,6 +955,61 @@ export function alignAssistantIdentities(
     if (!providerAligned) aligned['provider'] = identity
     if (!apiAligned) aligned['api'] = 'openai-completions'
     return aligned as unknown as typeof message
+  })
+  return changed ? { ...context, messages: next } : context
+}
+
+/**
+ * Restore `thinkingSignature: 'reasoning_content'` on this bundle's own
+ * unsigned thinking blocks (issue #390).
+ *
+ * The host conversion degrades a message to a provider-neutral shape whose
+ * thinking blocks carry NO signature whenever the replay envelope cannot be
+ * validated (e.g. a global `workbuddy-global` source against a `workbuddy`
+ * replay provider). pi-ai then keeps the block once identity alignment makes it
+ * same-model, but its OpenAI serializer only writes a reasoning field when a
+ * block decode yields kind=field — so the thinking is silently omitted from the
+ * wire and the model never sees its own prior reasoning.
+ *
+ * Stamping the well-known field name for THIS bundle's own unsigned blocks
+ * (non-redacted, non-empty text, owned route or stamped identity only) makes the
+ * serializer emit it again. Only a MISSING signature is restored: an explicit
+ * empty string remains the caller's decision not to replay. Foreign-provider
+ * reasoning is left untouched, and `applyTranscriptRepair` still runs AFTER
+ * this, so an enabled drop switch still removes the block before the wire.
+ */
+export function recoverUnsignedThinkingSignatures(
+  context: Context,
+  identity: string = WORKBUDDY_MODEL_IDENTITY,
+  ownedRoutes: readonly string[] = [WORKBUDDY_PROVIDER, WORKBUDDY_GLOBAL_PROVIDER],
+): Context {
+  const messages = context.messages
+  if (!Array.isArray(messages) || messages.length === 0) return context
+  const owned = new Set(ownedRoutes)
+  let changed = false
+  const next = messages.map(message => {
+    if (typeof message !== 'object' || message === null) return message
+    const record = message as unknown as Record<string, unknown>
+    if (record['role'] !== 'assistant') return message
+    const provider = record['provider']
+    if (typeof provider !== 'string' || (!owned.has(provider) && provider !== identity)) return message
+    const content = record['content']
+    if (!Array.isArray(content)) return message
+    let messageChanged = false
+    const nextContent = content.map(block => {
+      if (typeof block !== 'object' || block === null) return block
+      const fields = block as Record<string, unknown>
+      if (fields['type'] !== 'thinking') return block
+      if (fields['redacted'] === true) return block
+      if (fields['thinkingSignature'] !== undefined) return block
+      const thinking = fields['thinking']
+      if (typeof thinking !== 'string' || thinking.trim() === '') return block
+      messageChanged = true
+      return { ...fields, thinkingSignature: 'reasoning_content' }
+    })
+    if (!messageChanged) return message
+    changed = true
+    return { ...record, content: nextContent } as typeof message
   })
   return changed ? { ...context, messages: next } : context
 }
@@ -1179,8 +1235,10 @@ export function foreignThinkingOf(
  *   - a block whose `thinkingSignature` is one of the three reasoning field names
  *     is REPLAYED as that field (`reasoning_content` for this vendor), not
  *     flattened;
- *   - a block with NO signature is never emitted at all - it is dropped from the
- *     request, not turned into prose;
+   *   - a block with NO signature is never emitted by pi-ai itself. In the
+   *     adapter pipeline, this bundle's own unsigned blocks have already been
+   *     restored by {@link recoverUnsignedThinkingSignatures} before this
+   *     predicate runs; called directly on a raw context, they remain omitted;
  *   - a block whose message fails `isSameModel` IS flattened into assistant prose
  *     (`transform-messages.js`, the `isSameModel` else-branch), and that is the
  *     only real 'flattened' case — up to pi-ai 1.2. From 1.3 such a block is
@@ -1377,6 +1435,9 @@ function withLegacyContext(
   const prepare = (context: Context, requestModelId?: string): Context => {
     const folded = generation === 'modern' ? foldModernContext(context) : adaptLegacyPiAiContext(context)
     const aligned = alignAssistantIdentities(folded, identity, ownedRoutes)
+    // Issue #390: restore the signature the host fallback dropped, BEFORE repair,
+    // so the serializer emits reasoning again; repair still decides removal.
+    const signed = recoverUnsignedThinkingSignatures(aligned, identity, ownedRoutes)
     // ISSUE #147, AFTER alignment on purpose. `foreignThinkingOf` reads the
     // identity to decide what is foreign, so running it first would classify a
     // turn this plugin OWNS (route id still unaligned) as foreign and delete its
@@ -1397,7 +1458,7 @@ function withLegacyContext(
     // because it is the broadest: a user who turned it on has decided the gate
     // matters more than the model seeing its own past reasoning, so the narrow
     // "is this block foreign?" question is no longer the one to ask.
-    return applyTranscriptRepair(aligned, repair, identity, requestModelId, ownedRoutes)
+    return applyTranscriptRepair(signed, repair, identity, requestModelId, ownedRoutes)
   }
   if (generation === 'modern') {
     return {

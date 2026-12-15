@@ -121,13 +121,13 @@ export interface WorkBuddyBodyMessageReport {
   blocks: WorkBuddyBodyBlockReport[]
 }
 
-/** Reasoning-bearing fields in one body, counted without retaining any text. */
+/** Distinct reasoning blocks in one body, counted without retaining any text. */
 export interface WorkBuddyBodyReasoningSummary {
-  /** Number of non-empty reasoning fields across all messages. */
+  /** Number of distinct non-empty reasoning blocks across all messages. */
   blocks: number
-  /** Total reasoning characters (code points). */
+  /** Total reasoning characters (code points) across those distinct blocks. */
   chars: number
-  /** Number of messages carrying at least one non-empty reasoning field. */
+  /** Number of messages carrying at least one non-empty reasoning block. */
   messages: number
 }
 
@@ -149,7 +149,7 @@ export interface WorkBuddyBodyReport {
   /** Total bytes of the serialized body, as sent. */
   bodyBytes: number
   messageCount: number
-  /** Non-empty reasoning fields in the body that is sent upstream. */
+  /** Distinct non-empty reasoning blocks in the body sent upstream. */
   reasoning: WorkBuddyBodyReasoningSummary
   /**
    * The same summary for the body BEFORE the plugin's request rewrites (#392).
@@ -311,10 +311,16 @@ function describeMessage(message: Record<string, unknown>): WorkBuddyBodyMessage
   // carries `reasoning` and one that talked to a `reasoning_content` gateway
   // carries `reasoning_content`. All three spellings are counted into a single
   // `reasoning` bucket on purpose — the number that matters for #59 is the size
-  // of that bucket on each side, not which spelling produced it.
+  // of that bucket on each side, not which spelling produced it. Issue #390
+  // mirrors the same text onto a second alias; count that semantic block once so
+  // the before/after summary does not invent a reasoning increase. `bodyBytes`
+  // still records the real serialized size, including the duplicate field.
+  const seenReasoning = new Set<string>()
   for (const field of ['reasoning_content', 'reasoning', 'reasoning_text']) {
     const value = message[field]
-    if (typeof value === 'string' && value !== '') blocks.push(block('reasoning', value))
+    if (typeof value !== 'string' || value === '' || seenReasoning.has(value)) continue
+    seenReasoning.add(value)
+    blocks.push(block('reasoning', value))
   }
 
   const chars = blocks.reduce((sum, entry) => sum + entry.chars, 0)
@@ -322,7 +328,7 @@ function describeMessage(message: Record<string, unknown>): WorkBuddyBodyMessage
   return { role, chars, cjkChars, blocks }
 }
 
-/** Count non-empty reasoning fields in an already-described body. */
+/** Count distinct non-empty reasoning blocks in an already-described body. */
 function reasoningSummary(messages: readonly WorkBuddyBodyMessageReport[]): WorkBuddyBodyReasoningSummary {
   let blocks = 0
   let chars = 0

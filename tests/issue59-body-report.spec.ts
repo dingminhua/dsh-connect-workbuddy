@@ -139,6 +139,16 @@ describe('describing what a request body is made of', () => {
     expect(report?.reasoning).toEqual({ blocks: 3, chars: 9, messages: 2 })
   })
 
+  it('counts mirrored reasoning aliases once while bodyBytes keeps the wire size (#390)', () => {
+    const body = bodyOf([
+      { role: 'assistant', content: '', reasoning_content: 'same thought', reasoning: 'same thought' },
+    ])
+    const report = describeBody(body, 'cn', 0)
+    expect(report?.reasoning).toEqual({ blocks: 1, chars: 12, messages: 1 })
+    expect(report?.messages[0]?.blocks).toEqual([{ type: 'reasoning', chars: 12, cjkChars: 0 }])
+    expect(report?.bodyBytes).toBe(Buffer.byteLength(body))
+  })
+
   it('compares reasoning before and after plugin preparation (#392)', async () => {
     const env = { [WORKBUDDY_BODY_REPORT_ENV]: directory }
     const source = bodyOf([
