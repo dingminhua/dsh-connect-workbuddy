@@ -4451,6 +4451,34 @@ function keepPromptLast(messages: unknown[], pattern: RegExp): boolean {
  * upstream already answers keeps its prompt as close to byte-for-byte as these
  * rules allow.
  */
+/**
+ * Mirror an assistant message's `reasoning_content` text onto `reasoning` when
+ * the latter is absent (issue #390).
+ *
+ * Measured live against the CN gateway (copilot.tencent.com, hy4flash-free,
+ * 2026-12-15): with one unique codeword carried ONLY in a single history field,
+ * `reasoning_content` -> the model recalls nothing, `reasoning` -> it recalls
+ * the codeword, `reasoning_text` -> nothing. pi-ai's OpenAI serializer emits
+ * history reasoning under the field named by the block's `thinkingSignature`
+ * (`reasoning_content` for this vendor), which the gateway forwards but the
+ * model never reads — so every historical thinking block silently vanishes
+ * from the model's context. Mirroring the faithful field onto the spelling
+ * the gateway actually consumes restores it without touching the original.
+ * An existing non-empty `reasoning` and explicit empty strings are left alone.
+ */
+function mirrorReasoningContentField(obj: Record<string, unknown>): void {
+  const messages = obj['messages']
+  if (!Array.isArray(messages)) return
+  for (const value of messages) {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
+    const message = value as Record<string, unknown>
+    if (message['role'] !== 'assistant') continue
+    const rc = message['reasoning_content']
+    if (typeof rc !== 'string' || rc === '') continue
+    if (typeof message['reasoning'] === 'string' && message['reasoning'] !== '') continue
+    message['reasoning'] = rc
+  }
+}
 export function prepareChatBody(source: string, options?: PrepareChatBodyOptions): string {
   let body: unknown
   try {
@@ -4495,6 +4523,8 @@ export function prepareChatBody(source: string, options?: PrepareChatBodyOptions
   // the CN gateway answers with 11129 / 11133.
   normalizeToolSchemas(obj)
   dropRefusedReasoning(obj)
+  // Issue #390: last step, after every rewrite above, so no scrub can strip it.
+  mirrorReasoningContentField(obj)
   return JSON.stringify(obj)
 }
 
