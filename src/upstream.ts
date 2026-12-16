@@ -7363,16 +7363,16 @@ export class WorkBuddyUpstreamClient {
       // `nearestExpiryMs` and the package list all describe the SAME
       // credits-only row set. `CapacityUnit` is the primary discriminator
       // (case-insensitive); `SubProductCode` containing `resource_points`
-      // is the fallback for an upstream that renames/omits the unit. A row
+      // is the fallback for an upstream that omits the unit. A row
       // with NEITHER signal is kept — older regions never sent the field,
       // and reporting a silent zero there would be worse than the old
       // behaviour (issue #427's explicit compatibility rule).
       const unitRaw = account['CapacityUnit']
-      const hasUnit = typeof unitRaw === 'string' && unitRaw !== ''
+      const hasUnit = typeof unitRaw === 'string' && unitRaw.trim() !== ''
       const isCreditsUnit = hasUnit && (unitRaw as string).trim().toLowerCase() === 'credits'
       const subProductRaw = account['SubProductCode']
       const isResourcePointsSubProduct = typeof subProductRaw === 'string'
-        && subProductRaw.toLowerCase().includes('resource_points')
+        && subProductRaw.trim().toLowerCase().includes('resource_points')
       if (hasUnit ? !isCreditsUnit : isResourcePointsSubProduct) continue
       const numberField = (key: string): number => (typeof account[key] === 'number' ? account[key] as number : 0)
       // Every capacity is ALSO sent as a `*Precise` string carrying the fraction

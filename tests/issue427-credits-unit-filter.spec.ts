@@ -134,7 +134,25 @@ describe('fetchCredits: resource points are not credits (issue #427)', () => {
     expect(legacy.packages).toHaveLength(1)
   })
 
-  it('does not let resource-point expiry pollute credit warning fields', async () => {
+  it('treats a whitespace-only unit as missing for legacy compatibility', async () => {
+    const legacy = await creditsFor([creditsPackage({ CapacityUnit: '   ', SubProductCode: undefined })])
+    expect(legacy.total).toBeCloseTo(291.82, 8)
+    expect(legacy.packages).toHaveLength(1)
+  })
+
+  it('does not let one-off resource-point expiry pollute credit warning fields', async () => {
+    const soon = new Date(Date.now() + 24 * 60 * 60 * 1000)
+    const pad = (n: number): string => n.toString().padStart(2, '0')
+    const stamp = `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())} ${pad(soon.getHours())}:${pad(soon.getMinutes())}:${pad(soon.getSeconds())}`
+    const credits = await creditsFor([
+      creditsPackage(),
+      resourcePointsPackage({ CapacityType: 1, ExpiredTime: stamp }),
+    ])
+    expect(credits.expiringSoon).toBe(0)
+    expect(credits.nearestExpiryMs).toBeUndefined()
+  })
+
+  it('does not let monthly resource-point resets pollute credit reset warnings', async () => {
     const soon = new Date(Date.now() + 24 * 60 * 60 * 1000)
     const pad = (n: number): string => n.toString().padStart(2, '0')
     const stamp = `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())} ${pad(soon.getHours())}:${pad(soon.getMinutes())}:${pad(soon.getSeconds())}`
@@ -142,7 +160,7 @@ describe('fetchCredits: resource points are not credits (issue #427)', () => {
       creditsPackage(),
       resourcePointsPackage({ CycleEndTime: stamp }),
     ])
-    expect(credits.expiringSoon).toBe(0)
-    expect(credits.nearestExpiryMs).toBeUndefined()
+    expect(credits.resettingSoon).toBeUndefined()
+    expect(credits.nearestResetMs).toBeUndefined()
   })
 })
