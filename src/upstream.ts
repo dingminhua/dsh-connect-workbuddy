@@ -6287,7 +6287,7 @@ export class WorkBuddyUpstreamClient {
     const retryAfter = response.headers.get('retry-after')
     if (response.ok) return { ok: true, status: response.status, retryAfter, response }
     const body = (await response.text()).slice(0, ERROR_BODY_LIMIT)
-    if (isGatewayAuthRejection(response.status, body)) {
+    if (classifyUpstreamError(response.status, body) === 'gateway_auth') {
       this.onGatewayAuth?.(provenanceOf(credential))
     }
     return { ok: false, status: response.status, retryAfter, body }

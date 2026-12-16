@@ -1849,7 +1849,13 @@ export class WorkBuddyCredentialStore {
           return
         }
       }
-      await this.writeVaultCredential(dir, id, credential)
+      await this.writeVaultCredential(
+        dir,
+        id,
+        credential,
+        undefined,
+        incumbent === undefined || incumbent.credential.accessToken !== credential.accessToken,
+      )
       entries.set(id, { credential: { ...credential, source: 'dsh' }, refreshedAtMs: Date.now() })
     }
     for (const [id, entry] of entries) {
@@ -2142,17 +2148,19 @@ export class WorkBuddyCredentialStore {
    * Demotion describes the CONTENT that was refused, not the path forever. Every
    * successful writer goes through here so a new OAuth login, refresh, or scan
    * write cannot leave the replacement hidden by the previous token's rejection.
-   * A failed write leaves the rejection in place.
+   * Callers invoke it only for a real add/refresh or a scan write approved by
+   * `shouldReplaceVaultEntry`; a failed write leaves the rejection in place.
    */
   private async writeVaultCredential(
     dir: string,
     accountId: string,
     credential: WorkBuddyCredential,
     refreshedFrom?: string,
+    clearRejection = true,
   ): Promise<void> {
     const path = join(dir, `${accountId}.json`)
     await writeVaultEntry(dir, accountId, credential, refreshedFrom)
-    this.edgeRejectedFiles.delete(path)
+    if (clearRejection) this.edgeRejectedFiles.delete(path)
   }
 
   async credentialForUse(accountId: string): Promise<WorkBuddyCredential | undefined> {
@@ -2257,9 +2265,10 @@ export class WorkBuddyCredentialStore {
     await mkdir(dir, { recursive: true })
     await this.writeVaultCredential(dir, id, {
       ...credential,
-      // OAuth sign-in is an issuance event too. Recording it lets the vault
-      // outrank an older live desktop file when both carry comparable times.
-      lastRefreshAtMs: Date.now(),
+      // OAuth sign-in is an issuance event too. Imports already carry the
+      // original issuance time and must keep it; only a fresh login without one
+      // gets stamped now.
+      lastRefreshAtMs: credential.lastRefreshAtMs ?? Date.now(),
       source: 'dsh',
       filePath: join(dir, `${id}.json`),
     })

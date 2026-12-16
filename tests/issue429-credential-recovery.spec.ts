@@ -100,6 +100,17 @@ describe('issue #429: demoted vault credentials remain recoverable', () => {
     expect((await store.current())?.accessToken).toBe('newer-live-token')
   })
 
+  it('preserves an imported credential\'s original issuance time', async () => {
+    await writeDesktop('newer-live-token', Date.now() - 86_400_000)
+    const store = storeOf()
+    await store.addOAuthAccount({
+      ...oauthCredential('imported-old-token'),
+      lastRefreshAtMs: Date.now() - 10 * 86_400_000,
+    })
+
+    expect((await store.current())?.accessToken).toBe('newer-live-token')
+  })
+
   it('a successful refresh replaces the rejected vault content and clears its demotion', async () => {
     const desktopPath = await writeDesktop('expired-live-token', Date.now() - 10 * 86_400_000, Date.now() + 60_000)
     const store = storeOf(async () => ({ accessToken: 'refreshed-token', expiresInSec: 3600 }))
@@ -112,6 +123,27 @@ describe('issue #429: demoted vault credentials remain recoverable', () => {
     // path was demoted before the refresh replaced its contents.
     await writeDesktop('stale-live-after-refresh', Date.now() - 86_400_000)
     expect((await store.current())?.accessToken).toBe('refreshed-token')
+  })
+
+  it('does not clear a demotion when syncVault merely rewrites the same token', async () => {
+    const store = storeOf()
+    const id = await store.addOAuthAccount(oauthCredential('same-token'))
+    const vaultPath = join(vaultDir, `${id}.json`)
+    store.demoteEdgeRejectedFile(vaultPath)
+    await writeDesktop('same-token', Date.now() + 60_000)
+
+    await store.accounts()
+    const rejected = (store as unknown as { edgeRejectedFiles: Set<string> }).edgeRejectedFiles
+    expect(rejected.has(vaultPath)).toBe(true)
+  })
+
+  it('does not let a demoted vault fallback override a valid same-account desktop credential', async () => {
+    const store = storeOf()
+    const id = await store.addOAuthAccount(oauthCredential('vault-token'))
+    store.demoteEdgeRejectedFile(join(vaultDir, `${id}.json`))
+    await writeDesktop('valid-desktop-token', Date.now() + 60_000)
+
+    expect((await store.current())?.accessToken).toBe('valid-desktop-token')
   })
 })
 
@@ -157,5 +189,24 @@ describe('issue #429: chat edge-auth failures notify the demotion observer', () 
     expect(result.status).toBe(401)
     expect(seen).toHaveLength(1)
     expect(seen[0]?.filePath).toBe(credential.filePath)
+  })
+
+  it('probeChat does not demote a business JSON session rejection', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      code: 12153,
+      msg: 'invalid_grant: authorization required',
+    }), {
+      status: 401,
+      headers: { 'content-type': 'application/json' },
+    })))
+    const seen: Array<{ filePath?: string }> = []
+    const client = new WorkBuddyUpstreamClient(undefined, {}, {
+      onGatewayAuth: provenance => seen.push(provenance),
+    })
+
+    const result = await client.probeChat(credential, '{}')
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe(401)
+    expect(seen).toEqual([])
   })
 })
