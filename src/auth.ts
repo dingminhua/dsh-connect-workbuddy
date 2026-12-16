@@ -1833,6 +1833,7 @@ export class WorkBuddyCredentialStore {
       return
     }
     let dirReady = false
+    const rejectedVaultEntries = new Map<string, WorkBuddyCredential>()
     for (const [id, credential] of scan) {
       // The write-back half of the same filter: this loop is what recreated a
       // deleted desktop account, so a dismissal must stop it here too.
@@ -1848,7 +1849,13 @@ export class WorkBuddyCredentialStore {
           return
         }
       }
-      await writeVaultEntry(dir, id, credential)
+      await this.writeVaultCredential(
+        dir,
+        id,
+        credential,
+        undefined,
+        incumbent === undefined || incumbent.credential.accessToken !== credential.accessToken,
+      )
       entries.set(id, { credential: { ...credential, source: 'dsh' }, refreshedAtMs: Date.now() })
     }
     for (const [id, entry] of entries) {
@@ -1858,7 +1865,13 @@ export class WorkBuddyCredentialStore {
       // its vault file is gone, but a stale entry can outlive the delete when
       // the write and the delete interleave.
       if (dismissed.has(id)) continue
-      if (this.edgeRejectedFiles.has(entry.credential.filePath)) continue
+      if (this.edgeRejectedFiles.has(entry.credential.filePath)) {
+        // A demoted vault-only account used to vanish completely: unlike a
+        // desktop candidate, it had no last-resort fallback after this skip.
+        // Keep it visible unless the scan already found a working alternative.
+        rejectedVaultEntries.set(id, entry.credential)
+        continue
+      }
       // A vault entry the scan did not re-find is exactly the OAuth case (no
       // desktop file backs it), so it joins unconditionally.
       //
@@ -1887,10 +1900,22 @@ export class WorkBuddyCredentialStore {
         scan.set(id, entry.credential)
       } else if (entry.refreshedFrom !== undefined && entry.refreshedFrom === authFileName(existing.filePath)) {
         scan.set(id, entry.credential)
+      } else if (entry.credential.lastRefreshAtMs !== undefined
+        && existing.lastRefreshAtMs !== undefined
+        && entry.credential.lastRefreshAtMs > existing.lastRefreshAtMs) {
+        // The live basename still outranks desktop backups, but it is not a
+        // promise that the file's CONTENTS are newer than a fresh OAuth login.
+        // When both sides carry the upstream issuance time, the newer vault
+        // credential must win; otherwise a stale live file can shadow it until
+        // the first edge 401 (#429).
+        scan.set(id, entry.credential)
       } else if (fileRank(existing.filePath) !== 0) {
         // The scan found only a backup; the vault's validated copy wins.
         scan.set(id, entry.credential)
       }
+    }
+    for (const [id, credential] of rejectedVaultEntries) {
+      if (!scan.has(id)) scan.set(id, credential)
     }
   }
 
@@ -2117,6 +2142,27 @@ export class WorkBuddyCredentialStore {
     this.invalidateScan()
   }
 
+  /**
+   * Replace one vault entry and forget the edge rejection of that exact path.
+   *
+   * Demotion describes the CONTENT that was refused, not the path forever. Every
+   * successful writer goes through here so a new OAuth login, refresh, or scan
+   * write cannot leave the replacement hidden by the previous token's rejection.
+   * Callers invoke it only for a real add/refresh or a scan write approved by
+   * `shouldReplaceVaultEntry`; a failed write leaves the rejection in place.
+   */
+  private async writeVaultCredential(
+    dir: string,
+    accountId: string,
+    credential: WorkBuddyCredential,
+    refreshedFrom?: string,
+    clearRejection = true,
+  ): Promise<void> {
+    const path = join(dir, `${accountId}.json`)
+    await writeVaultEntry(dir, accountId, credential, refreshedFrom)
+    if (clearRejection) this.edgeRejectedFiles.delete(path)
+  }
+
   async credentialForUse(accountId: string): Promise<WorkBuddyCredential | undefined> {
     const credential = await this.credentialFor(accountId)
     if (credential === undefined || !this.needsRefresh(credential)) return credential
@@ -2217,8 +2263,12 @@ export class WorkBuddyCredentialStore {
     const id = workbuddyAccountId(credential)
     const dir = this.vaultDir()
     await mkdir(dir, { recursive: true })
-    await writeVaultEntry(dir, id, {
+    await this.writeVaultCredential(dir, id, {
       ...credential,
+      // OAuth sign-in is an issuance event too. Imports already carry the
+      // original issuance time and must keep it; only a fresh login without one
+      // gets stamped now.
+      lastRefreshAtMs: credential.lastRefreshAtMs ?? Date.now(),
       source: 'dsh',
       filePath: join(dir, `${id}.json`),
     })
@@ -2467,12 +2517,16 @@ export class WorkBuddyCredentialStore {
       // nothing was refreshed there, so their precedence is unchanged.
       // The refreshed token is now IN the vault, so the shared scan is stale.
       this.invalidateScan()
-      await writeVaultEntry(
+      await this.writeVaultCredential(
         this.vaultDir(),
         workbuddyAccountId(credential),
         refreshed,
         credential.filePath,
-      ).catch(() => {
+      ).then(() => {
+        // A read that joined the scan while the write was in flight may have
+        // cached the pre-refresh entry; force the next read to see the replacement.
+        this.invalidateScan()
+      }).catch(() => {
         // A vault write failure must not fail the request that just got its
         // fresh token: the in-memory credential still serves this call, and
         // the next successful scan or refresh retries the write.

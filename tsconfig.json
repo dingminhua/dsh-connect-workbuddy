@@ -78,6 +78,7 @@
     "tests/card-catalog-degraded.spec.tsx",
     "tests/issue371-restore-default-models.spec.tsx",
     "tests/workbuddy-turn-footer.spec.tsx",
-    "tests/issue377-diag-empty-selection.spec.tsx"
+    "tests/issue377-diag-empty-selection.spec.tsx",
+    "tests/issue430-selection-lost-picker.spec.tsx"
   ]
 }

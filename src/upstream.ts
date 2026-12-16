@@ -6203,6 +6203,12 @@ export class WorkBuddyUpstreamClient {
           `失败体片段：${text.slice(0, 200)}`,
       )
     }
+    if (kind === 'gateway_auth') {
+      // JSON routes report this through readEnvelopeFor; the chat route used to
+      // return the same provenance without notifying the host, so #404's
+      // demote-and-fallback never ran for the most common failure path (#429).
+      this.onGatewayAuth?.(provenanceOf(credential))
+    }
     return {
       ok: false,
       status: response.status,
@@ -6281,6 +6287,9 @@ export class WorkBuddyUpstreamClient {
     const retryAfter = response.headers.get('retry-after')
     if (response.ok) return { ok: true, status: response.status, retryAfter, response }
     const body = (await response.text()).slice(0, ERROR_BODY_LIMIT)
+    if (classifyUpstreamError(response.status, body) === 'gateway_auth') {
+      this.onGatewayAuth?.(provenanceOf(credential))
+    }
     return { ok: false, status: response.status, retryAfter, body }
   }
 
