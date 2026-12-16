@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.40.2 (2026-12-16)
+
+### Fixes
+
+- 积分读取只统计 `CapacityUnit=credits` 的账本，排除云服务资源点；`SubProductCode=resource_points` 在单位缺失时兜底排除，旧响应缺少两个判别字段时保持兼容。`total`、积分包、到期与重置提示均基于同一份仅积分行集，避免账号池排序、安全线和共享快照被资源点虚高（#427 / PR #433）。
+- 修复边缘 401 后凭据被永久隐藏：OAuth、refresh 与扫描写回成功替换凭据后解除该 vault 路径降级；vault-only 账号被降级时保留 last-resort 可见性；chat/probe 的 HTML 401 也通知 #404 observer。双方签发时间可比较且 vault 更新时，新凭据胜过陈旧 live 文件；导入凭据保留权威签发时间，同 token 重写不会误解除降级（#429 / PR #434）。
+- `selectionLost` 的 signed-out 分支新增现存账号重选入口，选择后走既有账号槽写入路径，不再提示用户从不存在的“上方列表”中选择（#430 / PR #434）。
+
 ## 5.40.1 (2026-12-15)
 
 ### Fixes
