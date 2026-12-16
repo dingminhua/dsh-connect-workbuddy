@@ -7349,6 +7349,31 @@ export class WorkBuddyUpstreamClient {
     for (const raw of rawAccounts) {
       if (typeof raw !== 'object' || raw === null) continue
       const account = raw as Record<string, unknown>
+      // ONLY `credits` UNITS ARE MODEL CREDITS (issue #427).
+      //
+      // The same billing response also carries a monthly "cloud service
+      // resource point" package (`CapacityUnit: "point"`, historically
+      // 15,000 on the CN trial account) whose points deduct DATABASE / CALL /
+      // STORAGE usage on a SEPARATE ledger. Summing it into `credits.total`
+      // inflated the card, the pool snapshot, the ranking and the
+      // `creditFloor` safety line by 15,000 at once — an exhausted account
+      // still looked funded and was never switched away from.
+      //
+      // Filter before any aggregation so `total`, `size`, `expiringSoon`,
+      // `nearestExpiryMs` and the package list all describe the SAME
+      // credits-only row set. `CapacityUnit` is the primary discriminator
+      // (case-insensitive); `SubProductCode` containing `resource_points`
+      // is the fallback for an upstream that renames/omits the unit. A row
+      // with NEITHER signal is kept — older regions never sent the field,
+      // and reporting a silent zero there would be worse than the old
+      // behaviour (issue #427's explicit compatibility rule).
+      const unitRaw = account['CapacityUnit']
+      const hasUnit = typeof unitRaw === 'string' && unitRaw !== ''
+      const isCreditsUnit = hasUnit && (unitRaw as string).trim().toLowerCase() === 'credits'
+      const subProductRaw = account['SubProductCode']
+      const isResourcePointsSubProduct = typeof subProductRaw === 'string'
+        && subProductRaw.toLowerCase().includes('resource_points')
+      if (hasUnit ? !isCreditsUnit : isResourcePointsSubProduct) continue
       const numberField = (key: string): number => (typeof account[key] === 'number' ? account[key] as number : 0)
       // Every capacity is ALSO sent as a `*Precise` string carrying the fraction
       // the integer field drops ("96.61000218" beside 96). The official client
