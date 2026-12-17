@@ -52,6 +52,20 @@ import {
 export const WORKBUDDY_VIDEO_TOOL_NAME = 'workbuddy_draw_video'
 
 /**
+ * 承载完整说明书的运行时 skill 名字。
+ *
+ * 视频工具有 12 个参数，整份 schema 每次请求都会发给模型（DSH 估算约 766
+ * tokens），而完整规则只在真正生成视频时才用得上；插件把规则注册成 runtime
+ * skill，工具 description 与参数说明只留精简入口。
+ */
+export const WORKBUDDY_VIDEO_SKILL_NAME = 'workbuddy-draw-video'
+
+/** 精简模式下的工具描述：只负责让模型知道该先加载哪个 skill。 */
+export const WORKBUDDY_VIDEO_SLIM_DESCRIPTION =
+  '用 WorkBuddy 生成短视频（异步任务，按次扣积分，会真实消耗额度）。'
+  + '调用前必须先加载 skill `workbuddy-draw-video`，按其中规则选择模式、填写参数并处理结果；不要为试错连续调用。'
+
+/**
  * 工具单次执行的上限：提交 + 轮询 + 下载。
  *
  * ## 为什么必须比宿主的 600 秒**明显小**（issue #187 的第三种现象）
@@ -109,6 +123,18 @@ export interface VideoToolDefinition {
 /** 宿主传给 execute 的执行上下文里本工具用得到的部分。 */
 export interface VideoToolExec {
   readonly signal?: AbortSignal
+}
+
+/** `createVideoTool` 与 `registerWorkBuddyVideoTool` 的呈现选项。 */
+export interface VideoToolOptions {
+  /**
+   * true：工具 schema 使用精简 description 与精简参数说明，完整说明书由插件
+   * 注册的 `workbuddy-draw-video` 运行时 skill 承载。
+   *
+   * false 或缺省：保留旧版的完整说明书。没有 skills 服务的旧宿主或 skill
+   * 注册失败时走这条路，模型仍能读到全部规则；现代宿主走精简路径。
+   */
+  readonly guideInSkill?: boolean
 }
 
 /** 工具运行所需的外部能力，全部由 `src/index.ts` 注入，便于单测替换。 */
@@ -589,7 +615,7 @@ function encodeVideoInputImage(bytes: Uint8Array, source: string): string {
  * 造出工具定义。每次 `apply()` 只造一个实例，冷却状态与目录缓存都挂在闭包里，
  * 生命周期跟着插件走。
  */
-export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
+export function createVideoTool(deps: VideoToolDeps, options: VideoToolOptions = {}): VideoToolDefinition {
   let mediaCache: { readonly at: number; readonly models: readonly WorkBuddyMediaModel[] } | undefined
   let cooldownUntil = 0
   /**
@@ -615,7 +641,7 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
     return models
   }
 
-  return {
+  const definition: VideoToolDefinition = {
     name: WORKBUDDY_VIDEO_TOOL_NAME,
     description:
       '用当前账号的 WorkBuddy 视频生成能力生成一段短视频。'
@@ -941,6 +967,73 @@ export function createVideoTool(deps: VideoToolDeps): VideoToolDefinition {
       }
     },
   }
+  if (options.guideInSkill !== true) return definition
+  return {
+    ...definition,
+    description: WORKBUDDY_VIDEO_SLIM_DESCRIPTION,
+    parameters: slimVideoToolParameters(),
+  }
+}
+
+/** 精简模式下的 parameters：12 个参数的名称、类型、items 与 required 不变，只压缩说明文字。 */
+function slimVideoToolParameters(): Record<string, unknown> {
+  const ref = (description: string) => ({ type: ['string', 'array'], items: { type: 'string' }, description })
+  return {
+    type: 'object',
+    properties: {
+      prompt: {
+        type: 'string',
+        description: '画面描述，≤2500 字符；写清主体、动作、风格、镜头。',
+      },
+      image: ref('首帧图，可选；填了就是首尾帧模式的图生视频。规则见 skill。'),
+      last_image: ref('尾帧图，可选；形态与约束见 skill。'),
+      reference_images: ref('参考图，可选；用于锁定角色、场景、道具。规则见 skill。'),
+      reference_videos: ref('参考视频，可选；规则见 skill。'),
+      reference_audios: ref('参考音频，可选；规则见 skill。'),
+      model: {
+        type: 'string',
+        description: '模型 id，可选；一般留空，规则见 skill。',
+      },
+      seconds: {
+        type: 'number',
+        description: '视频时长（秒），可选；规则见 skill。',
+      },
+      resolution: {
+        type: 'string',
+        description: '分辨率，可选，如 720P / 1080P；规则见 skill。',
+      },
+      aspect_ratio: {
+        type: 'string',
+        description: '画面比例，可选，如 16:9 / 9:16 / 1:1；规则见 skill。',
+      },
+      negative_prompt: {
+        type: 'string',
+        description: '不希望出现的元素，可选，≤2500 字符。',
+      },
+      enable_audio: {
+        type: 'boolean',
+        description: '是否生成带声音的视频，可选，默认 true。',
+      },
+    },
+    required: ['prompt'],
+    additionalProperties: false,
+  }
+}
+
+/**
+ * 完整模型说明书：旧版完整 description，加上被精简掉的十二个参数完整说明。
+ *
+ * 单一事实来源是完整模式的工具定义（旧宿主与降级路径仍在使用）；创建定义
+ * 不会调用任何 deps 方法，所以空 deps 只是占位。
+ */
+export function workBuddyVideoGuide(): string {
+  const full = createVideoTool({} as VideoToolDeps)
+  const properties = full.parameters['properties'] as Record<string, { description?: string }>
+  const names = [
+    'prompt', 'image', 'last_image', 'reference_images', 'reference_videos', 'reference_audios',
+    'model', 'seconds', 'resolution', 'aspect_ratio', 'negative_prompt', 'enable_audio',
+  ]
+  return [full.description, '', ...names.map(name => `${name} 参数：${properties[name]?.description ?? ''}`)].join('\n')
 }
 
 /** 宿主 tools 服务里本工具用到的那一个方法。 */
@@ -955,9 +1048,10 @@ export interface ToolsServiceLike {
 export function registerWorkBuddyVideoTool(
   tools: ToolsServiceLike,
   deps: VideoToolDeps,
+  options: VideoToolOptions = {},
 ): (() => void) | undefined {
   try {
-    return tools.register(createVideoTool(deps))
+    return tools.register(createVideoTool(deps, options))
   } catch (error: unknown) {
     deps.logger.warn(
       `dsh-connect-workbuddy: 注册 ${WORKBUDDY_VIDEO_TOOL_NAME} 失败: `
