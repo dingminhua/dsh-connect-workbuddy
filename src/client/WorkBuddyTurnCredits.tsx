@@ -73,6 +73,7 @@ function TurnCreditReading({ messageId, useChat, t }: FooterProps & Required<Pic
     if (nodes === undefined) return undefined
     const credits = turnCreditsForMessage(nodes, messageId)
     if (credits?.amount === undefined) return undefined
+    if (credits.amount === 0) return t('row.footerCreditsZeroReported')
     const amount = credits.amount > 0 && credits.amount < 0.001 ? '<0.001' : creditFormat.format(credits.amount)
     return t(credits.incomplete ? 'row.footerCreditsPartial' : 'row.footerCredits', { amount })
   })
