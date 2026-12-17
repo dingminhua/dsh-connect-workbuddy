@@ -496,6 +496,15 @@ export interface WorkBuddyRegionState {
    */
   showNewModelsInMainUi?: boolean
   /**
+   * Whether the local credit ledger records daily snapshots (opt-IN).
+   *
+   * Absent means OFF: writing a ledger is a new local side effect, and a config
+   * that predates this switch must keep behaving exactly as before (no file is
+   * created). Only an explicit `true` starts recording. The statistics tab
+   * stays readable either way — it is a READ of whatever is already on disk.
+   */
+  creditLedger?: boolean
+  /**
    * Whether the model may call the image-generation tool here (opt-IN).
    *
    * The only switch in this interface where an ABSENT value means OFF. Every
@@ -1262,6 +1271,14 @@ const regionStateConfig = z.object({
     'Show the "· N 新模型" segment (and the per-row "新" mark) in the composer. '
     + '"New" means first seen BY THIS MACHINE, not newly listed upstream — on a fresh '
     + 'install that is the whole roster. Off by default.',
+  ),
+  /**
+   * Opt-IN, absent/false writes no ledger file. See `WorkBuddyRegionState.creditLedger`.
+   */
+  creditLedger: z.boolean().default(false).description(
+    'Record a local daily credit snapshot for this region (opt-in, off by default). '
+    + 'Read-only statistics; no account id, token or upstream response is stored. '
+    + 'Kept for at most 60 days in ~/.dsh/.workbuddy-ledger.<region>.json.',
   ),
   creditPosition: z.union([z.const('composer'), z.const('stats')]).default('composer').description('Where the credit readout sits: "composer" = the composer tool row (default), "stats" = the ambient row below the composer card, next to the shell\'s own token pills. Choose "stats" if another plugin occupies the composer row.'),
   lastCatalog: z.array(modelConfig).default([]),
@@ -3824,7 +3841,13 @@ export function apply(ctx: Context, config: Config): void {
      * an extra upstream request, and never from this read-only route.
      */
     readLedger: region => readLedger(region),
-    recordLedger: (region, snapshot) => writeLedgerDay(region, snapshot),
+    // Opt-IN: a config predating `creditLedger` must write no file at all. The
+    // gate lives HERE (the host assembly) rather than in web-status: the card
+    // keeps calling the same dep, and a build without ledger support stays
+    // untouched. The read side is NOT gated — already-recorded days stay visible.
+    recordLedger: (region, snapshot) => regionStateOf(current(), region).creditLedger === true
+      ? writeLedgerDay(region, snapshot)
+      : Promise.resolve(),
     displayModels: region => displayModels(current(), region),
     // Issue #320: the running per-turn credit total for this region.
     turnCredits: region => turnCreditsByRegion[region],
