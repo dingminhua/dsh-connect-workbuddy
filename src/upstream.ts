@@ -7358,7 +7358,12 @@ export class WorkBuddyUpstreamClient {
     for (const raw of rawAccounts) {
       if (typeof raw !== 'object' || raw === null) continue
       const account = raw as Record<string, unknown>
-      // ONLY `credits` UNITS ARE MODEL CREDITS (issue #427).
+      // ONLY credit-unit packages are model credits (issue #427), and the
+      // upstream spells that unit two ways: `credits` (CN plans) and the
+      // singular `credit` (international Bonus Pack). Treating only the
+      // plural as credits dropped every international Bonus Pack in 5.40.2
+      // and left only the exhausted Free Plan row, so the card showed 0
+      // (issue #441).
       //
       // The same billing response also carries a monthly "cloud service
       // resource point" package (`CapacityUnit: "point"`, historically
@@ -7378,7 +7383,8 @@ export class WorkBuddyUpstreamClient {
       // behaviour (issue #427's explicit compatibility rule).
       const unitRaw = account['CapacityUnit']
       const hasUnit = typeof unitRaw === 'string' && unitRaw.trim() !== ''
-      const isCreditsUnit = hasUnit && (unitRaw as string).trim().toLowerCase() === 'credits'
+      const unit = hasUnit ? (unitRaw as string).trim().toLowerCase() : ''
+      const isCreditsUnit = unit === 'credits' || unit === 'credit'
       const subProductRaw = account['SubProductCode']
       const isResourcePointsSubProduct = typeof subProductRaw === 'string'
         && subProductRaw.trim().toLowerCase().includes('resource_points')
