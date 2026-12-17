@@ -507,7 +507,7 @@ export const en = {
   // comes first — stated in days here because that is what a user can reason
   // about, and the ratio only matters for a token that is not 28 days long.
   'row.poolRefreshCredentials': 'Refresh credentials close to expiry',
-  'row.poolRefreshCredentialsHint': 'On: while a pooled sign-in is within 5 days of expiry, or within a quarter of its own lifetime (whichever comes first), it is refreshed ahead of time both by the background pass and whenever the account is used. Nothing due means no request. Off: nothing is refreshed early; once a sign-in has actually expired, it is refreshed on demand the next time it is used.',
+  'row.poolRefreshCredentialsHint': 'On: while a pooled sign-in is within 5 days of expiry, or within a quarter of its own lifetime (whichever comes first), it is refreshed ahead of time both by the background pass and whenever the account is used. Nothing due means no request. Off: nothing is refreshed early; once a sign-in has actually expired (or its expiry is unknown), it is refreshed on demand the next time it is used.',
   // Growth center (issue #286) — both switches opt-in, both regions.
   'row.poolGrowthRedeem': 'Redeem growth rewards automatically',
   'row.poolGrowthRedeemHint': 'On: once a day the plugin redeems any streak tier the gateway marks available, for each pooled account. Locked tiers are skipped, so repeat runs write nothing. Available in both regions.',
@@ -1376,7 +1376,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 「登录」而不是「凭据」：卡片其他地方（「登录有效期至」「它保留自己的登录
   // 状态」）就是这么称呼这件事的，用户更能直接想到过期会发生什么。
   'row.poolRefreshCredentials': '自动刷新即将过期的登录',
-  'row.poolRefreshCredentialsHint': '开启：池内账号的登录距到期不足 5 天、或不足自身寿命四分之一（取更早者）时，后台轮次与使用该账号时都会提前刷新它；没有需要刷新的账号时不发请求。关闭：不会提前刷新任何登录；登录真正过期后，下次使用时才按需刷新一次。',
+  'row.poolRefreshCredentialsHint': '开启：池内账号的登录距到期不足 5 天、或不足自身寿命四分之一（取更早者）时，后台轮次与使用该账号时都会提前刷新它；没有需要刷新的账号时不发请求。关闭：不会提前刷新任何登录；登录真正过期（或到期时间未知）后，下次使用时才按需刷新一次。',
   // 成长中心（issue #286）：两个开关均默认关闭，两个区都可用。
   'row.poolGrowthRedeem': '自动兑换成长奖励',
   'row.poolGrowthRedeemHint': '开启：插件每天为池内每个账号兑换上游标记为可领的连签档位，已锁的档位跳过，因此重复运行不会重复写。国内版与国际版均可用。',

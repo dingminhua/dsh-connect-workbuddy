@@ -2500,16 +2500,17 @@ export interface WorkBuddyWebPool {
   /** Auto-light "active today" via ACP (issue #286). Absent means OFF. */
   growthActivity?: boolean
   /**
-   * Whether the plugin renews pooled credentials near expiry by itself.
+   * Whether the plugin refreshes pooled logins EARLY while they are close to
+   * expiring. Opt-OUT: absent means ON.
    *
-   * Opt-OUT: absent means ON. A deliberate departure from the three switches
-   * above, all of which default off — the difference is what it costs. A pass
-   * with nothing due is a local read, sends no upstream request, never spends
-   * credit, and never changes which account serves a request.
-   *
-   * A PEER of those three rather than a sub-option of any: it covers every pool
-   * member (consumer and enterprise alike) and runs on its own clock, so it keeps
-   * working on days when the rewards were already settled.
+   * A deliberate departure from the three opt-in switches above because a pass
+   * with nothing due is a local read: no upstream request, no credit spent, and
+   * no change to which account serves a request. It covers every pool member
+   * (consumer and enterprise alike) in the background pass and on every
+   * use-driven hand-out. When `false`, still-valid credentials inside the
+   * window are handed out unchanged; only a credential that is already expired
+   * (or whose expiry is unknown) is refreshed on demand the next time it is
+   * needed.
    */
   refreshCredentials?: boolean
   /**

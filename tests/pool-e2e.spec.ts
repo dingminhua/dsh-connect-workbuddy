@@ -1401,6 +1401,55 @@ describe('the credential renewal switch is projected from the real Host', () => 
       globalThis.fetch = realFetch
     }
   })
+
+  it('reads the region switch live through real apply wiring: OFF skips early refresh, ON triggers it', async () => {
+    const authFile = await writeAuthFixture(root)
+    const accountId = await discoverAccountId(authFile)
+    // writeAuthFixture has one day left on its token, i.e. inside the default
+    // 5-day early-refresh window. The next hand-out must respect the switch.
+    let refreshCalls = 0
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (url: unknown) => {
+      const text = String(url)
+      if (text.includes('/v2/plugin/auth/token/refresh')) {
+        refreshCalls += 1
+        return new Response(JSON.stringify({
+          code: 0,
+          data: {
+            accessToken: 'token-refreshed',
+            refreshToken: 'refresh-refreshed',
+            expiresIn: 2_419_200,
+            refreshExpiresIn: 2_591_999,
+          },
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ code: 0, data: {} }), { status: 200 })
+    }) as typeof fetch
+    try {
+      await mount({
+        authFile,
+        regions: {
+          cn: {
+            enabled: true,
+            pool: { enabled: true, memberAccountIds: [accountId], refreshCredentials: false },
+          },
+        },
+      })
+      const before = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
+      expect(before.status).toBe(200)
+      expect(refreshCalls, 'with the region switch OFF no on-use path may refresh early').toBe(0)
+
+      // Flip the live config the way the settings layer does, without remounting.
+      const region = (liveConfig['regions'] as { cn: { pool: Record<string, unknown> } }).cn
+      region.pool['refreshCredentials'] = true
+      ;(context as unknown as { emit(name: string): void }).emit('loader/volatile-update')
+      const after = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
+      expect(after.status).toBe(200)
+      expect(refreshCalls, 'with the region switch ON a use-driven in-window hand-out refreshes').toBeGreaterThan(0)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
 })
 
 /**
