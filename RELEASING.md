@@ -101,6 +101,7 @@ git -C ../deepseek-harness tag -l 'dsh-v0.4.*'
 - [ ] `pnpm-workspace.yaml` 的 `overrides` 整块指向同一条宿主线，**没有逐包挑版本**残留
 - [ ] 上界仍是 `<0.4.0-0`；0.3.0-rc.1 已在真机复核（peer / React 19 / `SlotCore ./client` / pi-ai 1.9），下一线 0.4 未复核，不得只改数字
 - [ ] 上界带 `-0` 后缀（写成 `<0.4.0` 等于不挡：DSH 至今全部 tag 都是预发布，围栏会静默失效）
+- [ ] 宿主共享包（至少 `@deepseek-ai/schemastery`）不得出现在 `dependencies` / `optionalDependencies`；只保留 peer + devDependency，避免 profile 副本遮蔽宿主（#447）
 - [ ] 两条 README 的「受支持的宿主范围」表与 `package.json` 三者一致
 - [ ] 若本次放宽了上界，已在 `CHANGELOG.md` 说明**依据**（哪些包、如何复核），而不是只写「支持新版本」
 - [ ] **pi-ai 与宿主同批升级**：`dsh-llm-pi-ai` 的 `@earendil-works/pi-ai` 依赖是精确下限（0.3.0-rc.1 为 `^1.9.0`），把 pi-ai 单独留在旧代会因 `providers/all` 缺导出而**启动失败**，不是类型问题
