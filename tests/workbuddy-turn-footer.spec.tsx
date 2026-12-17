@@ -43,7 +43,7 @@ it('renders zero, partial settlement and sub-thousandth credits without inventin
     reply('missing', 5, null),
   ]
   expect(footer('history', nodes)).toBe('')
-  expect(footer('free', nodes)).toContain('本轮消耗 0 积分')
+  expect(footer('free', nodes)).toContain('上游报告 0 积分（实际扣费未确认）')
   expect(footer('settled', nodes)).toContain('本轮已报 0.01 积分')
   expect(footer('small', nodes)).toContain('本轮消耗 &lt;0.001 积分')
   expect(footer('missing', nodes)).toBe('')
