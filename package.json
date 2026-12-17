@@ -35,9 +35,6 @@
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
-  "dependencies": {
-    "@deepseek-ai/schemastery": "3.20.0"
-  },
   "files": [
     "lib",
     "native",
