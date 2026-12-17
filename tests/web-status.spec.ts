@@ -227,6 +227,39 @@ describe('workBuddyWebStatus', () => {
     expect(status.accounts).toHaveLength(2)
   })
 
+  it('projects the saved refreshCredentials switch into the pool block, including false', async () => {
+    // THE SAVE-SNAP-BACK REGRESSION. The card reads
+    // `pool?.refreshCredentials !== false`; when this projection omitted the
+    // field, a saved false looked exactly like the opt-out default true, so the
+    // switch visually sprang back to ON after Save even though the setting had
+    // landed on disk. The wire must carry `false` explicitly.
+    const poolFor = (refreshCredentials?: boolean) => ({
+      preferences: () => ({
+        enabled: true,
+        targetModelId: '',
+        memberAccountIds: [],
+        orderAccountIds: [],
+        ...refreshCredentials === undefined ? {} : { refreshCredentials },
+      }),
+      members: async () => [],
+      catalog: () => [],
+    }) as never
+
+    const off = await workBuddyWebStatus(deps({ pool: poolFor(false) }), 'cn')
+    if (off.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    expect(off.pool?.refreshCredentials, 'a saved OFF must reach the card as false').toBe(false)
+
+    const on = await workBuddyWebStatus(deps({ pool: poolFor(true) }), 'global')
+    if (on.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    expect(on.pool?.refreshCredentials).toBe(true)
+
+    // The field is optional on the deps contract; an older Host that does not
+    // supply it still reads as the schema default (ON).
+    const legacy = await workBuddyWebStatus(deps({ pool: poolFor(undefined) }), 'cn')
+    if (legacy.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    expect(legacy.pool?.refreshCredentials).toBe(true)
+  })
+
   it('reports signed-out with an empty list when no credential file exists at all', async () => {
     const status = await workBuddyWebStatus(deps({
       store: () => ({

@@ -663,6 +663,13 @@ export interface WorkBuddyPoolDeps {
     growthRedeem?: boolean
     /** Auto-light "active today" via ACP (issue #286, opt-in, both regions). */
     growthActivity?: boolean
+    /**
+     * Whether the plugin refreshes this region's logins early while they are close
+     * to expiring (opt-out). Optional on the contract so a caller that predates the
+     * setting satisfies this interface; its absence reads as ON, matching the
+     * schema's `default(true)`.
+     */
+    refreshCredentials?: boolean
   }
   /** One region's CHECKED accounts, plus their credits and last measurements. */
   members(region: WorkBuddyRegion): Promise<readonly WorkBuddyPoolMember[]>
@@ -2042,6 +2049,11 @@ async function workBuddyWebPool(
     ...preferences.autoCheckin !== true ? {} : { autoCheckin: true },
     ...preferences.growthRedeem !== true ? {} : { growthRedeem: true },
     ...preferences.growthActivity !== true ? {} : { growthActivity: true },
+    // EXPLICIT `false` MUST REACH THE CARD. The card reads
+    // `pool?.refreshCredentials !== false`, so omitting this field made a saved
+    // "off" look like the default ON and the switch snapped back after Save.
+    // Absent on an older Host still reads as ON on the card, matching opt-out.
+    refreshCredentials: preferences.refreshCredentials !== false,
     // Only when the runner has something to say. An object full of zeroes would
     // make "nothing has run" indistinguishable from "ran and found nothing to
     // do", and the card renders those differently.

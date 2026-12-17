@@ -501,13 +501,13 @@ export const en = {
   'row.poolAutoCheckin': 'Check in automatically each day',
   'row.poolAutoCheckinHint': 'On: the plugin claims the daily check-in for the accounts checked into this pool, once a day, in the background. It reads first and never re-claims an account already checked in, so a restart cannot double-claim. Off: nothing runs until you press the button. A missed day resets the streak.',
   // A peer of the switches around it, so the copy names what it does rather than
-  // its relation to check-in: it renews EVERY pooled account, consumer and
-  // enterprise alike, and it keeps running on days when the rewards are settled.
+  // its relation to check-in: the background pass renews every pooled account,
+  // while the on-use gate covers every account in the region (pool member or not).
   // The margin is 5 days OR a quarter of the token's own lifetime, whichever
   // comes first — stated in days here because that is what a user can reason
   // about, and the ratio only matters for a token that is not 28 days long.
   'row.poolRefreshCredentials': 'Refresh credentials close to expiry',
-  'row.poolRefreshCredentialsHint': 'On: a background pass refreshes any pooled sign-in within 5 days of expiry, or within a quarter of its own lifetime when that comes first. Nothing due means no request.',
+  'row.poolRefreshCredentialsHint': 'On: while a sign-in in this region is within 5 days of expiry, or within a quarter of its own lifetime (whichever comes first), it is refreshed ahead of time whenever used; the background pass checks pool members. Nothing due means no request. Off: nothing in this region is refreshed early; once a sign-in has actually expired (or its expiry is unknown), it is refreshed on demand the next time it is used.',
   // Growth center (issue #286) — both switches opt-in, both regions.
   'row.poolGrowthRedeem': 'Redeem growth rewards automatically',
   'row.poolGrowthRedeemHint': 'On: once a day the plugin redeems any streak tier the gateway marks available, for each pooled account. Locked tiers are skipped, so repeat runs write nothing. Available in both regions.',
@@ -1376,7 +1376,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 「登录」而不是「凭据」：卡片其他地方（「登录有效期至」「它保留自己的登录
   // 状态」）就是这么称呼这件事的，用户更能直接想到过期会发生什么。
   'row.poolRefreshCredentials': '自动刷新即将过期的登录',
-  'row.poolRefreshCredentialsHint': '开启：后台轮次会刷新池内距到期不足 5 天、或不足自身寿命四分之一的登录凭据（取更早者）。没有需要刷新的账号时不发请求。',
+  'row.poolRefreshCredentialsHint': '开启：该区账号的登录距到期不足 5 天、或不足自身寿命四分之一（取更早者）时，使用该账号会提前刷新；后台轮次只检查池成员。没有需要刷新的账号时不发请求。关闭：该区不会提前刷新任何登录；登录真正过期（或到期时间未知）后，下次使用时才按需刷新一次。',
   // 成长中心（issue #286）：两个开关均默认关闭，两个区都可用。
   'row.poolGrowthRedeem': '自动兑换成长奖励',
   'row.poolGrowthRedeemHint': '开启：插件每天为池内每个账号兑换上游标记为可领的连签档位，已锁的档位跳过，因此重复运行不会重复写。国内版与国际版均可用。',
