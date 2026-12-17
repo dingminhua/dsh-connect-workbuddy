@@ -12,9 +12,11 @@ import { run } from '../src/bin.ts'
 const DAY = 24 * 60 * 60 * 1000
 let root: string
 let previousAuthFile: string | undefined
+let previousDshHome: string | undefined
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'wb-cli-status-'))
+  previousDshHome = process.env.DSH_HOME
   process.env.DSH_HOME = root
   previousAuthFile = process.env.WORKBUDDY_AUTH_FILE
 })
@@ -23,7 +25,11 @@ afterEach(async () => {
   vi.unstubAllGlobals()
   if (previousAuthFile === undefined) delete process.env.WORKBUDDY_AUTH_FILE
   else process.env.WORKBUDDY_AUTH_FILE = previousAuthFile
-  await rm(root, { recursive: true, force: true })
+  if (previousDshHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = previousDshHome
+  // The store's fire-and-forget vault sync can still be finishing when the
+  // command returns; retry removal so CI does not fail with ENOTEMPTY.
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 describe('CLI status does not early-refresh a valid desktop credential', () => {
