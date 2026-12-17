@@ -5148,7 +5148,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                         region={activeRegion}
                         t={t}
                         fetcher={(url, init) => fetch(url, init)}
-                        disabled={!signedIn}
+                        disabled={!signedIn || !creditLedgerOn(activeRegion)}
                       />
                     </>
                   : null}

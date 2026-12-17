@@ -160,6 +160,7 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
         .dsm-workbuddy-ledger-expiries-list{margin:0;padding-left:18px;color:var(--dsw-alias-label-secondary,#c6c9d0);font-size:12px;line-height:19px;font-variant-numeric:tabular-nums}
         .dsm-workbuddy-ledger-expiries-empty{margin:0;color:var(--dsw-alias-label-tertiary,#999);font-size:12px;line-height:18px}
         .dsm-workbuddy-ledger-empty{margin:0;padding:12px;border:1px dashed var(--dsw-alias-border-l2,#36373b);border-radius:10px;color:var(--dsw-alias-label-tertiary,#999)}
+        .dsm-workbuddy-ledger-disabled{margin:0;padding:12px;border:1px dashed var(--dsw-alias-border-l2,#36373b);border-radius:10px;color:var(--dsw-alias-label-tertiary,#999)}
         .dsm-workbuddy-ledger-error{margin:0;color:var(--dsw-alias-state-error-primary,#ef4444);white-space:pre-line}
         .dsm-workbuddy-ledger-table-wrap{border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;overflow:auto;background:var(--dsw-alias-bg-layer-2,#232529)}
         .dsm-workbuddy-ledger-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
@@ -181,6 +182,9 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
           {t('row.ledgerRefresh')}
         </button>
       </div>
+      {disabled
+        ? <p className="dsm-workbuddy-ledger-disabled">{t('row.ledgerDisabledHint')}</p>
+        : null}
       {error !== undefined
         ? <p className="dsm-workbuddy-ledger-error" role="alert">{t('row.ledgerError', { message: error })}</p>
         : null}

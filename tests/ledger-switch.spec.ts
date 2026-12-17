@@ -55,3 +55,18 @@ describe('the statistics tab renders a working switch', () => {
     expect(hostDepsSource).toContain('creditLedgerEnabled: region => regionStateOf(current(), region).creditLedger === true')
   })
 })
+
+describe('turning the switch off hides the statistics without deleting them', () => {
+  it('the panel is disabled when the ledger is off, and shows a re-enable hint', () => {
+    expect(cardSource).toContain('disabled={!signedIn || !creditLedgerOn(activeRegion)}')
+    const panelSource = readFileSync(
+      fileURLToPath(new URL('../src/client/WorkBuddyLedgerPanel.tsx', import.meta.url)),
+      'utf8',
+    )
+    // Disabled clears `answer` and skips the fetch (see the effect's early
+    // return), so no old rows render; the hint tells the user the data is kept.
+    expect(panelSource).toContain('if (disabled) {')
+    expect(panelSource).toContain('setAnswer(undefined)')
+    expect(panelSource).toContain("{disabled\n        ? <p className=\"dsm-workbuddy-ledger-disabled\">")
+  })
+})
