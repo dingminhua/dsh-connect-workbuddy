@@ -1,8 +1,9 @@
 /**
  * `workbuddy-draw-video` 运行时 skill：承载视频工具的完整说明书。
  *
- * 与 `image-skill.ts` 同一机制：skills 服务可用时把完整规则注册成 runtime
- * skill，工具 schema 只留精简入口；缺席或失败时由调用方回退完整 description。
+ * 与 `image-skill.ts` 同一机制：仅在部署方显式开启 `runtimeSkillGuides` 且
+ * skills 注册成功时把完整规则注册成 runtime skill，工具 schema 只留精简入口；
+ * 开关关闭、服务缺席或注册失败时由调用方保留完整 description。
  *
  * @module dsh-connect-workbuddy/video-skill
  */

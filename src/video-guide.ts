@@ -1,9 +1,9 @@
 /**
  * `workbuddy-draw-video` 运行时 skill 的正文（去重压缩版）。
  *
- * 旧版完整 description 与十二个参数说明保留在 `video-tool.ts`，作为没有
- * skills 服务时的回退；这里合并两处重复的模式、参数与限制说明，保留全部
- * 规范性规则。
+ * 旧版完整 description 与十二个参数说明保留在 `video-tool.ts`；未开启
+ * `runtimeSkillGuides`、skills 服务缺席或注册失败时工具保留完整 description。
+ * 开启能力开关后这里合并两处重复的模式、参数与限制说明，保留全部规范性规则。
  *
  * @module dsh-connect-workbuddy/video-guide
  */

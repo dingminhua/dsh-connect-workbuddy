@@ -50,7 +50,8 @@ export const WORKBUDDY_IMAGE_TOOL_NAME = 'workbuddy_draw_image'
  * 承载完整说明书的运行时 skill 名字。
  *
  * 工具 schema 每次请求都会发给模型，而这 7106 字符的规则只在真正画图时才用得上；
- * 插件把规则注册成 DSH runtime skill，工具 description 只留入口与关键护栏。
+ * 显式开启 `runtimeSkillGuides` 且 skills 注册成功时，插件把规则注册成 DSH
+ * runtime skill，工具 description 只留入口与关键护栏；默认关闭时保留完整说明。
  */
 export const WORKBUDDY_IMAGE_SKILL_NAME = 'workbuddy-draw-image'
 
@@ -103,8 +104,9 @@ export interface ImageToolOptions {
    * true：工具 schema 使用精简 description 与精简参数说明，完整说明书由插件
    * 注册的 `workbuddy-draw-image` 运行时 skill 承载。
    *
-   * false 或缺省：保留旧版的完整说明书。没有 skills 服务的旧宿主或 skill
-   * 注册失败时走这条路，模型仍能读到全部规则；现代宿主走精简路径。
+   * false 或缺省：保留旧版的完整说明书。顶层能力开关 `runtimeSkillGuides`
+   * 关闭（默认）、skills 服务缺席、注册失败或被卸载时走这条路，模型仍能读到
+   * 全部规则；只有部署方显式开启能力开关且注册成功时才走精简路径。
    */
   readonly guideInSkill?: boolean
 }
@@ -975,8 +977,8 @@ export function createImageTool(deps: ImageToolDeps, options: ImageToolOptions =
   const definition: ImageToolDefinition = {
     name: WORKBUDDY_IMAGE_TOOL_NAME,
     description:
-      // 分段用 \n：这是完整说明书（skill 正文 / 无 skills 服务时的工具描述），
-      // 挤成一整段时尺寸规则会被淹掉。精简模式见函数末尾的替换分支。
+      // 分段用 \n：这是完整说明书（未启用 runtimeSkillGuides 或 skills 不可用
+      // 时的工具描述），挤成一整段时尺寸规则会被淹掉。精简模式见函数末尾的替换分支。
       '用 WorkBuddy 生图或改图：一次调用只出一张图，要几张就调几次，每张单独计费。'
       + '本工具没有 seed、不存历史、不能重放：同一段 prompt 重调不保证张张一样。'
       + '所以先判一件事，跟要几张无关——用户要的是「一样」还是「不同」：'
@@ -1388,8 +1390,9 @@ function slimImageToolParameters(): Record<string, unknown> {
 /**
  * 运行时 skill 的正文：去重压缩版（见 `image-guide.ts`）。
  *
- * 旧版完整 description 仍保留在完整模式定义里，只在没有 `skills` 服务的旧
- * 宿主或 skill 注册失败时作为回退；`skill` 按需加载的是这份去重后的正文。
+ * 旧版完整 description 仍保留在完整模式定义里，在 `runtimeSkillGuides` 关闭、
+ * skills 服务缺席、注册失败或被卸载时作为回退；宿主提供的 skill 加载工具读取
+ * 的是这份去重后的正文。
  */
 export function workBuddyImageGuide(): string {
   return WORKBUDDY_IMAGE_SKILL_GUIDE

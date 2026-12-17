@@ -2,9 +2,10 @@
  * `workbuddy-draw-image` 运行时 skill：承载生图工具的完整说明书。
  *
  * 工具 schema 每次请求都会发给模型，而 7106 字符的规则只在真正画图时才用得上。
- * 宿主的 skills 服务可用时，插件把完整规则注册成 runtime skill，工具 description
- * 只留入口与关键护栏；模型需要画图时再通过 `skill` 工具按需加载全文。skills
- * 服务缺席或注册失败时由调用方回退到完整 description，旧宿主行为不变。
+ * 部署方显式开启 `runtimeSkillGuides` 且宿主 skills 服务注册成功时，插件才把完整
+ * 规则注册成 runtime skill，工具 description 只留入口与关键护栏；模型需要画图时
+ * 再由宿主提供的 skill 加载工具读取全文。开关默认关闭，skills 服务缺席或注册
+ * 失败时由调用方保留完整 description，旧宿主行为不变。
  *
  * @module dsh-connect-workbuddy/image-skill
  */

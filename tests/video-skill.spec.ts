@@ -205,7 +205,6 @@ class MemorySettings extends Service {
 
 class FakeTools extends Service {
   readonly registered = new Map<string, { name: string; description: string; parameters: Record<string, unknown> }>()
-  skillLoaderPresent = true
   constructor(ctx: Context) { super(ctx, 'tools') }
   register(definition: unknown): () => void {
     const tool = definition as { name: string; description: string; parameters: Record<string, unknown> }
@@ -213,14 +212,6 @@ class FakeTools extends Service {
     return () => {
       if (this.registered.get(tool.name) === tool) this.registered.delete(tool.name)
     }
-  }
-  get(name: string): unknown {
-    if (name === 'skill') return this.skillLoaderPresent ? { name: 'skill', execute: async () => undefined } : undefined
-    return this.registered.get(name)
-  }
-  setSkillLoaderPresent(present: boolean): void {
-    this.skillLoaderPresent = present
-    ;(this.ctx as unknown as { emit(name: string): void }).emit('tools/change')
   }
 }
 
@@ -271,6 +262,7 @@ describe('视频工具 apply 接线（真实 Cordis Context）', () => {
     const skills = ctx.get('skills') as unknown as FakeSkills
     liveConfig = {
       authFile,
+      runtimeSkillGuides: true,
       regions: { cn: { enabled: true, imageToolEnabled: true, videoToolEnabled: true } },
     }
     WorkBuddy.apply(ctx, liveConfig as WorkBuddy.Config)
@@ -306,7 +298,7 @@ describe('视频工具 apply 接线（真实 Cordis Context）', () => {
     await ctx.plugin(MemorySettings)
     await ctx.plugin(FakeTools)
     const tools = ctx.get('tools') as unknown as FakeTools
-    liveConfig = { authFile, regions: { cn: { enabled: true, videoToolEnabled: true } } }
+    liveConfig = { authFile, runtimeSkillGuides: true, regions: { cn: { enabled: true, videoToolEnabled: true } } }
     WorkBuddy.apply(ctx, liveConfig as WorkBuddy.Config)
 
     await expect.poll(() => tools.registered.get(WORKBUDDY_VIDEO_TOOL_NAME)?.description)
@@ -320,7 +312,7 @@ describe('视频工具 apply 接线（真实 Cordis Context）', () => {
     expect(skills.registered.get(WORKBUDDY_VIDEO_SKILL_NAME)?.content).toContain('十二个参数')
   })
 
-  it('skills 存在但 skill 加载工具缺失时视频工具保留完整描述，加载工具出现后再切精简', async () => {
+  it('视频工具默认保留完整描述，runtimeSkillGuides 实时开启/关闭会在两种形态间切换', async () => {
     const authFile = await cnOnlyAuthFile()
     const ctx = new Context()
     liveContext = ctx
@@ -330,21 +322,23 @@ describe('视频工具 apply 接线（真实 Cordis Context）', () => {
     await ctx.plugin(FakeSkills)
     const tools = ctx.get('tools') as unknown as FakeTools
     const skills = ctx.get('skills') as unknown as FakeSkills
-    tools.skillLoaderPresent = false
     liveConfig = { authFile, regions: { cn: { enabled: true, videoToolEnabled: true } } }
     WorkBuddy.apply(ctx, liveConfig as WorkBuddy.Config)
 
-    await expect.poll(() => skills.registered.has(WORKBUDDY_VIDEO_SKILL_NAME)).toBe(true)
-    expect(skills.registered.get(WORKBUDDY_VIDEO_SKILL_NAME)?.content).toContain('十二个参数')
-    expect(tools.registered.get(WORKBUDDY_VIDEO_TOOL_NAME)?.description).toContain('十二个参数')
+    await expect.poll(() => tools.registered.get(WORKBUDDY_VIDEO_TOOL_NAME)?.description).toContain('十二个参数')
+    expect(skills.registered.has(WORKBUDDY_VIDEO_SKILL_NAME), 'capability OFF registers no runtime skill').toBe(false)
 
-    tools.setSkillLoaderPresent(true)
+    liveConfig.runtimeSkillGuides = true
+    ;(ctx as unknown as { emit(name: string): void }).emit('loader/volatile-update')
     await expect.poll(() => tools.registered.get(WORKBUDDY_VIDEO_TOOL_NAME)?.description)
       .toBe(WORKBUDDY_VIDEO_SLIM_DESCRIPTION)
+    expect(skills.registered.get(WORKBUDDY_VIDEO_SKILL_NAME)?.content).toContain('十二个参数')
 
-    tools.setSkillLoaderPresent(false)
+    liveConfig.runtimeSkillGuides = false
+    ;(ctx as unknown as { emit(name: string): void }).emit('loader/volatile-update')
     await expect.poll(() => tools.registered.get(WORKBUDDY_VIDEO_TOOL_NAME)?.description)
       .toContain('十二个参数')
     expect(tools.registered.get(WORKBUDDY_VIDEO_TOOL_NAME)?.description.length).toBeGreaterThan(700)
+    expect(skills.registered.has(WORKBUDDY_VIDEO_SKILL_NAME), 'turning the capability OFF withdraws the skill').toBe(false)
   })
 })

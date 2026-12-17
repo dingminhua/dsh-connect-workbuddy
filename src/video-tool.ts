@@ -56,8 +56,9 @@ export const WORKBUDDY_VIDEO_TOOL_NAME = 'workbuddy_draw_video'
  * 承载完整说明书的运行时 skill 名字。
  *
  * 视频工具有 12 个参数，整份 schema 每次请求都会发给模型（DSH 估算约 766
- * tokens），而完整规则只在真正生成视频时才用得上；插件把规则注册成 runtime
- * skill，工具 description 与参数说明只留精简入口。
+ * tokens），而完整规则只在真正生成视频时才用得上；显式开启
+ * `runtimeSkillGuides` 且 skills 注册成功时，插件把规则注册成 runtime skill，
+ * 工具 description 与参数说明只留精简入口；默认关闭时保留完整说明。
  */
 export const WORKBUDDY_VIDEO_SKILL_NAME = 'workbuddy-draw-video'
 
@@ -132,8 +133,9 @@ export interface VideoToolOptions {
    * true：工具 schema 使用精简 description 与精简参数说明，完整说明书由插件
    * 注册的 `workbuddy-draw-video` 运行时 skill 承载。
    *
-   * false 或缺省：保留旧版的完整说明书。没有 skills 服务的旧宿主或 skill
-   * 注册失败时走这条路，模型仍能读到全部规则；现代宿主走精简路径。
+   * false 或缺省：保留旧版的完整说明书。顶层能力开关 `runtimeSkillGuides`
+   * 关闭（默认）、skills 服务缺席、注册失败或被卸载时走这条路，模型仍能读到
+   * 全部规则；只有部署方显式开启能力开关且注册成功时才走精简路径。
    */
   readonly guideInSkill?: boolean
 }
@@ -1024,8 +1026,9 @@ function slimVideoToolParameters(): Record<string, unknown> {
 /**
  * 运行时 skill 的正文：去重压缩版（见 `video-guide.ts`）。
  *
- * 旧版完整 description 仍保留在完整模式定义里，只在没有 `skills` 服务的旧
- * 宿主或 skill 注册失败时作为回退；`skill` 按需加载的是这份去重后的正文。
+ * 旧版完整 description 仍保留在完整模式定义里，在 `runtimeSkillGuides` 关闭、
+ * skills 服务缺席、注册失败或被卸载时作为回退；宿主提供的 skill 加载工具读取
+ * 的是这份去重后的正文。
  */
 export function workBuddyVideoGuide(): string {
   return WORKBUDDY_VIDEO_SKILL_GUIDE
