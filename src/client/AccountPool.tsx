@@ -127,11 +127,13 @@ export interface PoolPreferences {
   /** Auto-light "active today" via ACP (issue #286). Draft, opt-in. */
   growthActivity: boolean
   /**
-   * Refresh credentials near expiry on a background pass. Draft, opt-OUT.
+   * Refresh pooled logins EARLY while they are close to expiring. Draft, opt-OUT.
    *
    * A peer of the three reward switches, not a sub-option of check-in: it covers
    * every pool member (consumer and enterprise alike) and runs on its own clock,
-   * so it keeps working on days when the rewards were already settled.
+   * so it keeps working on days when the rewards were already settled. Off stops
+   * early renewal on every path in this region; an already-expired login is still
+   * refreshed on demand the next time it is used.
    */
   refreshCredentials: boolean
   /**
@@ -1638,8 +1640,11 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       // account has no check-in — that is exactly what `enterprise` in the auth
       // store means), while renewal is about keeping a credential sendable, which
       // every pool member needs. Its own clock, so it also keeps running on days
-      // when every reward was already settled. Same DOM shape and the same
-      // "draft until Save" rule keep the four switches one visual family.
+      // when every reward was already settled. Off disables EARLY refresh on
+      // every path of this region (the background pass and use-driven hand-outs
+      // alike); a truly expired login still refreshes on demand when next used.
+      // Same DOM shape and the same "draft until Save" rule keep the four
+      // switches one visual family.
       h('div', { className: 'dsm-workbuddy-pool-auto-checkin' },
         h('div', { className: 'dsm-workbuddy-pool-switchrow' },
           h('label', { className: 'sw' },

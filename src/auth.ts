@@ -209,6 +209,17 @@ export interface WorkBuddyStoreOptions {
    */
   refreshMarginMs?: number
   /**
+   * Whether this store may refresh a STILL-VALID credential inside the
+   * early-refresh window (the region's "自动刷新即将过期的登录" switch).
+   *
+   * Read live on every credential hand-out, so flipping the switch takes effect
+   * immediately. Defaults to true (the switch is opt-out), matching the config
+   * schema. With the switch off, a credential inside the margin is returned
+   * as-is and only an ALREADY EXPIRED one is refreshed on demand: the switch
+   * turns off early renewal, not the recovery of an expired login.
+   */
+  earlyRefreshEnabled?: () => boolean
+  /**
    * Resolves the desktop app's at-rest field key, used to open documents whose
    * token fields are encrypted (Windows builds). Defaults to asking the
    * installed app; injectable so the encrypted path is testable.
@@ -1431,15 +1442,18 @@ async function readAuthFile(
  * Read-only credential store with demand-driven refresh and multi-account
  * discovery.
  *
- * Refresh policy: refresh only when the access token is inside the margin
- * (or already expired), keep the refreshed credential in the plugin-owned
- * copy, and never write the desktop app's files. A failed refresh still
- * returns a not-yet-expired token so an unreachable refresh endpoint does
- * not take down a working session.
+ * Refresh policy: with {@link WorkBuddyStoreOptions.earlyRefreshEnabled} on,
+ * refresh when the access token is inside the margin (or already expired).
+ * With it off, only refresh an already-expired token when it is needed on
+ * demand; a still-valid token inside the margin is used unchanged. Keep the
+ * refreshed credential in the plugin-owned copy, and never write the desktop
+ * app's files. A failed refresh still returns a not-yet-expired token so an
+ * unreachable refresh endpoint does not take down a working session.
  */
 export class WorkBuddyCredentialStore {
   private readonly refresh: WorkBuddyStoreOptions['refresh']
   private readonly refreshMarginMs: number
+  private readonly earlyRefreshEnabled: () => boolean
   private readonly region: WorkBuddyRegion | undefined
   private readonly ownPathExplicit: string | undefined
   private readonly legacyOwnPath: string
@@ -1498,6 +1512,7 @@ export class WorkBuddyCredentialStore {
   constructor(options: WorkBuddyStoreOptions) {
     this.refresh = options.refresh
     this.refreshMarginMs = options.refreshMarginMs ?? CREDENTIAL_REFRESH_MARGIN_MS
+    this.earlyRefreshEnabled = options.earlyRefreshEnabled ?? (() => true)
     this.region = options.region
     this.ownPathExplicit = options.ownPath
     this.legacyOwnPath = options.legacyOwnPath ?? legacyWorkbuddyOwnAuthPath()
@@ -2471,9 +2486,23 @@ export class WorkBuddyCredentialStore {
     return Math.min(this.refreshMarginMs, lifetime * CREDENTIAL_REFRESH_MARGIN_RATIO)
   }
 
+  /**
+   * Whether handing this credential out requires a refresh first.
+   *
+   * Switch ON: the early-refresh window `min(fixed margin, lifetime x 25%)` —
+   * the historical behaviour. Switch OFF: only an actually expired credential
+   * (or one whose expiry is unknown) is refreshed, on demand; a still-valid
+   * credential inside the window is returned unchanged. The switch turns off
+   * EARLY renewal, not the recovery of an already-expired login.
+   *
+   * Read the switch on EVERY call rather than caching it: the config object is
+   * live, and turning the switch off must stop the very next hand-out.
+   */
   private needsRefresh(credential: WorkBuddyCredential): boolean {
-    if (credential.expiresAtMs <= 0) return true
-    return Date.now() + this.refreshMarginMsFor(credential) >= credential.expiresAtMs
+    const nowMs = Date.now()
+    if (credential.expiresAtMs <= 0 || nowMs >= credential.expiresAtMs) return true
+    if (!this.earlyRefreshEnabled()) return false
+    return nowMs + this.refreshMarginMsFor(credential) >= credential.expiresAtMs
   }
 
   private async refreshNow(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {

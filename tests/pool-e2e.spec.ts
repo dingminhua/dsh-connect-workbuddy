@@ -1375,6 +1375,34 @@ describe('the automatic check-in status line does not survive midnight (#232)', 
   })
 })
 
+describe('the credential renewal switch is projected from the real Host', () => {
+  it('reports refreshCredentials=false in the status document so the card does not snap back to ON', async () => {
+    const authFile = await writeAuthFixture(root)
+    const accountId = await discoverAccountId(authFile)
+    const realFetch = globalThis.fetch
+    // No upstream call is needed to inspect the pool document; keep the test offline.
+    globalThis.fetch = (async () => new Response(JSON.stringify({ code: 0, data: {} }), { status: 200 })) as typeof fetch
+    try {
+      await mount({
+        authFile,
+        regions: {
+          cn: {
+            enabled: true,
+            pool: { enabled: true, memberAccountIds: [accountId], refreshCredentials: false },
+          },
+        },
+      })
+      const { body } = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
+      const pool = body['pool'] as { refreshCredentials?: boolean, checkinSupported?: boolean } | undefined
+      // Non-vacuous: the pool block is present, and the saved OFF reaches the wire.
+      expect(pool?.checkinSupported).toBe(true)
+      expect(pool?.refreshCredentials, 'a saved OFF must reach the card as false').toBe(false)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+})
+
 /**
  * Strip comments and string literals from a source excerpt.
  *
