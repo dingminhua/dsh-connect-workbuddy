@@ -750,16 +750,18 @@ export interface WorkBuddyPoolPreferences {
    */
   growthActivity?: boolean
   /**
-   * Whether the plugin renews pooled credentials near expiry by itself.
+   * Whether the plugin refreshes this region's logins EARLY while they are close
+   * to expiring.
    *
    * A PEER of the three switches above, not a sub-option of any of them. Renewal
    * is about keeping an account usable, which is orthogonal to claiming a reward:
-   * it covers every pool member — consumer AND enterprise — while check-in covers
-   * only consumer accounts, and it has its own clock so it keeps running on days
-   * when every reward was already settled.
+   * the background pass covers every pool member — consumer AND enterprise — and
+   * the on-use gate covers every account in the region. It has its own clock so
+   * it keeps running on days when every reward was already settled.
    *
-   * Opt-OUT (absent means ON): a pass with nothing due is a local read, sends no
-   * request and never spends credit.
+   * OFF means no early refresh anywhere in this region; a truly expired login is
+   * still refreshed on demand when next needed. Opt-OUT (absent means ON): a pass
+   * with nothing due is a local read, sends no request and never spends credit.
    */
   refreshCredentials?: boolean
 }
@@ -1128,16 +1130,26 @@ const poolConfig = z.object({
   growthRedeem: z.boolean().default(false).description('Redeem claimable streak-growth tiers automatically (opt-in, both regions). Only tiers the gateway marks available are written; a locked tier is skipped. Idempotent across repeat runs.'),
   growthActivity: z.boolean().default(false).description('Light up "active today" via one console ACP session per account per day (opt-in, both regions). Spends a small amount of credit. Idempotent: an already-active account sends no session.'),
   /**
-   * Whether the plugin renews pooled credentials near expiry by itself
-   * (opt-out, default on).
+   * Whether the plugin performs EARLY renewal of this region's credentials that
+   * are close to expiry (opt-out, default on).
    *
    * A PEER OF THE THREE SWITCHES ABOVE, and the reason is the target set. The
    * three above all talk to the reward APIs, which a consumer account has and an
    * enterprise account does not (`enterprise` in `auth.ts` exists precisely to
    * say "no consumer check-in"). Renewal is about keeping a credential usable,
-   * which every pool member needs — an enterprise account can serve a request
-   * and its access token expires the same way. Hanging renewal off check-in would
+   * which every account needs — an enterprise account can serve a request and
+   * its access token expires the same way. Hanging renewal off check-in would
    * have inherited that filter and left enterprise members to expire silently.
+   *
+   * WHAT THE SWITCH GATES. It is not just the background pass: the same
+   * early-refresh window (`min(5 days, lifetime x 25%)`) is consulted by
+   * `credentialForUse` / `resolve` on every hand-out. Turning the switch off
+   * must therefore stop early renewal on EVERY path for this region — the
+   * background pass, chat, credit reads, probes, check-in and growth batches
+   * alike. The timer checks pool members; the store gate covers every account in
+   * the region, including a manually selected non-pool account. A still-valid
+   * token inside the window is used unchanged; once it is actually expired, the
+   * next use still refreshes it on demand (that is recovery, not early renewal).
    *
    * WHY IT NEEDS ITS OWN CLOCK. `credentialForUse` only runs when something else
    * already needed a credential, so without a wake-up source the plugin refreshes
@@ -1150,7 +1162,7 @@ const poolConfig = z.object({
    * margin is a local read, sends no upstream request, never spends credit, and
    * never changes which account serves a request.
    */
-  refreshCredentials: z.boolean().default(true).description('Renew pooled credentials that are close to expiring, on a background pass (opt-out). Covers every checked-in account, consumer and enterprise alike. A pass with nothing due sends no upstream request and never spends credit.'),
+  refreshCredentials: z.boolean().default(true).description('Refresh this region\'s logins early while they are close to expiry — within 5 days or a quarter of their lifetime, whichever comes first — whenever they are used; the background pass checks pool members (opt-out). When off, nothing in this region is refreshed early; an already-expired login is still refreshed on demand the next time it is needed.'),
   orderAccountIds: z.array(z.string()).default([]).description('The user\'s hand-ordered pool order, as account ids. Independent of membership: an id need not be checked in (it only takes effect once the account is a member), and ids not listed sort last. Separate from memberAccountIds so reordering never conflicts with, or is destroyed by, a membership edit.'),
 })
 
@@ -2161,6 +2173,8 @@ export function apply(ctx: Context, config: Config): void {
       region,
       ...authFile === undefined ? {} : { desktopPath: authFile },
       refresh: credential => client.refreshToken(credential),
+      // The region's own early-renewal switch, read live by the credential store.
+      earlyRefreshEnabled: () => poolPreferencesOf(current(), region).refreshCredentials,
     })
     const catalog = new WorkBuddyCatalog(region)
     // This region's OWN first-sighting history, the source of the composer
@@ -6023,6 +6037,11 @@ export function apply(ctx: Context, config: Config): void {
    * account, and in the steady state a pass is a local file read that sends
    * nothing. The interval only bounds how late a refresh can be, and 30 minutes
    * matches the two reward heartbeats so the whole plugin wakes on one rhythm.
+   *
+   * The switch is per region and gates early renewal in the credential store
+   * too: turning it off stops the next on-use early refresh immediately, not
+   * only this timer. The timer still only covers pool members; the store gate
+   * covers every hand-out path for the region (see `needsRefresh` in auth.ts).
    * -------------------------------------------------------------------- */
   const credentialTimers: Partial<Record<WorkBuddyRegion, ReturnType<typeof setTimeout>>> = {}
   const credentialRunning: Partial<Record<WorkBuddyRegion, boolean>> = {}

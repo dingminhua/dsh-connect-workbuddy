@@ -1215,13 +1215,15 @@ export async function writePoolPreferences(
     /** Auto-light "active today" via ACP (issue #286). Omitted = leave untouched. */
     growthActivity?: boolean
     /**
-     * Renew credentials near expiry on a background pass. Omitted = leave
-     * untouched.
+     * Refresh this region's logins EARLY while they are close to expiring: the
+     * background pass checks pool members, and every use-driven hand-out in the
+     * region is gated. Omitted = leave untouched.
      *
      * Opt-OUT on the wire (absent reads as ON everywhere it is used), but the
      * same "omitted means leave untouched" rule applies here as for the switches
      * above: an older card whose save does not know this key must not silently
-     * flip it.
+     * flip it. `false` disables early renewal on every path for the region;
+     * already-expired (or unknown-expiry) logins still refresh on demand.
      */
     refreshCredentials?: boolean
   },
