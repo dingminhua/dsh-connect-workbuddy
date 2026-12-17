@@ -33,6 +33,25 @@ const STORE_FORMAT_VERSION = 1
 /** Filename prefix for one region's ledger. */
 const LEDGER_PREFIX = '.workbuddy-ledger'
 
+/**
+ * Retention window: at most this many local days are kept on disk (#438).
+ *
+ * The maintainer's review asked for an explicit retention period and storage
+ * cap. 60 days covers two full monthly credit cycles (packages expire in about
+ * a month) — long enough to compare this month with last — while bounding the
+ * file to ~60 compact rows.
+ * Pruning happens on every write (the only mutation path), so a file never
+ * grows without bound even when the card polls all day.
+ */
+export const LEDGER_MAX_DAYS = 60
+
+/**
+ * Cap on the expiry list of a single day (#438). An upstream package list is
+ * normally a handful of entries, but an anomalous response could carry a huge
+ * array; bounding it keeps one day's row from bloating the whole file.
+ */
+export const LEDGER_MAX_EXPIRIES = 32
+
 /** One day's credit snapshot. All numbers are credits, no identity fields. */
 export interface LedgerDay {
   /** Local calendar day, `YYYY-MM-DD`. */
@@ -143,10 +162,34 @@ export function normalized(day: LedgerDay): LedgerDay {
     ...day.expiries === undefined ? {} : {
       expiries: day.expiries
         .filter(e => e && typeof e.expiresAtMs === 'number' && Number.isFinite(e.expiresAtMs))
+        .slice(0, LEDGER_MAX_EXPIRIES)
         .map(e => ({ remain: roundCredits(e.remain), expiresAtMs: e.expiresAtMs }))
         .sort((a, b) => a.expiresAtMs - b.expiresAtMs),
     },
   }
+}
+
+/**
+ * Keep only the newest `maxDays` distinct days, oldest first.
+ *
+ * Exported for the test that pins both bounds: a retention WINDOW (drop days
+ * older than the newest minus `maxDays`) and a hard COUNT cap (never keep more
+ * than `maxDays` rows even if the stored days are not consecutive). Both are
+ * needed — a count cap alone keeps a stale row if sampling stopped for a while,
+ * and a date window alone can still retain many rows written in one day.
+ */
+export function pruneLedgerDays(days: readonly LedgerDay[], maxDays = LEDGER_MAX_DAYS): LedgerDay[] {
+  if (maxDays <= 0) return []
+  const sorted = [...days].sort((a, b) => a.day.localeCompare(b.day))
+  const newest = sorted[sorted.length - 1]?.day
+  if (newest === undefined) return []
+  // UTC throughout: `day` is a calendar LABEL (YYYY-MM-DD), so the cutoff must
+  // be a pure calendar subtraction. Local-time arithmetic would shift by an
+  // hour across DST and could drop a row that is still inside the window.
+  const newestMs = Date.parse(`${newest}T00:00:00Z`)
+  const cutoffDate = new Date(newestMs - (maxDays - 1) * 86_400_000)
+  const cutoff = `${cutoffDate.getUTCFullYear()}-${`${cutoffDate.getUTCMonth() + 1}`.padStart(2, '0')}-${`${cutoffDate.getUTCDate()}`.padStart(2, '0')}`
+  return sorted.filter(entry => entry.day >= cutoff).slice(-maxDays)
 }
 
 /** Read every day's ledger, oldest first. Never throws. */
@@ -177,8 +220,11 @@ export async function writeLedgerDay(region: WorkBuddyRegion, day: LedgerDay): P
       const merged: LedgerDay[] = [
         ...existing.filter(entry => entry.day !== day.day),
         normalized(day),
-      ].sort((a, b) => a.day.localeCompare(b.day))
-      const document: LedgerDocument = { version: STORE_FORMAT_VERSION, days: merged }
+      ]
+      // Prune on the way out so the file itself stays bounded (#438). The
+      // merged day is always the newest, so it can never be pruned away.
+      const retained = pruneLedgerDays(merged)
+      const document: LedgerDocument = { version: STORE_FORMAT_VERSION, days: retained }
       await writeFileAtomic(path, `${JSON.stringify(document, null, 2)}\n`, {
         mode: 0o600,
         dirMode: 0o700,
