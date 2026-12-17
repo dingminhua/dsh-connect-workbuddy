@@ -35,6 +35,8 @@ interface AuthFixtureOptions {
   region: WorkBuddyRegion
   /** Milliseconds from now; negative means already expired. */
   expiresInMs: number
+  /** Absolute expiry; 0 models an older document with unknown expiry. */
+  expiresAtMs?: number
   uid?: string
   uin?: string
   token?: string
@@ -43,7 +45,7 @@ interface AuthFixtureOptions {
 /** Write one synthetic WorkBuddy desktop auth document for a region. */
 async function writeAuth(dir: string, options: AuthFixtureOptions): Promise<string> {
   await mkdir(dir, { recursive: true })
-  const expiresAt = Date.now() + options.expiresInMs
+  const expiresAt = options.expiresAtMs ?? Date.now() + options.expiresInMs
   // A 28-day token issued 25 days ago when 3 days remain: its margin is
   // min(5 days, 7 days) = 5 days, so a token with 3 days left IS inside the
   // early-refresh window.
@@ -146,6 +148,15 @@ describe('refreshCredentials off stops early renewal on every on-demand path', (
     const credential = await store.credentialForUse(account!.id)
     expect(calls()).toBe(1)
     expect(credential?.accessToken).toBe('token-new')
+  })
+
+  it('still refreshes an unknown-expiry credential on demand when the switch is off', async () => {
+    const dir = join(root, 'auth-unknown-expiry')
+    await writeAuth(dir, { region: 'cn', expiresInMs: 0, expiresAtMs: 0 })
+    const { store, calls } = makeStore({ dir, enabled: () => false })
+    const credential = await store.resolve()
+    expect(calls()).toBe(1)
+    expect(credential.accessToken).toBe('token-new')
   })
 
   it('reads the switch live, so turning it on takes effect on the next hand-out', async () => {

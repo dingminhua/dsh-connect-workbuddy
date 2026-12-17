@@ -127,13 +127,14 @@ export interface PoolPreferences {
   /** Auto-light "active today" via ACP (issue #286). Draft, opt-in. */
   growthActivity: boolean
   /**
-   * Refresh pooled logins EARLY while they are close to expiring. Draft, opt-OUT.
+   * Refresh this region's logins EARLY while they are close to expiring. Draft, opt-OUT.
    *
    * A peer of the three reward switches, not a sub-option of check-in: it covers
-   * every pool member (consumer and enterprise alike) and runs on its own clock,
-   * so it keeps working on days when the rewards were already settled. Off stops
-   * early renewal on every path in this region; an already-expired login is still
-   * refreshed on demand the next time it is used.
+   * every pool member (consumer and enterprise alike) in its background pass and
+   * runs on its own clock, so it keeps working on days when the rewards were
+   * already settled. The on-use gate is region-wide, including manually selected
+   * non-pool accounts. Off stops early renewal on every path in this region; an
+   * already-expired login is still refreshed on demand the next time it is used.
    */
   refreshCredentials: boolean
   /**

@@ -664,8 +664,8 @@ export interface WorkBuddyPoolDeps {
     /** Auto-light "active today" via ACP (issue #286, opt-in, both regions). */
     growthActivity?: boolean
     /**
-     * Whether the plugin refreshes pooled logins early while they are close to
-     * expiring (opt-out). Optional on the contract so a caller that predates the
+     * Whether the plugin refreshes this region's logins early while they are close
+     * to expiring (opt-out). Optional on the contract so a caller that predates the
      * setting satisfies this interface; its absence reads as ON, matching the
      * schema's `default(true)`.
      */

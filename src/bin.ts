@@ -264,13 +264,20 @@ function makeStore(region: WorkBuddyRegion): WorkBuddyCredentialStore {
   return new WorkBuddyCredentialStore({
     region,
     refresh: credential => client.refreshToken(credential),
+    // Diagnostics must not rotate a desktop session just because its access
+    // token is inside the early-refresh window. Truly expired/unknown-expiry
+    // credentials still refresh on demand; valid ones are reported as-is.
+    earlyRefreshEnabled: () => false,
   })
 }
 
 /** The region-unscoped store (reads every plugin-owned copy). */
 function makeAnyStore(): WorkBuddyCredentialStore {
   const client = new WorkBuddyUpstreamClient(undefined, {}, { cnBase: cliCnBase })
-  return new WorkBuddyCredentialStore({ refresh: credential => client.refreshToken(credential) })
+  return new WorkBuddyCredentialStore({
+    refresh: credential => client.refreshToken(credential),
+    earlyRefreshEnabled: () => false,
+  })
 }
 
 /** One region's first-sighting history, as `doctor` reports it. */

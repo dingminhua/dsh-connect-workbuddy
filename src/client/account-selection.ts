@@ -1215,8 +1215,9 @@ export async function writePoolPreferences(
     /** Auto-light "active today" via ACP (issue #286). Omitted = leave untouched. */
     growthActivity?: boolean
     /**
-     * Refresh pooled logins EARLY while they are close to expiring, both in the
-     * background pass and on use-driven hand-outs. Omitted = leave untouched.
+     * Refresh this region's logins EARLY while they are close to expiring: the
+     * background pass checks pool members, and every use-driven hand-out in the
+     * region is gated. Omitted = leave untouched.
      *
      * Opt-OUT on the wire (absent reads as ON everywhere it is used), but the
      * same "omitted means leave untouched" rule applies here as for the switches
