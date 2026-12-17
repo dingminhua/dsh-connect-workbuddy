@@ -22,7 +22,6 @@ import {
   workBuddyImageGuide,
   type ImageToolDeps,
   type ImageToolDefinition,
-  type ToolsServiceLike,
 } from '../src/image-tool.ts'
 import {
   WORKBUDDY_IMAGE_SKILL_DESCRIPTION,
@@ -30,7 +29,7 @@ import {
   type ImageSkillRegistration,
   type SkillsServiceLike,
 } from '../src/image-skill.ts'
-import { createOptionalToolSurface } from '../src/optional-tool-surface.ts'
+import { createOptionalToolSurface, type ToolsServiceLike } from '../src/optional-tool-surface.ts'
 
 function deps(): ImageToolDeps {
   return {
@@ -230,7 +229,11 @@ describe('optional-tool-surface 同步状态机', () => {
     return { actions, toolCalls, toolDisposers, skillCalls, get skillDisposed() { return skillDisposed } }
   }
 
-  const fakeTools: ToolsServiceLike = { register: () => () => {} }
+  const skillLoader = { name: 'skill', execute: async () => undefined }
+  const fakeTools: ToolsServiceLike = {
+    register: () => () => {},
+    get: name => name === 'skill' ? skillLoader : undefined,
+  }
   const fakeSkills: SkillsServiceLike = { register: () => () => {} }
 
   it('服务晚到：tools 先到用完整描述，skills 到位后换成精简描述', () => {
@@ -308,6 +311,73 @@ describe('optional-tool-surface 同步状态机', () => {
     expect(rec.toolCalls).toHaveLength(1)
     expect(rec.skillCalls).toHaveLength(1)
   })
+
+  it('skills 注册成功但模型侧没有可调用的 skill 工具时保留完整描述', () => {
+    // THE REVIEW BLOCKER. skills.register() only stores the definition; the
+    // model-facing `skill` tool is what loads it. Missing tool-skill, a root
+    // that is not ready yet, a non-callable same-name shadow, or a lookup that
+    // throws must all keep the full description rather than sending a slim
+    // pointer to a loader the model cannot call.
+    const withoutLoader: ToolsServiceLike[] = [
+      { register: () => () => {} },
+      { register: () => () => {}, get: () => undefined },
+      { register: () => () => {}, get: () => ({ name: 'skill' }) },
+      { register: () => () => {}, get: () => ({ name: 'some-other-tool', execute: () => undefined }) },
+      { register: () => () => {}, get: () => { throw new Error('root registry not selected') } },
+    ]
+    for (const tools of withoutLoader) {
+      const rec = recorder()
+      const sync = createOptionalToolSurface(rec.actions)
+      sync.setTools(tools)
+      sync.setSkills(fakeSkills)
+      sync.sync(true)
+      expect(rec.skillCalls, 'the skill itself may still be registered').toHaveLength(1)
+      expect(rec.toolCalls, 'no callable loader means the full description stays').toEqual([{ guideInSkill: false }])
+    }
+  })
+
+  it('skill 加载工具出现或消失后重新 sync，会在完整与精简 description 之间切换', () => {
+    let loader: unknown
+    const tools: ToolsServiceLike = {
+      register: () => () => {},
+      get: () => loader,
+    }
+    const rec = recorder()
+    const sync = createOptionalToolSurface(rec.actions)
+    sync.setTools(tools)
+    sync.setSkills(fakeSkills)
+    sync.sync(true)
+    expect(rec.toolCalls).toEqual([{ guideInSkill: false }])
+
+    loader = skillLoader
+    sync.sync(true)
+    expect(rec.toolCalls).toEqual([{ guideInSkill: false }, { guideInSkill: true }])
+
+    loader = undefined
+    sync.sync(true)
+    expect(rec.toolCalls).toEqual([{ guideInSkill: false }, { guideInSkill: true }, { guideInSkill: false }])
+    expect(rec.toolDisposers).toEqual([1, 2])
+  })
+
+  it('tools.register 期间同步触发 tools/change 重入时收敛，不重复注册', () => {
+    const calls: { guideInSkill?: boolean }[] = []
+    let reentrant: (() => void) | undefined
+    const sync = createOptionalToolSurface({
+      registerTool: (_tools, options) => {
+        calls.push(options)
+        // Real tools.register() emits tools/change synchronously; the Host
+        // listener re-enters sync() while the first call is still on the stack.
+        reentrant?.()
+        return () => {}
+      },
+      registerSkill: () => () => {},
+    })
+    sync.setTools(fakeTools)
+    sync.setSkills(fakeSkills)
+    reentrant = () => sync.sync(true)
+    sync.sync(true)
+    expect(calls).toEqual([{ guideInSkill: true }])
+  })
 })
 
 /**
@@ -323,6 +393,7 @@ class MemorySettings extends Service {
 
 class FakeTools extends Service {
   readonly registered = new Map<string, ImageToolDefinition>()
+  skillLoaderPresent = true
   constructor(ctx: Context) { super(ctx, 'tools') }
   register(definition: unknown): () => void {
     const tool = definition as ImageToolDefinition
@@ -330,6 +401,14 @@ class FakeTools extends Service {
     return () => {
       if (this.registered.get(tool.name) === tool) this.registered.delete(tool.name)
     }
+  }
+  get(name: string): unknown {
+    if (name === 'skill') return this.skillLoaderPresent ? { name: 'skill', execute: async () => undefined } : undefined
+    return this.registered.get(name)
+  }
+  setSkillLoaderPresent(present: boolean): void {
+    this.skillLoaderPresent = present
+    ;(this.ctx as unknown as { emit(name: string): void }).emit('tools/change')
   }
 }
 
@@ -420,6 +499,35 @@ describe('apply 接线（真实 Cordis Context）', () => {
     const skills = ctx.get('skills') as unknown as FakeSkills
     await expect.poll(() => tools.registered.get(WORKBUDDY_IMAGE_TOOL_NAME)?.description)
       .toBe(WORKBUDDY_IMAGE_SLIM_DESCRIPTION)
+    expect(skills.registered.get(WORKBUDDY_IMAGE_SKILL_NAME)?.content).toContain('【size（必填）】')
+  })
+
+  it('skills 存在但 skill 加载工具缺失时保留完整描述，加载工具出现后再切精简，消失后回退', async () => {
+    const authFile = await cnOnlyAuthFile()
+    const ctx = new Context()
+    liveContext = ctx
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(MemorySettings)
+    await ctx.plugin(FakeTools)
+    await ctx.plugin(FakeSkills)
+    const tools = ctx.get('tools') as unknown as FakeTools
+    const skills = ctx.get('skills') as unknown as FakeSkills
+    tools.skillLoaderPresent = false
+    liveConfig = { authFile, regions: { cn: { enabled: true, imageToolEnabled: true } } }
+    WorkBuddy.apply(ctx, liveConfig as WorkBuddy.Config)
+
+    await expect.poll(() => skills.registered.has(WORKBUDDY_IMAGE_SKILL_NAME)).toBe(true)
+    expect(skills.registered.get(WORKBUDDY_IMAGE_SKILL_NAME)?.content).toContain('【size（必填）】')
+    expect(tools.registered.get(WORKBUDDY_IMAGE_TOOL_NAME)?.description)
+      .toContain('(d) size 怎么填（必填）')
+
+    tools.setSkillLoaderPresent(true)
+    await expect.poll(() => tools.registered.get(WORKBUDDY_IMAGE_TOOL_NAME)?.description)
+      .toBe(WORKBUDDY_IMAGE_SLIM_DESCRIPTION)
+
+    tools.setSkillLoaderPresent(false)
+    await expect.poll(() => tools.registered.get(WORKBUDDY_IMAGE_TOOL_NAME)?.description)
+      .toContain('(d) size 怎么填（必填）')
     expect(skills.registered.get(WORKBUDDY_IMAGE_SKILL_NAME)?.content).toContain('【size（必填）】')
   })
 })

@@ -4,8 +4,12 @@
 
 ### Changes
 
-- 生图工具 `workbuddy_draw_image` 的 7106 字符完整说明书改由运行时 skill `workbuddy-draw-image` 按需承载，工具 schema 只留精简入口与关键护栏：DSH 估算的常驻上下文从 2104 tokens 降到 165 tokens（skill 目录另加约一行 17 tokens），完整规则只在需要画图时通过 `skill` 工具加载。运行时 skill 正文在保留全部行为规则的前提下去重压缩到 5581 字符（原 7992，降约 30%）；`skills` 服务缺席、注册失败或服务被卸载时自动回退到旧版完整 description，参数结构与校验规则未变，现有 `imageToolEnabled` 逐区授权与工具注册逻辑不变。
-- 视频工具 `workbuddy_draw_video` 同样改由运行时 skill `workbuddy-draw-video` 按需承载完整说明书：DSH 估算的常驻上下文从 766 tokens 降到 335 tokens（skill 目录另加约一行 18 tokens），十二个参数的名称、类型、items 与 required 全部不变，参数说明与长规则整体迁入 skill 正文并去重压缩到 1860 字符（原 2323，降约 20%）。`skills` 服务缺席、注册失败或服务被卸载时自动回退旧版完整 description；`videoToolEnabled` 逐区授权与工具注册逻辑不变。生图与视频现在共用同一份 `optional-tool-surface.ts` 状态机与 `runtime-skill.ts` 注册底座，两边独立开关、互不影响。
+- 生图工具 `workbuddy_draw_image` 的 7106 字符完整说明书改由运行时 skill `workbuddy-draw-image` 按需承载，工具 schema 只留精简入口与关键护栏：DSH 估算的常驻上下文从 2104 tokens 降到 165 tokens（skill 目录另加约一行 17 tokens），完整规则只在需要画图时通过 `skill` 工具加载。运行时 skill 正文在保留全部行为规则的前提下去重压缩到 5581 字符（原 7992，降约 30%）；`skills` 服务缺席、注册失败或服务被卸载，或模型侧不可调用 `skill` 加载工具时自动回退到旧版完整 description，参数结构与校验规则未变，现有 `imageToolEnabled` 逐区授权与工具注册逻辑不变。
+- 视频工具 `workbuddy_draw_video` 同样改由运行时 skill `workbuddy-draw-video` 按需承载完整说明书：DSH 估算的常驻上下文从 766 tokens 降到 335 tokens（skill 目录另加约一行 18 tokens），十二个参数的名称、类型、items 与 required 全部不变，参数说明与长规则整体迁入 skill 正文并去重压缩到 1860 字符（原 2323，降约 20%）。`skills` 服务缺席、注册失败或被卸载，或模型侧不可调用 `skill` 加载工具时自动回退旧版完整 description；`videoToolEnabled` 逐区授权与工具注册逻辑不变。生图与视频现在共用同一份 `optional-tool-surface.ts` 状态机与 `runtime-skill.ts` 注册底座，两边独立开关、互不影响。
+
+### Fixes
+
+- 运行时 skill 精简说明的加载入口校验：`optional-tool-surface.ts` 不再只凭 `skills.register()` 成功就切换到 slim description，而是通过 `tools.get('skill')` 确认模型侧存在名为 `skill` 且 `execute` 可调用的加载工具。缺少 `@deepseek-ai/dsh-tool-skill`、根注册表未就绪、同名影子不可调用或查询抛错时保留完整 description；监听 `tools/change`，加载工具出现或消失时在完整与精简说明间切换。补生图与视频的单测、真实 Cordis `apply()` 接线测试与重入回归。
 
 ## 5.40.3 (2026-12-17)
 

@@ -3171,7 +3171,8 @@ export function apply(ctx: Context, config: Config): void {
    * 可选媒体工具（生图 / 视频）的 Host 接线：tools 与 skills 两个服务都可能晚于
    * apply 出现，分别 inject，由 optional-tool-surface 的状态机统一协调工具定义与
    * runtime skill 的注册、回退与卸载。wanted 每次读活配置（volatile 字段只广播，
-   * 不重挂 apply）。
+   * 不重挂 apply）。tools/change 时重新同步：`skill` 加载工具可能晚于 skills
+   * 注册出现、被卸载或被影子替换，精简 description 只在它真实可调用时使用。
    */
   const mountOptionalSurface = (options: {
     wanted: (value: Config) => boolean
@@ -3184,6 +3185,13 @@ export function apply(ctx: Context, config: Config): void {
       if (tools === undefined) return
       surface.setTools(tools)
       sync(current())
+      // The `skill` loader tool may arrive after this plugin, disappear, or be
+      // replaced by a shadow; a root may also be selected after tools first
+      // appears. Re-evaluate on every registry change so the tool definition
+      // switches between slim and full description to match what the model can
+      // actually load (the surface ignores re-entrant events it caused itself).
+      ;(toolsCtx as unknown as { on(name: string, listener: () => void): unknown })
+        .on('tools/change', () => { sync(current()) })
       toolsCtx.effect(() => () => { surface.setTools(undefined) })
     })
     ctx.inject(['skills'], (skillsCtx) => {
@@ -3203,9 +3211,10 @@ export function apply(ctx: Context, config: Config): void {
   // 文案不写死价钱，回报上游结算里真实的 `data.usage.credit`。
   //
   // 它还有第二个表面：完整说明书放在 `workbuddy-draw-image` 运行时 skill 里。
-  // skills 服务可用时工具只发精简 schema（每次请求都发的 2.1k tokens 降到约
-  // 165）；skills 服务缺席、注册失败或被卸载时自动回退到完整 description，
-  // 模型仍能读到全部规则。
+  // 只有 skills 服务可用且模型侧能确认 `skill` 加载工具可调用时，工具才发精简
+  // schema（每次请求都发的 2.1k tokens 降到约 165）；skills 服务缺席、注册
+  // 失败或被卸载，或 `skill` 工具缺失、根未就绪、被影子替换时自动回退到完整
+  // description，模型仍能读到全部规则。
   const imageToolDeps: ImageToolDeps = {
     resolveCredential: toolCredential('imageToolEnabled'),
     resolveNextCredential: mediaFailover('imageToolEnabled'),
