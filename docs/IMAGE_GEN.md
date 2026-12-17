@@ -3,6 +3,8 @@
 > 日期：2026-10-21 取证；2026-10-25 跨区复测 + 改图接入 · 取证与联调时版本：4.13.2（`upstream/main` = `dfe7ab3`）
 > 工具名：`workbuddy_draw_image` · 国内区与国际区都能注册（逐区打开「允许模型自主生图」）
 > 真实成本：**按区不同**——国内区实测 **5.71** 积分/张（一次真实联调花掉 5.71），国际区实测 **0.03** 积分/张
+>
+> 2026-12-17 更新：完整说明书（原 7106 字符的工具 description 与四个参数的完整说明）可由运行时 skill `workbuddy-draw-image` 按需承载。顶层配置 `runtimeSkillGuides` 默认关闭；只有显式开启且 skills 注册成功时，工具 schema 才留精简入口与护栏。运行时 skill 正文在保留全部行为规则（包括「回复里翻译成中文」）的前提下去重压缩到 5590 字符（原 7992，降约 30%）。能力开关关闭、skills 服务缺席、注册失败或被卸载时保留旧版完整 description；下文提到「工具描述里写明」的规则均指这份说明书。启用前请确认没有同名高优先级 skill 覆盖 `workbuddy-draw-image`：宿主对同名 runtime skill 采用 first-wins，项目 skill 的优先级也高于 runtime skill。
 
 ## 结论
 
@@ -43,6 +45,7 @@
 | 超时 | 180 000 ms（实测单张 12.9–38.7 秒，留足余量） |
 | 执行模式 | 独占（不声明 `isConcurrencySafe`） |
 | 注册条件 | 宿主有 `tools` 服务，且**至少一个区**既启用了供应商（`regionEnabled`）又打开了该区的「允许模型自主生图」；两区都符合时取国内区 |
+| 上下文占用 | 顶层配置 `runtimeSkillGuides` 默认关闭；仅当部署方显式开启且宿主 `skills` 服务注册成功时，完整说明书注册成运行时 skill `workbuddy-draw-image`（仅模型可加载，不新增用户斜杠命令），工具 schema 只留精简 description 与参数说明。开关关闭、没有 `skills` 服务、注册失败或服务被卸载时保留完整 description。启用能力开关前需确认模型在所有 Agent scope 都能加载 runtime skill；本插件不检查其他插件或工具的注册。 |
 
 `model` 填了但目录里没有时**直接报错**并列出可用模型，不会把不存在的模型 id 发上去
 换一个上游 404——那样报错只会是「route config not found」，读者无从知道是名字写错了。

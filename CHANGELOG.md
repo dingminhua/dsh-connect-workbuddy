@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changes
+
+- 生图与视频工具的完整说明书可选由运行时 skill `workbuddy-draw-image` / `workbuddy-draw-video` 按需承载，由新的顶层能力开关 `runtimeSkillGuides` 显式控制，**默认关闭**：关闭时两个工具保持旧版完整 description，模型始终能读到全部规则；显式开启且 `skills` 服务注册成功时，工具 schema 才切换为精简入口（生图 DSH 估算常驻约 2104 → 165 tokens，视频约 766 → 335 tokens），完整规则由宿主提供的 skill 加载工具读取。skills 服务缺席、注册失败或被卸载时自动回退旧版完整 description，旧宿主行为不变。能力开关交由部署方确认模型在所有 Agent scope 都能加载 runtime skill；插件不检查其他插件或工具的注册，避免按具体工具是否在场改变行为。
+- 压缩后的运行时 skill 正文保留全部行为规则：生图 5590 字符（原 7992，降约 30%，补回旧版「回复里翻译成中文」指令），视频 1860 字符（原 2323，降约 20%）；参数名称、类型、items、required 与校验逻辑全部不变，`imageToolEnabled` / `videoToolEnabled` 逐区授权与工具注册逻辑不变。生图与视频共用同一份 `optional-tool-surface.ts` 状态机与 `runtime-skill.ts` 注册底座，两边独立开关、互不影响。
+
 ### Fixes
 
 - 修复「自动刷新即将过期的登录」保存后弹回开启：Host 的账号池状态文档漏传 `refreshCredentials`，卡片因字段缺失按默认开启显示，导致已将 `false` 写入配置的账户看起来关不掉。现在状态文档显式返回真实的 `true`/`false`，保存后界面与落盘值一致。

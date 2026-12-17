@@ -4,6 +4,8 @@
 > 工具名：`workbuddy_draw_video` · 国内区与国际区都能注册（逐区打开「允许模型自主生视频」）
 > 真实成本：花积分的**异步任务**——提交一次只扣「任务受理」，真正扣积分发生在任务
 > `completed` 时（见「上游协议 / 计费」）；时长越长、分辨率越高，实扣越多。
+>
+> 2026-12-17 更新：完整说明书（原 929 字符的工具 description 与十二个参数的完整说明）可由运行时 skill `workbuddy-draw-video` 按需承载。顶层配置 `runtimeSkillGuides` 默认关闭；只有显式开启且 skills 注册成功时，工具 schema 才留精简入口与短参数说明。运行时 skill 正文在保留全部行为规则的前提下去重压缩到 1860 字符（原 2323，降约 20%）；能力开关关闭、skills 服务缺席、注册失败或被卸载时保留旧版完整 description；下文提到「工具描述里写明」的规则均指这份说明书。启用前请确认没有同名高优先级 skill 覆盖 `workbuddy-draw-video`：宿主对同名 runtime skill 采用 first-wins，项目 skill 的优先级也高于 runtime skill。
 
 ## 结论
 

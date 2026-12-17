@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { workbuddyAccountId, type WorkBuddyCredential } from './auth.ts'
 import { pruneTempDir, TEMP_MEDIA_KEEP } from './temp-files.ts'
 import { regionOf } from './upstream.ts'
+import { WORKBUDDY_IMAGE_SKILL_GUIDE } from './image-guide.ts'
 import {
   IMAGE_SIZE_LIMITS_WIDE,
   IMAGE_TAG_IMAGE_TO_IMAGE,
@@ -44,6 +45,20 @@ import {
 
 /** 工具名。宿主禁止 `run_code`，这个名字与其它 connect 插件的命名习惯一致。 */
 export const WORKBUDDY_IMAGE_TOOL_NAME = 'workbuddy_draw_image'
+
+/**
+ * 承载完整说明书的运行时 skill 名字。
+ *
+ * 工具 schema 每次请求都会发给模型，而这 7106 字符的规则只在真正画图时才用得上；
+ * 显式开启 `runtimeSkillGuides` 且 skills 注册成功时，插件把规则注册成 DSH
+ * runtime skill，工具 description 只留入口与关键护栏；默认关闭时保留完整说明。
+ */
+export const WORKBUDDY_IMAGE_SKILL_NAME = 'workbuddy-draw-image'
+
+/** 精简模式下的工具描述：只负责让模型知道该先加载哪个 skill。 */
+export const WORKBUDDY_IMAGE_SLIM_DESCRIPTION =
+  '用 WorkBuddy 生图或改图：一次调用只出一张图，按张扣积分。'
+  + '调用前必须先加载 skill `workbuddy-draw-image`，按其中规则完成报价、确认、选择 size 和展示结果。'
 
 /** 工具单次执行的上限。实测一张图 17–39 秒，留足余量。 */
 const IMAGE_TOOL_TIMEOUT_MS = 180_000
@@ -81,6 +96,19 @@ export interface ImageToolDefinition {
 /** 宿主传给 execute 的执行上下文里本工具用得到的部分。 */
 export interface ImageToolExec {
   readonly signal?: AbortSignal
+}
+
+/** `createImageTool` 与 `registerWorkBuddyImageTool` 的呈现选项。 */
+export interface ImageToolOptions {
+  /**
+   * true：工具 schema 使用精简 description 与精简参数说明，完整说明书由插件
+   * 注册的 `workbuddy-draw-image` 运行时 skill 承载。
+   *
+   * false 或缺省：保留旧版的完整说明书。顶层能力开关 `runtimeSkillGuides`
+   * 关闭（默认）、skills 服务缺席、注册失败或被卸载时走这条路，模型仍能读到
+   * 全部规则；只有部署方显式开启能力开关且注册成功时才走精简路径。
+   */
+  readonly guideInSkill?: boolean
 }
 
 /**
@@ -931,7 +959,7 @@ function encodeResolvedImage(
  * 每次 `apply()` 只造一个实例，所以冷却状态与目录缓存都挂在闭包里，
  * 生命周期跟着插件走。
  */
-export function createImageTool(deps: ImageToolDeps): ImageToolDefinition {
+export function createImageTool(deps: ImageToolDeps, options: ImageToolOptions = {}): ImageToolDefinition {
   let mediaCache: { readonly at: number; readonly models: readonly WorkBuddyMediaModel[] } | undefined
   let cooldownUntil = 0
 
@@ -946,10 +974,11 @@ export function createImageTool(deps: ImageToolDeps): ImageToolDefinition {
     return models
   }
 
-  return {
+  const definition: ImageToolDefinition = {
     name: WORKBUDDY_IMAGE_TOOL_NAME,
     description:
-      // 分段用 \n：这段文字是模型唯一的说明书，挤成一整段时尺寸规则会被淹掉。
+      // 分段用 \n：这是完整说明书（未启用 runtimeSkillGuides 或 skills 不可用
+      // 时的工具描述），挤成一整段时尺寸规则会被淹掉。精简模式见函数末尾的替换分支。
       '用 WorkBuddy 生图或改图：一次调用只出一张图，要几张就调几次，每张单独计费。'
       + '本工具没有 seed、不存历史、不能重放：同一段 prompt 重调不保证张张一样。'
       + '所以先判一件事，跟要几张无关——用户要的是「一样」还是「不同」：'
@@ -1319,6 +1348,54 @@ export function createImageTool(deps: ImageToolDeps): ImageToolDefinition {
       }
     },
   }
+  if (options.guideInSkill !== true) return definition
+  return {
+    ...definition,
+    description: WORKBUDDY_IMAGE_SLIM_DESCRIPTION,
+    parameters: slimImageToolParameters(),
+  }
+}
+
+/** 精简模式下的 parameters：结构与校验规则不变，只压缩写给模型看的文字。 */
+function slimImageToolParameters(): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: {
+      prompt: {
+        type: 'string',
+        minLength: 1,
+        description: '画面描述；改图时写明哪些保持、哪些修改。',
+      },
+      size: {
+        type: 'string',
+        pattern: '^([0-9]+[xX×][0-9]+|auto)$',
+        description: '必填：宽x高 的像素数（如 1024x1536），或 auto（改图保留原比例）。完整换算规则见 skill。',
+      },
+      image: {
+        type: 'array',
+        items: { type: 'string' },
+        minItems: 1,
+        description: '改图参考图数组，一张也写成 ["/abs/a.png"]；纯文生图省略。',
+      },
+      model: {
+        type: 'string',
+        description: '可选模型 id，一般留空。',
+      },
+    },
+    required: ['prompt', 'size'],
+    additionalProperties: false,
+  }
+}
+
+/**
+ * 运行时 skill 的正文：去重压缩版（见 `image-guide.ts`）。
+ *
+ * 旧版完整 description 仍保留在完整模式定义里，在 `runtimeSkillGuides` 关闭、
+ * skills 服务缺席、注册失败或被卸载时作为回退；宿主提供的 skill 加载工具读取
+ * 的是这份去重后的正文。
+ */
+export function workBuddyImageGuide(): string {
+  return WORKBUDDY_IMAGE_SKILL_GUIDE
 }
 
 /** 宿主 tools 服务里本工具用到的那一个方法。 */
@@ -1335,9 +1412,10 @@ export interface ToolsServiceLike {
 export function registerWorkBuddyImageTool(
   tools: ToolsServiceLike,
   deps: ImageToolDeps,
+  options: ImageToolOptions = {},
 ): (() => void) | undefined {
   try {
-    return tools.register(createImageTool(deps))
+    return tools.register(createImageTool(deps, options))
   } catch (error: unknown) {
     deps.logger.warn(
       `dsh-connect-workbuddy: 注册 ${WORKBUDDY_IMAGE_TOOL_NAME} 失败: `
