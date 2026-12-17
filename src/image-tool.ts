@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { workbuddyAccountId, type WorkBuddyCredential } from './auth.ts'
 import { pruneTempDir, TEMP_MEDIA_KEEP } from './temp-files.ts'
 import { regionOf } from './upstream.ts'
+import { WORKBUDDY_IMAGE_SKILL_GUIDE } from './image-guide.ts'
 import {
   IMAGE_SIZE_LIMITS_WIDE,
   IMAGE_TAG_IMAGE_TO_IMAGE,
@@ -1385,19 +1386,13 @@ function slimImageToolParameters(): Record<string, unknown> {
 }
 
 /**
- * 完整模型说明书：旧版完整 description，加上被精简掉的四个参数说明。
+ * 运行时 skill 的正文：去重压缩版（见 `image-guide.ts`）。
  *
- * 单一事实来源就是完整模式的工具定义：完整模式仍给旧宿主与降级路径使用，
- * 运行时 skill 的 content 直接从这里取，避免两份长文案慢慢分叉。创建定义
- * 不会调用任何 deps 方法，所以这里的空 deps 只是占位。
+ * 旧版完整 description 仍保留在完整模式定义里，只在没有 `skills` 服务的旧
+ * 宿主或 skill 注册失败时作为回退；`skill` 按需加载的是这份去重后的正文。
  */
 export function workBuddyImageGuide(): string {
-  const full = createImageTool({} as ImageToolDeps)
-  const properties = full.parameters['properties'] as Record<string, { description?: string }>
-  const parameterNotes = ['prompt', 'size', 'image', 'model'].map(name => (
-    `${name} 参数：${properties[name]?.description ?? ''}`
-  ))
-  return [full.description, '', ...parameterNotes].join('\n')
+  return WORKBUDDY_IMAGE_SKILL_GUIDE
 }
 
 /** 宿主 tools 服务里本工具用到的那一个方法。 */

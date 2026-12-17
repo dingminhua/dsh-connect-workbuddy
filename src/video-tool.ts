@@ -47,6 +47,7 @@ import {
   type WorkBuddyVideoOutcome,
   type WorkBuddyVideoSubmission,
 } from './video-gen.ts'
+import { WORKBUDDY_VIDEO_SKILL_GUIDE } from './video-guide.ts'
 
 /** 工具名。宿主禁止 `run_code`，这个名字与其它 connect 插件的命名习惯一致。 */
 export const WORKBUDDY_VIDEO_TOOL_NAME = 'workbuddy_draw_video'
@@ -1021,19 +1022,13 @@ function slimVideoToolParameters(): Record<string, unknown> {
 }
 
 /**
- * 完整模型说明书：旧版完整 description，加上被精简掉的十二个参数完整说明。
+ * 运行时 skill 的正文：去重压缩版（见 `video-guide.ts`）。
  *
- * 单一事实来源是完整模式的工具定义（旧宿主与降级路径仍在使用）；创建定义
- * 不会调用任何 deps 方法，所以空 deps 只是占位。
+ * 旧版完整 description 仍保留在完整模式定义里，只在没有 `skills` 服务的旧
+ * 宿主或 skill 注册失败时作为回退；`skill` 按需加载的是这份去重后的正文。
  */
 export function workBuddyVideoGuide(): string {
-  const full = createVideoTool({} as VideoToolDeps)
-  const properties = full.parameters['properties'] as Record<string, { description?: string }>
-  const names = [
-    'prompt', 'image', 'last_image', 'reference_images', 'reference_videos', 'reference_audios',
-    'model', 'seconds', 'resolution', 'aspect_ratio', 'negative_prompt', 'enable_audio',
-  ]
-  return [full.description, '', ...names.map(name => `${name} 参数：${properties[name]?.description ?? ''}`)].join('\n')
+  return WORKBUDDY_VIDEO_SKILL_GUIDE
 }
 
 /** 宿主 tools 服务里本工具用到的那一个方法。 */

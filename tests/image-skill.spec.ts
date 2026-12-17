@@ -3,7 +3,7 @@
  *
  * 这份测试守三件事：
  *  1. 精简 schema 的常驻 token 确实降下来，同时参数结构与校验规则不变。
- *  2. 完整说明书（旧 description + 被精简掉的参数细节）在 skill 正文里一字不少。
+ *  2. 运行时 skill 正文使用去重压缩版，保留全部行为规则并显著短于完整回退 description。
  *  3. tools / skills 两个服务晚到、开关翻转、注册失败、服务卸载时的注册状态。
  */
 import { afterEach, describe, expect, it } from 'vitest'
@@ -106,21 +106,35 @@ describe('精简模式：工具 schema 只保留入口与护栏', () => {
   })
 })
 
-describe('完整说明书：旧 description 与参数细节都在 skill 正文里', () => {
-  it('workBuddyImageGuide 以完整 description 开头，并附带四个参数的完整说明', () => {
+describe('运行时 skill 正文：保留全部规则的去重压缩版', () => {
+  it('workBuddyImageGuide 使用压缩版，保留关键规则并短于完整回退 description', () => {
     const full = createImageTool(deps())
     const guide = workBuddyImageGuide()
-    expect(guide.startsWith(full.description)).toBe(true)
-    expect(guide.length).toBeGreaterThan(7900)
-    expect(guide).toContain('(a) 画什么：prompt 写主体')
-    expect(guide).toContain('(d) size 怎么填（必填）')
-    expect(guide).toContain('两条边各 512–2560')
+    expect(guide).not.toBe(full.description)
+    expect(guide.length).toBeLessThan(6000)
+    expect(guide.length).toBeLessThan(full.description.length)
+    expect(guide).toContain('【通用】')
+    expect(guide).toContain('以下「必须先等用户明确同意」只有七条')
+    expect(guide).toContain('【画什么】')
+    expect(guide).toContain('【报价】')
+    expect(guide).toContain('【区域】')
+    expect(guide).toContain('【size（必填）】')
+    expect(guide).toContain('【image】')
+    expect(guide).toContain('【model】')
+    expect(guide).toContain('【计费边界与返回】')
+    expect(guide).toContain('两边各 512–2560')
     expect(guide).toContain('C:\\\\abs\\\\a.png')
-    expect(guide).toContain('空字符串也算留空')
-    expect(guide).toContain('prompt 参数：')
-    expect(guide).toContain('size 参数：')
-    expect(guide).toContain('image 参数：')
-    expect(guide).toContain('model 参数：')
+    expect(guide).toContain('空串也算空')
+    expect(guide).toContain('hunyuan-image-v3.0')
+    expect(guide).toContain('INVALID_ARGS')
+    expect(guide).toContain('5:1')
+    // 旧版把四个参数说明整段追加在正文末尾；压缩版已把这些细节并入【image】【model】等章节。
+    expect(guide).not.toContain('prompt 参数：')
+    expect(guide).not.toContain('size 参数：')
+    expect(guide).not.toContain('image 参数：')
+    expect(guide).not.toContain('model 参数：')
+    // 水印模型的价格只保留一处，其他位置改用指引，避免同一段代价说两遍。
+    expect(guide.match(/11\.1/g)?.length).toBe(1)
   })
 })
 
@@ -371,7 +385,7 @@ describe('apply 接线（真实 Cordis Context）', () => {
       .toBe(WORKBUDDY_IMAGE_SLIM_DESCRIPTION)
     expect(tools.registered.get(WORKBUDDY_IMAGE_TOOL_NAME)?.description).not.toContain('(d) size')
     const skill = skills.registered.get(WORKBUDDY_IMAGE_SKILL_NAME)
-    expect(skill?.content).toContain('(d) size 怎么填（必填）')
+    expect(skill?.content).toContain('【size（必填）】')
     expect(skill?.content).toContain('C:\\\\abs\\\\a.png')
     expect(skill?.source).toBe('runtime')
 
@@ -406,6 +420,6 @@ describe('apply 接线（真实 Cordis Context）', () => {
     const skills = ctx.get('skills') as unknown as FakeSkills
     await expect.poll(() => tools.registered.get(WORKBUDDY_IMAGE_TOOL_NAME)?.description)
       .toBe(WORKBUDDY_IMAGE_SLIM_DESCRIPTION)
-    expect(skills.registered.get(WORKBUDDY_IMAGE_SKILL_NAME)?.content).toContain('(d) size 怎么填（必填）')
+    expect(skills.registered.get(WORKBUDDY_IMAGE_SKILL_NAME)?.content).toContain('【size（必填）】')
   })
 })

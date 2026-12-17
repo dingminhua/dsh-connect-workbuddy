@@ -3,7 +3,7 @@
  *
  * 守三件事：
  *  1. 精简 schema 确实把 766 tokens 的常驻占用降下来，同时 12 个参数的结构与 required 不变。
- *  2. 完整说明书（旧 description + 被精简掉的十二个参数细节）在 skill 正文里一字不少。
+ *  2. 运行时 skill 正文使用去重压缩版，保留全部行为规则并显著短于旧版完整说明书。
  *  3. 真实 apply 接线：视频开关翻转、skills 服务缺席/晚到时的工具与 skill 状态。
  */
 import { afterEach, describe, expect, it } from 'vitest'
@@ -108,20 +108,25 @@ describe('视频工具精简模式：只保留入口与短参数说明', () => {
   })
 })
 
-describe('视频完整说明书：旧 description 与十二个参数细节都在 skill 正文里', () => {
-  it('workBuddyVideoGuide 以完整 description 开头，并附带全部参数的完整说明', () => {
+describe('运行时 skill 正文：保留全部规则的去重压缩版', () => {
+  it('workBuddyVideoGuide 使用压缩版，保留关键规则并短于旧版完整说明书', () => {
     const full = createVideoTool(EMPTY_DEPS)
     const guide = workBuddyVideoGuide()
-    expect(guide.startsWith(full.description)).toBe(true)
-    expect(guide.length).toBeGreaterThan(2250)
-    expect(guide).toContain('首尾帧模式用 image（首帧）/ last_image（尾帧）')
+    expect(guide).not.toBe(full.description)
+    expect(guide.length).toBeLessThan(2000)
+    expect(guide).toContain('首尾帧模式')
+    expect(guide).toContain('参考模式')
     expect(guide).toContain('十二个参数')
-    expect(guide).toContain('maxReferenceImages / framesExclusiveWithReferenceMaterials')
+    expect(guide).toContain('maxReferenceImages')
+    expect(guide).toContain('framesExclusiveWithReferenceMaterials')
     expect(guide).toContain('minSeconds..maxSeconds')
     expect(guide).toContain('videoGeneration.resolutions')
-    for (const name of VIDEO_PARAM_NAMES) {
-      expect(guide).toContain(`${name} 参数：`)
-    }
+    expect(guide).toContain('aspectRatios')
+    expect(guide).toContain('enable_audio')
+    expect(guide).toContain('credit')
+    expect(guide).not.toContain('prompt 参数：')
+    expect(guide).not.toContain('model 参数：')
+    expect(guide).not.toContain('image 参数：')
   })
 })
 
@@ -266,7 +271,7 @@ describe('视频工具 apply 接线（真实 Cordis Context）', () => {
     await expect.poll(() => tools.registered.get(WORKBUDDY_IMAGE_TOOL_NAME)?.description)
       .toBe(WORKBUDDY_IMAGE_SLIM_DESCRIPTION)
     expect(skills.registered.get(WORKBUDDY_VIDEO_SKILL_NAME)?.content).toContain('十二个参数')
-    expect(skills.registered.get(WORKBUDDY_IMAGE_SKILL_NAME)?.content).toContain('(d) size 怎么填（必填）')
+    expect(skills.registered.get(WORKBUDDY_IMAGE_SKILL_NAME)?.content).toContain('【size（必填）】')
 
     liveConfig.regions = { cn: { enabled: true, imageToolEnabled: true, videoToolEnabled: false } }
     ;(ctx as unknown as { emit(name: string): void }).emit('loader/volatile-update')
