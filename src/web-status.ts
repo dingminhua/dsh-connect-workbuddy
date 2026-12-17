@@ -371,6 +371,12 @@ export interface WorkBuddyStatusRouteOptions {
    */
   videoToolEnabled?(region: WorkBuddyRegion): boolean
   /**
+   * Whether the Host records the optional credit ledger in this region.
+   * Optional, absent reads as OFF — recording writes a journal to disk, so an
+   * older Host that cannot answer must not be read as consent.
+   */
+  creditLedgerEnabled?(region: WorkBuddyRegion): boolean
+  /**
    * The video model pinned per tag in this region (`text-to-video` /
    * `image-to-video`), as a model id from that region's own catalog.
    *
@@ -1604,6 +1610,9 @@ export async function workBuddyWebStatus(
   // so an older Host that cannot answer must not be read as consent.
   const imageToolEnabled = deps.imageToolEnabled?.(region) ?? false
   const videoToolEnabled = deps.videoToolEnabled?.(region) ?? false
+  // `=== true`, like the two above: recording a journal is opt-in and an older
+  // Host that cannot answer must never be read as consent.
+  const creditLedgerEnabled = deps.creditLedgerEnabled?.(region) === true
   // Absent reads as "nothing pinned", never as a made-up id: the picker then
   // shows its default row, which is exactly what the tool would do anyway.
   const preferredVideoModels = deps.preferredVideoModels?.(region) ?? {}
@@ -1685,6 +1694,7 @@ export async function workBuddyWebStatus(
       showNewModelsInMainUi,
       imageToolEnabled,
       videoToolEnabled,
+      creditLedgerEnabled,
       preferredVideoModels,
       preferredImageModel,
       cliBridgeEnabled,
@@ -1748,6 +1758,7 @@ export async function workBuddyWebStatus(
       creditPosition,
       imageToolEnabled,
       videoToolEnabled,
+      creditLedgerEnabled,
       preferredVideoModels,
       preferredImageModel,
       cliBridgeEnabled,
@@ -1797,6 +1808,7 @@ export async function workBuddyWebStatus(
     creditPosition,
     imageToolEnabled,
     videoToolEnabled,
+    creditLedgerEnabled,
     preferredVideoModels,
     preferredImageModel,
     cliBridgeEnabled,

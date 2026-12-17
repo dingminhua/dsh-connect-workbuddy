@@ -991,6 +991,16 @@ export function regionVideoToolEnabledOf(value: unknown, region: WorkBuddyWebReg
 }
 
 /**
+ * Whether the Host records the optional credit ledger for one region.
+ *
+ * OPT-IN like `imageToolEnabled`: absent/false reads as OFF, because recording
+ * writes a journal to disk — an older config must not silently start one.
+ */
+export function regionCreditLedgerOf(value: unknown, region: WorkBuddyWebRegion): boolean {
+  return regionSlotOf(value, region)['creditLedger'] === true
+}
+
+/**
  * The video model pinned per tag in one region, or an empty record.
  *
  * A PIN, not an authorisation: reading it grants nothing, and an absent entry
@@ -1238,6 +1248,18 @@ export function nextRegionVideoToolEnabled(
   return nextRegionSlots(regionsMapOf(value), region, {
     ...regionSlotOf(value, region),
     videoToolEnabled: enabled,
+  })
+}
+
+/** Build the next `regions` value for the credit-ledger opt-in (same merge rule). */
+export function nextRegionCreditLedger(
+  value: unknown,
+  region: WorkBuddyWebRegion,
+  enabled: boolean,
+): Record<string, unknown> {
+  return nextRegionSlots(regionsMapOf(value), region, {
+    ...regionSlotOf(value, region),
+    creditLedger: enabled,
   })
 }
 
@@ -1672,6 +1694,12 @@ export type WorkBuddyWebUsage =
      */
     videoToolEnabled?: boolean
     /**
+     * Whether the Host records the credit ledger here (opt-in). Absent is NOT
+     * consent; travels on the Host answer so the statistics switch renders the
+     * committed value, not a stale browser mirror.
+     */
+    creditLedgerEnabled?: boolean
+    /**
      * The video model pinned per tag here (`text-to-video` /
      * `image-to-video`), as a model id from this region's catalog.
      *
@@ -1889,6 +1917,8 @@ export type WorkBuddyWebUsage =
      * Same opt-IN travel semantics as `imageToolEnabled`.
      */
     videoToolEnabled?: boolean
+    /** Whether the Host records the credit ledger here (opt-in); absent is OFF. */
+    creditLedgerEnabled?: boolean
     /**
      * The video model pinned per tag here; see the signed-out variant for why
      * this travels on the Host's answer instead of the browser mirror.

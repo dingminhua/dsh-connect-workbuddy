@@ -167,6 +167,8 @@ export const en = {
   'row.ledgerExpiryRow': '{credits} credits expire {date}',
   'row.ledgerExpiryNone': 'No expiring credits in the current snapshot.',
   'row.ledgerError': 'Failed to load statistics: {message}',
+  'row.creditLedgerLabel': 'Record credit ledger',
+  'row.creditLedgerHint': 'Off by default. When on, the Host saves one daily credit snapshot to a local file for the statistics tab. Nothing is uploaded and nothing leaves this machine.',
   // Issue #139. The upstream published daily hours for a promotion that this
   // plugin could not read, so the badge and the discounted price are hidden.
   // Saying so is the whole point: the alternative is a badge that silently
@@ -1089,6 +1091,8 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.ledgerExpiryRow': '{credits} 积分将于 {date} 过期',
   'row.ledgerExpiryNone': '当前快照中没有临期积分。',
   'row.ledgerError': '统计加载失败：{message}',
+  'row.creditLedgerLabel': '记录积分账本',
+  'row.creditLedgerHint': '默认关闭。开启后宿主会把每日积分快照存到本地文件，供统计页展示；不会上传，也不会离开这台机器。',
   'row.diagPromoUnreadable': '{count} 条活动时段读不懂 —— 徽标已隐藏',
   'row.cardCrashed': '配置区渲染失败。',
   'row.cardCrashedHint': '模型服务本身未受影响，对话与积分仍可用。反馈问题时请附上上面这行。',

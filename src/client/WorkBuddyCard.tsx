@@ -31,6 +31,7 @@ import { createElement as h } from 'react'
 import type { ErrorInfo, ReactElement, ReactNode } from 'react'
 import {
   nextRegionCnBase,
+  nextRegionCreditLedger,
   nextRegionCreditPosition,
   nextRegionCreditsShown,
   nextRegionNewModelsShown,
@@ -40,6 +41,7 @@ import {
   nextRegionPreferredVideoModels,
   nextRegionVideoToolEnabled,
   regionCnBaseOf,
+  regionCreditLedgerOf,
   regionCreditsShownOf,
   regionNewModelsShownOf,
   regionMultiplierRefreshOf,
@@ -79,7 +81,7 @@ import type {
   WorkBuddyWebSearchPath,
   WorkBuddyWebUsage,
 } from '../status-paths.ts'
-import { channelRejectContinueOf, cliBridgeEffortOf, cliBridgeEnabledOf, cliBridgeModelOf, cliBridgeRegionOrderOf, extraInjectedPrefixesOf, isFileContentionWriteError, sessionTitleOf, sidebarPanelEnabledOf, upstreamSwitchOf, writeAccountSlot, writeCliBridgeEnabled, writeCliBridgeEffort, writeCliBridgeModel, writeCliBridgeRegionOrder, writeRegionCnBase, writeRegionCreditPosition, writeRegionCreditsShown, writeRegionMultiplierRefresh, writeRegionNewModelsShown, writeRegionEnabled, writeRegionImageToolEnabled, writeRegionPreferredImageModel, writeRegionPreferredVideoModels, writeRegionVideoToolEnabled, writeRegionModels, writeSidebarPanelEnabled, webSearchEnabledOf, writeWebSearchEnabled, writePollIntervalMs, pollIntervalMsOf, writeUpstreamSwitch } from './account-selection.ts'
+import { channelRejectContinueOf, cliBridgeEffortOf, cliBridgeEnabledOf, cliBridgeModelOf, cliBridgeRegionOrderOf, extraInjectedPrefixesOf, isFileContentionWriteError, sessionTitleOf, sidebarPanelEnabledOf, upstreamSwitchOf, writeAccountSlot, writeCliBridgeEnabled, writeCliBridgeEffort, writeCliBridgeModel, writeCliBridgeRegionOrder, writeRegionCnBase, writeRegionCreditLedger, writeRegionCreditPosition, writeRegionCreditsShown, writeRegionMultiplierRefresh, writeRegionNewModelsShown, writeRegionEnabled, writeRegionImageToolEnabled, writeRegionPreferredImageModel, writeRegionPreferredVideoModels, writeRegionVideoToolEnabled, writeRegionModels, writeSidebarPanelEnabled, webSearchEnabledOf, writeWebSearchEnabled, writePollIntervalMs, pollIntervalMsOf, writeUpstreamSwitch } from './account-selection.ts'
 import { resolveCnGateway } from '../cn-gateway.ts'
 // The watermark-free model id is shared with the tool on purpose: if the picker
 // and the tool disagreed about which id means "no watermark", the card would
@@ -1436,6 +1438,18 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
   }
 
   /**
+   * Whether the Host records the credit ledger in this region. Same read
+   * preference as the other opt-ins: the Host's answer wins over the browser
+   * mirror (which can be stale on affected 0.1.7 deployments), and absent is
+   * NOT consent — an older Host that cannot answer leaves the ledger OFF.
+   */
+  const creditLedgerOn = (item: WorkBuddyWebRegion): boolean => {
+    const usage = statusByRegion[item] as { creditLedgerEnabled?: unknown } | undefined
+    if (typeof usage?.creditLedgerEnabled === 'boolean') return usage.creditLedgerEnabled
+    return regionCreditLedgerOf(settingsScope?.getSnapshot().value, item)
+  }
+
+  /**
    * The video model pinned for one mode tag in this region, or `''` for "no pin".
    *
    * Same read order as {@link videoToolOn} and for the same measured reason: the
@@ -2046,6 +2060,32 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
       // Re-read the Host so the box renders the committed value, for the same
       // measured reason as toggleImageTool: this namespace's browser mirror is
       // written by the Host endpoint and does not come back through scope.set.
+      await refreshUsage(item)
+    } catch (error: unknown) {
+      if (mounted.current) setAccountError(error instanceof Error ? error.message : t('row.requestFailed'))
+    } finally {
+      if (mounted.current) setTogglingCredits(undefined)
+    }
+  }
+
+  /**
+   * Toggle this region's credit-ledger opt-in from the statistics tab. Same
+   * shape as toggleImageTool: merge the one flag, verify the write landed, and
+   * re-read the Host so the checkbox shows the committed value, not the stale
+   * browser mirror.
+   */
+  const toggleCreditLedger = async (item: WorkBuddyWebRegion, enabled: boolean): Promise<void> => {
+    if (settingsScope === undefined) return
+    setTogglingCredits(item)
+    try {
+      const regions = nextRegionCreditLedger(settingsScope.getSnapshot().value, item, enabled) as Record<string, unknown>
+      const slot = regions[item]
+      await writeRegionCreditLedger(
+        settingsScope,
+        item,
+        enabled,
+        typeof slot === 'object' && slot !== null ? slot as Record<string, unknown> : {},
+      )
       await refreshUsage(item)
     } catch (error: unknown) {
       if (mounted.current) setAccountError(error instanceof Error ? error.message : t('row.requestFailed'))
@@ -5088,12 +5128,29 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                 hidden={!signedIn || panel !== 'ledger'}
               >
                 {panel === 'ledger'
-                  ? <WorkBuddyLedgerPanel
-                      region={activeRegion}
-                      t={t}
-                      fetcher={(url, init) => fetch(url, init)}
-                      disabled={!signedIn}
-                    />
+                  ? <>
+                      <label className="dsm-workbuddy-pref" title={t('row.creditLedgerHint')}>
+                        <input
+                          type="checkbox"
+                          className="dsm-workbuddy-credit-ledger-check"
+                          checked={creditLedgerOn(activeRegion)}
+                          disabled={!activeRegionOn || togglingCredits === activeRegion || !canWrite || saving || poolBusy}
+                          onChange={(event: { target: { checked: boolean } }) => {
+                            void toggleCreditLedger(activeRegion, event.target.checked)
+                          }}
+                        />
+                        <span className="dsm-workbuddy-pref-copy">
+                          <span className="dsm-workbuddy-pref-label">{t('row.creditLedgerLabel')}</span>
+                          <span className="dsm-workbuddy-pref-hint">{t('row.creditLedgerHint')}</span>
+                        </span>
+                      </label>
+                      <WorkBuddyLedgerPanel
+                        region={activeRegion}
+                        t={t}
+                        fetcher={(url, init) => fetch(url, init)}
+                        disabled={!signedIn}
+                      />
+                    </>
                   : null}
               </div>
               {/* SDK — the real-device section. Mounted only when its tab is

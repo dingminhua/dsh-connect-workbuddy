@@ -3990,6 +3990,11 @@ export function apply(ctx: Context, config: Config): void {
     /** Whether the model may call the video tool here. Same opt-IN read as above. */
     videoToolEnabled: region => regionStateOf(current(), region).videoToolEnabled === true,
     /**
+     * Whether the credit ledger is on here, for the statistics tab's switch.
+     * Same opt-IN read: `=== true`, so a config predating the field stays OFF.
+     */
+    creditLedgerEnabled: region => regionStateOf(current(), region).creditLedger === true,
+    /**
      * The video model pinned per tag in this region, for the card's per-mode
      * picker. Read from the committed value like the switches above: the picker
      * must render what the TOOL will actually use, not what the browser mirror
