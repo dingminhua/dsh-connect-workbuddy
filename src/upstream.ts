@@ -424,6 +424,151 @@ export interface WorkBuddyGrowthRedeemResult {
   alreadyClaimed?: boolean
 }
 
+/* ------------------------------------------------------------------------- *
+ * Buddy cat travel (issue #463) — domestic region only
+ * ------------------------------------------------------------------------- *
+ * The travel endpoints live under the same growth prefix as the streak/heatmap
+ * reads, but are the ONE part of growth that only exists on the CN gateway:
+ * the international gateway answers `travel/config` and `travel/status` with
+ * an empty `data: {}` because it has no Buddy module. The policy that only CN
+ * runs this lives in the Host; these transport methods stay region-agnostic
+ * and follow the credential's own host like every other growth call.
+ *
+ * Shapes measured by the #286 reporter and the community reference
+ * (88lin/workbuddy-auto-signin):
+ *   GET  /v2/activity/growth/buddy/travel/status
+ *     → data.{state, record_id, buddy_id, location, depart_at, arrive_at,
+ *             server_now, duration_hours, daily_limit_reached, reward_credit}
+ *   GET  /v2/activity/growth/buddy/travel/config
+ *     → data.locations[] (id/code/name/sort/duration_hours_min/max/...)
+ *   POST /v2/activity/growth/buddy/travel/depart   body {"location_id":N}
+ *   POST /v2/activity/growth/buddy/travel/claim    body {"record_id":N}
+ * The GETs reuse `readGrowthData`, which tries `/v2` then the bare path on a
+ * 404. The two writes below do the same fallback, because the reporter saw
+ * both prefixes answer 200 on the same gateway while pinning one spelling
+ * would silently break the other. Only a 404 falls through: a business refusal
+ * on the first form is the upstream's real answer and must not be sent twice.
+ */
+
+/** One destination the travel config offers. Unknown numeric fields are omitted. */
+export interface WorkBuddyTravelLocation {
+  id: number
+  name: string
+  code?: string
+  sort?: number
+  durationHoursMin?: number
+  durationHoursMax?: number
+  rewardCreditMin?: number
+  rewardCreditMax?: number
+}
+
+/** Normalized travel status; timestamps are epoch milliseconds. */
+export interface WorkBuddyTravelStatus {
+  /** `idle` | `traveling` | `arrived`; empty when the gateway sent no state. */
+  state: string
+  recordId?: number
+  buddyId?: number
+  location?: WorkBuddyTravelLocation
+  departAtMs?: number
+  arriveAtMs?: number
+  serverNowMs?: number
+  durationHours?: number
+  dailyLimitReached: boolean
+  rewardCredit: number
+  letterTitle?: string
+}
+
+/** Result of claiming a finished trip. */
+export interface WorkBuddyTravelClaimResult {
+  rewardCredit: number
+  energy?: number
+  alreadyClaimed?: boolean
+  letterTitle?: string
+}
+
+/**
+ * The upstream's known business refusal for dispatching a cat that has not
+ * been adopted yet: HTTP 403 with body message `no active buddy`.
+ *
+ * It is NOT a credential refusal even though the status is 403 — the generic
+ * `envelopeError` maps every 403 to WorkBuddyCredentialRejectedError, which
+ * would mark the account as rejected for a perfectly normal "you have no
+ * Buddy" answer. The depart method recognizes this exact answer before that
+ * mapping and throws this typed error so the batch can report a benign skip.
+ * Identified by its string `code` (not instanceof) for the same cross-bundle
+ * reason as WorkBuddyCredentialRejectedError.
+ */
+export class WorkBuddyTravelNoBuddyError extends Error {
+  readonly code = 'no-active-buddy'
+  constructor() {
+    super('no active buddy')
+    this.name = 'WorkBuddyTravelNoBuddyError'
+  }
+}
+
+/** Whether an error is the upstream's "no active buddy" refusal. */
+export function isTravelNoBuddyError(value: unknown): boolean {
+  return typeof value === 'object'
+    && value !== null
+    && (value as { code?: unknown }).code === 'no-active-buddy'
+}
+
+function travelNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** Seconds in the upstream payload → milliseconds for the rest of the plugin. */
+function travelSecondsToMs(value: unknown): number | undefined {
+  const seconds = travelNumber(value)
+  return seconds === undefined || seconds <= 0 ? undefined : seconds * 1000
+}
+
+function parseTravelLocation(value: unknown): WorkBuddyTravelLocation | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const raw = value as Record<string, unknown>
+  const id = travelNumber(raw['id'])
+  if (id === undefined) return undefined
+  const optional = (key: string): number | undefined => travelNumber(raw[key])
+  return {
+    id,
+    name: typeof raw['name'] === 'string' ? raw['name'] : '',
+    ...typeof raw['code'] === 'string' && raw['code'] !== '' ? { code: raw['code'] } : {},
+    ...optional('sort') === undefined ? {} : { sort: optional('sort')! },
+    ...optional('duration_hours_min') === undefined ? {} : { durationHoursMin: optional('duration_hours_min')! },
+    ...optional('duration_hours_max') === undefined ? {} : { durationHoursMax: optional('duration_hours_max')! },
+    ...optional('reward_credit_min') === undefined ? {} : { rewardCreditMin: optional('reward_credit_min')! },
+    ...optional('reward_credit_max') === undefined ? {} : { rewardCreditMax: optional('reward_credit_max')! },
+  }
+}
+
+function parseTravelStatus(data: Record<string, unknown>): WorkBuddyTravelStatus {
+  const location = parseTravelLocation(data['location'])
+  const letter = typeof data['letter'] === 'object' && data['letter'] !== null
+    ? data['letter'] as Record<string, unknown>
+    : undefined
+  const recordId = travelNumber(data['record_id'])
+  const buddyId = travelNumber(data['buddy_id'])
+  const departAtMs = travelSecondsToMs(data['depart_at'])
+  const arriveAtMs = travelSecondsToMs(data['arrive_at'])
+  const serverNowMs = travelSecondsToMs(data['server_now'])
+  const durationHours = travelNumber(data['duration_hours'])
+  return {
+    state: typeof data['state'] === 'string' ? data['state'] : '',
+    ...recordId === undefined ? {} : { recordId },
+    ...buddyId === undefined ? {} : { buddyId },
+    ...location === undefined ? {} : { location },
+    ...departAtMs === undefined ? {} : { departAtMs },
+    ...arriveAtMs === undefined ? {} : { arriveAtMs },
+    ...serverNowMs === undefined ? {} : { serverNowMs },
+    ...durationHours === undefined ? {} : { durationHours },
+    dailyLimitReached: data['daily_limit_reached'] === true,
+    rewardCredit: travelNumber(data['reward_credit']) ?? 0,
+    ...letter !== undefined && typeof letter['title'] === 'string' && letter['title'] !== ''
+      ? { letterTitle: letter['title'] }
+      : {},
+  }
+}
+
 /**
  * One promotional benefit the account may or may not still be entitled to.
  *
@@ -7205,6 +7350,123 @@ export class WorkBuddyUpstreamClient {
       credit,
       ...hasEnergy ? { energy: num('energy_granted') || num('energy') } : {},
       ...data['already_claimed'] === true ? { alreadyClaimed: true } : {},
+    }
+  }
+
+  /**
+   * POST one Buddy travel write, trying `/v2` then the bare form on a 404.
+   *
+   * The read helper can quietly fall back because a failed read is harmless.
+   * A write needs a hard failure when neither shape answers, so this returns
+   * the data object or throws. The 403 `no active buddy` refusal is recognized
+   * BEFORE `envelopeError` (which maps every 403 to a credential rejection) and
+   * surfaced as {@link WorkBuddyTravelNoBuddyError}, because "this account has
+   * not adopted a cat" is not a bad token. Only a 404 falls through to the
+   * second spelling — a business refusal is the gateway's real answer and must
+   * not be sent twice.
+   */
+  private async writeTravelData(
+    credential: WorkBuddyCredential,
+    barePath: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const base = billingBase(credential, this.cnBaseOf())
+    const headers = billingHeaders(credential, await this.wireIdentity(credential))
+    let lastResponse: Response | undefined
+    for (const path of [`/v2${barePath}`, barePath]) {
+      const response = await fetch(`${base}${path}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
+      })
+      if (response.status === 404) {
+        // Do NOT parse the 404 body before falling back: an edge/proxy often
+        // answers a missing route with an HTML page, and readEnvelopeFor would
+        // throw "non-JSON" and hide the working bare spelling. Drain the body
+        // so the socket can be reused, then try the other path.
+        try { await response.body?.cancel() } catch { /* already consumed or no body */ }
+        lastResponse = response
+        continue
+      }
+      const envelope = await this.readEnvelopeFor(response, credential)
+      if (!response.ok || envelope.code !== 0) {
+        if (response.status === 403 && envelope.msg.trim().toLowerCase() === 'no active buddy') {
+          throw new WorkBuddyTravelNoBuddyError()
+        }
+        throw envelopeError(response.status, envelope, provenanceOf(credential))
+      }
+      return typeof envelope.data === 'object' && envelope.data !== null
+        ? envelope.data as Record<string, unknown>
+        : {}
+    }
+    if (lastResponse !== undefined) {
+      let lastEnvelope: Envelope | undefined
+      try {
+        lastEnvelope = await this.readEnvelopeFor(lastResponse, credential)
+      } catch { /* non-JSON 404 page */ }
+      if (lastEnvelope !== undefined) {
+        throw envelopeError(lastResponse.status, lastEnvelope, provenanceOf(credential))
+      }
+    }
+    throw new Error('workbuddy upstream travel write failed: neither spelling answered (http 404)')
+  }
+
+  /** Current Buddy trip, or undefined when neither growth spelling answered. */
+  async fetchTravelStatus(credential: WorkBuddyCredential): Promise<WorkBuddyTravelStatus | undefined> {
+    const data = await this.readGrowthData(credential, '/activity/growth/buddy/travel/status')
+    return data === undefined ? undefined : parseTravelStatus(data)
+  }
+
+  /**
+   * Destinations the travel config offers, in upstream order (the batch runner
+   * picks for itself). Undefined means unreadable; an empty list is a valid
+   * answer that the runner reports as "no destination".
+   */
+  async fetchTravelConfig(credential: WorkBuddyCredential): Promise<readonly WorkBuddyTravelLocation[] | undefined> {
+    const data = await this.readGrowthData(credential, '/activity/growth/buddy/travel/config')
+    if (data === undefined) return undefined
+    const raw = data['locations']
+    if (!Array.isArray(raw)) return []
+    const locations: WorkBuddyTravelLocation[] = []
+    for (const item of raw) {
+      const location = parseTravelLocation(item)
+      if (location !== undefined) locations.push(location)
+    }
+    return locations
+  }
+
+  /**
+   * Dispatch the Buddy to one destination. The caller must only call this when
+   * it has read an `idle` status and the server did not report the daily limit
+   * reached. Throws {@link WorkBuddyTravelNoBuddyError} for the known
+   * `no active buddy` refusal so the batch can treat it as a benign skip.
+   */
+  async departTravel(credential: WorkBuddyCredential, locationId: number): Promise<WorkBuddyTravelStatus> {
+    const data = await this.writeTravelData(credential, '/activity/growth/buddy/travel/depart', { location_id: locationId })
+    return parseTravelStatus(data)
+  }
+
+  /**
+   * Claim the reward of a finished trip. Sends `record_id` when the status
+   * carried one (the community reference does), and an empty body otherwise so
+   * an older gateway that ignores the field still accepts the call.
+   */
+  async claimTravel(credential: WorkBuddyCredential, recordId?: number): Promise<WorkBuddyTravelClaimResult> {
+    const body = recordId !== undefined && Number.isFinite(recordId) && recordId > 0 ? { record_id: recordId } : {}
+    const data = await this.writeTravelData(credential, '/activity/growth/buddy/travel/claim', body)
+    const rewardCredit = travelNumber(data['reward_credit']) ?? travelNumber(data['credit']) ?? 0
+    const energy = travelNumber(data['energy_granted']) ?? travelNumber(data['energy'])
+    const letter = typeof data['letter'] === 'object' && data['letter'] !== null
+      ? data['letter'] as Record<string, unknown>
+      : undefined
+    return {
+      rewardCredit,
+      ...energy === undefined ? {} : { energy },
+      ...data['already_claimed'] === true ? { alreadyClaimed: true } : {},
+      ...letter !== undefined && typeof letter['title'] === 'string' && letter['title'] !== ''
+        ? { letterTitle: letter['title'] }
+        : {},
     }
   }
 
