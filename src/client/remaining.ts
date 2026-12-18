@@ -22,15 +22,6 @@ const HOUR_MS = 60 * MINUTE_MS
 const DAY_MS = 24 * HOUR_MS
 
 /**
- * How far out hours stop being the useful unit.
- *
- * Below this, hours; at or above it, days. The cut is at TWO days rather than
- * one so that 30 hours reads as "约 30 小时后" instead of rounding to "约 1 天后",
- * which would understate it by six hours.
- */
-const DAYS_AT_MS = 2 * DAY_MS
-
-/**
  * The recovery form of the same duration: "约 2 小时后恢复".
  *
  * The bare duration answers "how long?", but beside a red dot on an account row
@@ -49,8 +40,10 @@ export function recoversInText(t: Translate, untilMs: number, nowMs: number): st
   const left = untilMs - nowMs
   if (left <= 0) return ''
   if (left < MINUTE_MS) return t('row.recoversImminent')
-  if (left < HOUR_MS) return t('row.recoversMinutes', { count: Math.round(left / MINUTE_MS) })
-  if (left < DAYS_AT_MS) return t('row.recoversHours', { count: Math.round(left / HOUR_MS) })
+  const minutes = Math.round(left / MINUTE_MS)
+  if (minutes < 60) return t('row.recoversMinutes', { count: minutes })
+  const hours = Math.round(left / HOUR_MS)
+  if (hours < 48) return t('row.recoversHours', { count: hours })
   return t('row.recoversDays', { count: Math.round(left / DAY_MS) })
 }
 
@@ -65,12 +58,16 @@ export function recoversInText(t: Translate, untilMs: number, nowMs: number): st
  * Rounding is deliberately coarse — "约 1 小时后" for 69 minutes is what a reader
  * wants, and a precision that changes every minute would be noise rather than
  * information. The absolute instant sits right beside it for anyone who needs it.
+ * Unit selection uses the ROUNDED count, so 59.6 minutes becomes "约 1 小时后"
+ * rather than the contradictory "约 60 分钟后"; the same carry applies at 48h.
  */
 export function remainingText(t: Translate, untilMs: number, nowMs: number): string {
   const left = untilMs - nowMs
   if (left <= 0) return ''
   if (left < MINUTE_MS) return t('row.remainingImminent')
-  if (left < HOUR_MS) return t('row.remainingMinutes', { count: Math.round(left / MINUTE_MS) })
-  if (left < DAYS_AT_MS) return t('row.remainingHours', { count: Math.round(left / HOUR_MS) })
+  const minutes = Math.round(left / MINUTE_MS)
+  if (minutes < 60) return t('row.remainingMinutes', { count: minutes })
+  const hours = Math.round(left / HOUR_MS)
+  if (hours < 48) return t('row.remainingHours', { count: hours })
   return t('row.remainingDays', { count: Math.round(left / DAY_MS) })
 }
