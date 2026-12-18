@@ -167,8 +167,8 @@ import { resolveProbeModel } from './account-pool.ts'
 import { oauthPoll, oauthStart } from './oauth.ts'
 import { mergeTransferRecords, parseTransferFile, previewTransferFile, transferRecordOf } from './transfer.ts'
 import {
-  creditFloorExclusion,
   effectiveMembersOf,
+  poolExclusionOf,
   rankPool,
   TRANSPORT_COOLDOWN_MS,
 } from './account-pool.ts'
@@ -852,7 +852,8 @@ export interface Config {
    * 第三方搜索插件零冲突：id 不同、patch 不碰、开关关着时连 provider 都不注册。
    *
    * 默认关闭。开启时按用户当前选中的账号检索（按 `llmProvider` 选区），
-   * token 失效时用本插件已有的刷新链在内存续期，不写任何别人的凭据文件。
+   * token 失效时走凭据库的 owner 闸门：可续期来源刷新并写回本插件 vault，
+   * 桌面来源只重读桌面文件，导入来源只读报错。绝不写桌面 App 的凭据文件。
    */
   webSearch?: {
     /** 是否注册这个 provider。absent / false 都不注册。 */
@@ -3812,12 +3813,23 @@ export function apply(ctx: Context, config: Config): void {
      * account rate-limited while the pool has already moved past its cooldown.
      */
     accountExclusions: async (region: WorkBuddyRegion) => {
+      const accounts = await stacks[region].store.accounts()
       const probes = await readPoolProbes(region)
       const nowMs = Date.now()
       const out: Record<string, WorkBuddyWebPoolExclusion> = {}
-      for (const [accountId, probe] of Object.entries(probes)) {
-        const excludedBy = exclusionOf(probe, nowMs)
-        if (excludedBy !== undefined) out[accountId] = excludedBy
+      for (const account of accounts) {
+        const probe = probes[account.id]
+        const excludedBy = poolExclusionOf({
+          account: {
+            id: account.id,
+            accountName: account.accountName,
+            ...account.credentialOwner === undefined ? {} : { credentialOwner: account.credentialOwner },
+            ...account.enterprise === true ? { enterprise: true } : {},
+          },
+          ...probe === undefined ? {} : { probe },
+          tokenExpiresAtMs: account.tokenExpiresAtMs,
+        }, nowMs)
+        if (excludedBy !== undefined) out[account.id] = excludedBy
       }
       return out
     },
@@ -4819,7 +4831,7 @@ export function apply(ctx: Context, config: Config): void {
     const excluded = members
       .map(member => ({
         id: member.account.id,
-        excludedBy: exclusionOf(member.probe, nowMs) ?? creditFloorExclusion(member, creditFloor),
+        excludedBy: poolExclusionOf(member, nowMs, creditFloor),
       }))
       .filter((entry): entry is { id: string, excludedBy: WorkBuddyPoolExclusion } => entry.excludedBy !== undefined)
     if (excluded.length === 0) {

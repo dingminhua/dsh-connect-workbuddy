@@ -1971,7 +1971,7 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     // second definition of "excluded" would let the reply blame a reason the
     // ranking never used — the card and the traffic disagreeing, but in prose.
     expect(explainer, 'the explanation re-derives the verdict instead of asking the pool')
-      .toContain('exclusionOf(')
+      .toContain('poolExclusionOf(')
     expect(explainer, 'the explanation duplicates the cooldown rule')
       .not.toContain('retryAtMs')
     // No network on the failure path: the user is waiting on a request that just

@@ -16,7 +16,8 @@
  * 设计约束（项目级）：
  * - 不依赖任何其它插件，不检查、不枚举、不转交任何别的注册；凭据经调用方注入
  *   的 `resolveCredential` 回调取得（本插件已有的 `WorkBuddyCredentialStore`）。
- * - 不读写别人的凭据文件：token 刷新由回调里注入的 `refreshToken` 在内存完成。
+ * - 不读写别人的凭据文件：token 刷新由注入的 `refreshToken` 交给凭据库处理，
+ *   可续期来源会写回本插件自己的 vault；桌面来源只重读，导入来源只读拒绝。
  * - 只做只读查询：模块本身不写盘；把宿主 `searchProvider` 指向本 provider 由
  *   index.ts 的开关联动负责（provider 以新 id 注册，不顶替内置 id）。
  *
@@ -85,8 +86,8 @@ export interface WorkBuddySearchDeps {
    */
   resolveCredential(llmProvider?: string): Promise<WorkBuddyCredential>
   /**
-   * 上游拒绝（401/会话失效）时强制刷新凭据再试一次。返回新凭据后由调用方
-   * 决定是否重试搜索；不写盘。
+   * 上游拒绝（401/会话失效）时请求一次可用凭据再重试。可续期来源由凭据库
+   * 刷新并持久化；桌面来源只重读，导入来源返回只读错误。
    */
   refreshToken?(credential: WorkBuddyCredential): Promise<WorkBuddyCredential>
   /** CN 网关覆盖（issue #220）；空串表示用默认网关。 */

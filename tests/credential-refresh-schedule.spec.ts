@@ -120,7 +120,7 @@ describe('credential renewal is a peer of the reward jobs', () => {
     // first so a read-only member never becomes a renewal candidate.
     const tick = functionCode('credentialRefreshTick')
     expect(tick).toContain('isRenewableCredentialOwner')
-    expect(tick).toMatch(/isRenewableCredentialOwner\([^)]*\)\)\s*continue/u)
+    expect(tick).toMatch(/!isRenewableCredentialOwner\([^)]*\)\)\s*continue/u)
   })
 
   it('re-syncs its timers on a settings write, so the switch bites immediately', () => {

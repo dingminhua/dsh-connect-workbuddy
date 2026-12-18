@@ -64,7 +64,8 @@ export interface WorkBuddyPoolAccount {
   enterprise?: boolean
   /**
    * Which session owns this account's credential, when the credential store
-   * knows. Pure ranking ignores it; the card forwards it to its owner tag.
+   * knows. Ranking uses it to exclude expired read-only credentials; the card
+   * forwards it to its owner tag.
    */
   credentialOwner?: WorkBuddyCredentialOwner
 }
@@ -627,12 +628,7 @@ export function rankPool(
     // The safety line is an ADDITIONAL, in-memory exclusion: it never writes a
     // probe or vault state, so a daily reset (balance rises above the floor)
     // clears it on the next snapshot with no local bookkeeping (#376).
-    const owner = member.account.credentialOwner
-    const excludedBy = exclusionOf(member.probe, nowMs)
-      ?? creditFloorExclusion(member, creditFloor)
-      ?? (owner !== undefined && isExpiredReadOnlyOwner(owner, member.tokenExpiresAtMs, nowMs)
-        ? 'credential-expired'
-        : undefined)
+    const excludedBy = poolExclusionOf(member, nowMs, creditFloor)
     let atRiskAmount = member.credits?.expiringSoon ?? 0
     let firstDeadline = atRiskAmount > 0
       ? member.credits?.nearestExpiryMs ?? Number.POSITIVE_INFINITY
@@ -769,6 +765,24 @@ export function rankPool(
     ...tokenExpiresAtMs === undefined ? {} : { tokenExpiresAtMs },
     ...excludedBy === undefined ? {} : { excludedBy },
   }))
+}
+
+/**
+ * The single exclusion verdict shared by ranking, shortfall explanations and
+ * account-status projections. A probe or safety-line exclusion wins; otherwise
+ * an expired read-only credential is excluded until its source renews it.
+ */
+export function poolExclusionOf(
+  member: WorkBuddyPoolMember,
+  nowMs: number,
+  creditFloor = 0,
+): WorkBuddyPoolExclusion | undefined {
+  const owner = member.account.credentialOwner
+  return exclusionOf(member.probe, nowMs)
+    ?? creditFloorExclusion(member, creditFloor)
+    ?? (owner !== undefined && isExpiredReadOnlyOwner(owner, member.tokenExpiresAtMs, nowMs)
+      ? 'credential-expired'
+      : undefined)
 }
 
 /**

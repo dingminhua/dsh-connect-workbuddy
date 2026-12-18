@@ -691,15 +691,17 @@ describe('WorkBuddyCredentialStore multi-account discovery', () => {
 
 describe('WorkBuddyCredentialStore refresh', () => {
   it('keeps a still-valid token when refresh fails', async () => {
-    await writeAuth(LIVE, accountDoc({
-      auth: { accessToken: 'token-live', refreshToken: 'r', expiresAt: Date.now() + 60_000 },
-    }))
+    const vaultDir = join(root, 'vault')
+    let calls = 0
     const store = new WorkBuddyCredentialStore({
-      authDirs: [join(root, AUTH_DIR)],
-      refresh: async () => { throw new Error('refresh endpoint down') },
+      authDirs: [join(root, 'missing')],
+      vaultDir,
+      refresh: async () => { calls += 1; throw new Error('refresh endpoint down') },
     })
+    await addPluginAccount(store, { accessToken: 'token-live', expiresAtMs: Date.now() + 60_000 })
     const credential = await store.resolve()
     expect(credential.accessToken).toBe('token-live')
+    expect(calls, 'the renewable credential must actually attempt refresh').toBe(1)
   })
 
   it('persists a plugin refresh to the unified vault and never writes the desktop file', async () => {
@@ -834,15 +836,16 @@ describe('WorkBuddyCredentialStore refresh', () => {
   })
 
   it('throws when the token is expired and refresh fails', async () => {
-    await writeAuth(LIVE, accountDoc({
-      auth: { accessToken: 'token-dead', refreshToken: 'r', expiresAt: Date.now() - 1000 },
-    }))
+    const vaultDir = join(root, 'vault')
+    let calls = 0
     const store = new WorkBuddyCredentialStore({
-      authDirs: [join(root, AUTH_DIR)],
-      ownPath: join(root, 'own-auth.json'),
-      refresh: async () => { throw new Error('nope') },
+      authDirs: [join(root, 'missing')],
+      vaultDir,
+      refresh: async () => { calls += 1; throw new Error('nope') },
     })
+    await addPluginAccount(store, { accessToken: 'token-dead', expiresAtMs: Date.now() - 1000 })
     await expect(store.resolve()).rejects.toThrow(/sign in again/)
+    expect(calls, 'the renewable credential must actually attempt refresh').toBe(1)
   })
 
   it('keeps the credential-rejected marker when an expired refresh is refused (issue #285)', async () => {

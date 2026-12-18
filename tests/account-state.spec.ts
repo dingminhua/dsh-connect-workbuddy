@@ -158,6 +158,17 @@ describe('withTestRow', () => {
     expect(next.pool.accounts[0]?.excludedBy).toBeUndefined()
   })
 
+  it('keeps a dynamic credential-expired exclusion across a test row', () => {
+    const usage = usageWith([
+      accountOf('a-1', { excludedBy: 'credential-expired', probe: { outcome: 'ok', atMs: NOW - 60_000 } }),
+    ])
+    const next = withTestRow(usage, testRow('a-1', { modelId: 'free-1', outcome: 'ok' }), NOW)
+    if (!('pool' in next) || next.pool === undefined) throw new Error('pool went missing')
+    expect(next.pool.accounts[0]?.excludedBy).toBe('credential-expired')
+    expect(availabilityLine(t, next.pool.accounts[0]!, NOW)).toBe('row.poolExcludedExpired')
+    expect(availabilityMark(t, next.pool.accounts[0]!, NOW)).toBe('row.poolExcludedExpired')
+  })
+
   it('excludes an account the row measured as limited, and says when', () => {
     const usage = usageWith([accountOf('a-1')])
     const next = withTestRow(

@@ -2318,6 +2318,7 @@ function renderAccountRow(input: {
   const validityText = validity === undefined ? undefined : credentialValidityText(t, validity)
   const owner = account.credentialOwner ?? 'unknown'
   const ownerText = credentialOwnerText(t, owner)
+  const hasOwner = account.credentialOwner !== undefined
 
   return h('div', {
     className: `dsm-workbuddy-pool-row${account.current ? ' dsm-workbuddy-pool-row-current' : ''}`,
@@ -2413,13 +2414,15 @@ function renderAccountRow(input: {
     // THE VALIDITY BLOCK, in the row's own middle column so it never competes
     // with the identity line or the credits for horizontal space. Line one is
     // the count, the date and the bar; line two is when it was last issued.
-    validity === undefined || validityText === undefined
+    validity === undefined && !hasOwner
       ? null
       : h('span', {
-          className: 'dsm-workbuddy-pool-validity'
-            + (validity.expired ? ' dsm-workbuddy-pool-validity-expired' : validity.urgent ? ' dsm-workbuddy-pool-validity-urgent' : ''),
-        },
-          h('span', { className: 'dsm-workbuddy-pool-validity-line' },
+      className: 'dsm-workbuddy-pool-validity'
+        + (validity?.expired === true ? ' dsm-workbuddy-pool-validity-expired' : validity?.urgent === true ? ' dsm-workbuddy-pool-validity-urgent' : ''),
+    },
+      validity === undefined || validityText === undefined
+        ? null
+        : h('span', { className: 'dsm-workbuddy-pool-validity-line' },
             h('span', { className: 'dsm-workbuddy-pool-validity-head' }, validityText.head),
             h('span', { className: 'dsm-workbuddy-pool-validity-date' }, validity.expiresLabel),
             // The bar is drawn ONLY when the proportion is known. An empty
@@ -2436,15 +2439,17 @@ function renderAccountRow(input: {
                   style: { width: `${Math.round(validity.remaining * 100)}%` },
                 })),
           ),
-          h('span', { className: 'dsm-workbuddy-pool-validity-meta' },
-            h('span', { className: 'dsm-workbuddy-pool-validity-issued' }, validityText.issued),
-            h('span', {
-              className: `dsm-workbuddy-pool-validity-owner dsm-workbuddy-pool-validity-owner-${owner}`,
-              title: ownerText.hint,
-              'data-credential-owner': owner,
-            }, ownerText.label),
-          ),
-        ),
+      h('span', { className: 'dsm-workbuddy-pool-validity-meta' },
+        validityText === undefined
+          ? null
+          : h('span', { className: 'dsm-workbuddy-pool-validity-issued' }, validityText.issued),
+        h('span', {
+          className: `dsm-workbuddy-pool-validity-owner dsm-workbuddy-pool-validity-owner-${owner}`,
+          title: ownerText.hint,
+          'data-credential-owner': owner,
+        }, ownerText.label),
+      ),
+    ),
     h('span', { className: 'dsm-workbuddy-pool-credits' },
       // The NOT-checked-in hint belongs with the credits, BEFORE the figure:
       // the success stamps live here too (issue #286), and the check-in cell is

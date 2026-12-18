@@ -293,6 +293,27 @@ describe('credential owner refresh gate', () => {
     expect(doc.auth.accessToken).toBe('desktop-expired-access')
   })
 
+  it('prefers a usable plugin credential over an expired desktop credential for default selection', async () => {
+    const authDir = join(root, 'auth-desktop-expired-plus-plugin')
+    await writeDesktop(authDir, 'desktop-expired-access', {
+      expiresAtMs: Date.now() - 60_000,
+      issuedAtMs: Date.now() - 29 * DAY,
+    })
+    const { store } = countingStore(authDir)
+    await store.addOAuthAccount(oauthCredential({
+      uid: 'uid-plugin-other',
+      uin: '100000000002',
+      nickname: 'Plugin Other',
+      accessToken: 'plugin-valid-access',
+      refreshToken: 'plugin-valid-refresh',
+      expiresAtMs: Date.now() + 20 * DAY,
+    }))
+    const accounts = await store.accounts()
+    expect(accounts).toHaveLength(2)
+    expect(accounts.find(account => account.selected)?.credentialOwner).toBe('plugin')
+    expect((await store.resolve()).accessToken).toBe('plugin-valid-access')
+  })
+
   it('refuses to renew an expired imported credential', async () => {
     const authDir = join(root, 'auth-empty-import')
     await mkdir(authDir, { recursive: true })

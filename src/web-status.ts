@@ -1707,7 +1707,6 @@ export async function workBuddyWebStatus(
     ...credential.domain === '' ? {} : { domain: credential.domain },
     region,
     source: credential.source,
-    credentialOwner: credentialOwnerOf(credential),
     tokenExpiresAtMs: credential.expiresAtMs,
     ...credential.refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs: credential.refreshExpiresAtMs },
     selectionExplicit,

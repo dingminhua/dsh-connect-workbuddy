@@ -205,7 +205,7 @@ export class WorkBuddyReadOnlyCredentialError extends Error {
       owner === 'desktop'
         ? 'workbuddy: this sign-in belongs to the WorkBuddy desktop app and is read-only here;'
           + ' sign in again in the desktop app, then retry'
-        : 'workbuddy: this imported credential is read-only and has expired;'
+        : 'workbuddy: this imported credential is read-only and cannot be refreshed;'
           + ' import a fresh credential, then retry',
     )
     this.name = 'WorkBuddyReadOnlyCredentialError'
@@ -2072,7 +2072,14 @@ export class WorkBuddyCredentialStore {
    */
   private preferred(credentials: readonly WorkBuddyCredential[]): WorkBuddyCredential | undefined {
     if (credentials.length === 0) return undefined
-    return credentials.reduce((best, credential) => isFresher(credential, best) ? credential : best)
+    // An expired read-only credential cannot be refreshed, so it must not win
+    // the default-selection race over a still-usable credential in the same
+    // region. If every candidate is expired, keep the old freshest-first
+    // fallback so resolve() still surfaces the read-only error.
+    const usable = credentials.filter(credential =>
+      readOnlyOwnerOf(credential) === undefined || !isCredentialExpired(credential))
+    const candidates = usable.length > 0 ? usable : credentials
+    return candidates.reduce((best, credential) => isFresher(credential, best) ? credential : best)
   }
 
   /**
@@ -2365,7 +2372,13 @@ export class WorkBuddyCredentialStore {
     if (owner === 'desktop') {
       this.invalidateScan()
       const latest = await this.credentialFor(workbuddyAccountId(credential))
-      if (latest !== undefined && latest.accessToken !== credential.accessToken) return latest
+      if (latest !== undefined
+        && credentialOwnerOf(latest) === 'desktop'
+        && isLiveDesktopAuthFileName(authFileName(latest.filePath))
+        && latest.accessToken !== credential.accessToken
+        && !isCredentialExpired(latest)) {
+        return latest
+      }
       throw new WorkBuddyReadOnlyCredentialError('desktop')
     }
     throw new WorkBuddyReadOnlyCredentialError('import')
