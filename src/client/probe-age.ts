@@ -29,6 +29,8 @@ const DAY_MS = 24 * HOUR_MS
  * Coarse on purpose, for the same reason `remainingText` rounds: a figure that
  * changes every second reads as live telemetry rather than as "how stale is
  * this", which is the only question being asked here.
+ * Unit selection follows the rounded count, so 59.6 minutes reads as "1 hour
+ * ago" and 47.9 hours as "2 days ago", never "60 minutes" / "48 hours".
  *
  * A clock skew that puts the measurement in the FUTURE (a stored `atMs` ahead
  * of `nowMs`, from a machine whose clock moved backwards) is reported as
@@ -38,8 +40,10 @@ const DAY_MS = 24 * HOUR_MS
 export function probeAgeText(t: Translate, atMs: number, nowMs: number): string {
   const age = nowMs - atMs
   if (age < MINUTE_MS) return t('row.poolProbeJustNow')
-  if (age < HOUR_MS) return t('row.poolProbeMinutesAgo', { count: Math.round(age / MINUTE_MS) })
-  if (age < 2 * DAY_MS) return t('row.poolProbeHoursAgo', { count: Math.round(age / HOUR_MS) })
+  const minutes = Math.round(age / MINUTE_MS)
+  if (minutes < 60) return t('row.poolProbeMinutesAgo', { count: minutes })
+  const hours = Math.round(age / HOUR_MS)
+  if (hours < 48) return t('row.poolProbeHoursAgo', { count: hours })
   return t('row.poolProbeDaysAgo', { count: Math.round(age / DAY_MS) })
 }
 

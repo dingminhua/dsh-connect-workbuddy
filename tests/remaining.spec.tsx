@@ -53,6 +53,15 @@ describe('remainingText', () => {
     expect(remainingText(t, NOW + 47 * 60 * 60_000, NOW)).toBe('row.remainingHours|count=47')
   })
 
+  it('carries a rounded count into the next unit instead of printing 60 minutes or 48 hours', () => {
+    expect(remainingText(t, NOW + 59.6 * 60_000, NOW)).toBe('row.remainingHours|count=1')
+    expect(remainingText(t, NOW + 59.5 * 60_000, NOW)).toBe('row.remainingHours|count=1')
+    expect(remainingText(t, NOW + 59 * 60_000 + 29_000, NOW)).toBe('row.remainingMinutes|count=59')
+    expect(remainingText(t, NOW + 47.9 * 60 * 60_000, NOW)).toBe('row.remainingDays|count=2')
+    expect(remainingText(t, NOW + 47.5 * 60 * 60_000, NOW)).toBe('row.remainingDays|count=2')
+    expect(remainingText(t, NOW + 47 * 60 * 60_000 + 29 * 60_000, NOW)).toBe('row.remainingHours|count=47')
+  })
+
   it('switches to days at two days', () => {
     expect(remainingText(t, NOW + 48 * 60 * 60_000, NOW)).toBe('row.remainingDays|count=2')
     expect(remainingText(t, NOW + 7 * 24 * 60 * 60_000, NOW)).toBe('row.remainingDays|count=7')
@@ -70,7 +79,12 @@ describe('remainingText', () => {
  */
 describe('recoversInText', () => {
   it('names the recovery, in the same unit and rounding as remainingText', () => {
-    const cases: number[] = [1_000, 59_999, 60_000, 25 * 60_000, 60 * 60_000, 69 * 60_000, 160 * 60_000, 48 * 60 * 60_000]
+    const cases: number[] = [
+      1_000, 59_999, 60_000, 25 * 60_000, 59 * 60_000 + 29_000,
+      59.5 * 60_000, 59.6 * 60_000, 60 * 60_000, 69 * 60_000, 160 * 60_000,
+      47 * 60 * 60_000 + 29 * 60_000, 47.5 * 60 * 60_000, 47.9 * 60 * 60_000,
+      48 * 60 * 60_000,
+    ]
     for (const delta of cases) {
       const wait = remainingText(t, NOW + delta, NOW)
       const recovers = recoversInText(t, NOW + delta, NOW)

@@ -42,6 +42,15 @@ describe('probeAgeText', () => {
     // the record is real, so its age floors at "just now".
     expect(probeAgeText(t, NOW + 5 * MINUTE, NOW)).toBe('row.poolProbeJustNow')
   })
+
+  it('carries rounded counts into the next unit at the hour and two-day boundaries', () => {
+    expect(probeAgeText(t, NOW - 59.6 * MINUTE, NOW)).toBe('row.poolProbeHoursAgo|count=1')
+    expect(probeAgeText(t, NOW - 59.5 * MINUTE, NOW)).toBe('row.poolProbeHoursAgo|count=1')
+    expect(probeAgeText(t, NOW - (59 * MINUTE + 29_000), NOW)).toBe('row.poolProbeMinutesAgo|count=59')
+    expect(probeAgeText(t, NOW - 47.9 * HOUR, NOW)).toBe('row.poolProbeDaysAgo|count=2')
+    expect(probeAgeText(t, NOW - 47.5 * HOUR, NOW)).toBe('row.poolProbeDaysAgo|count=2')
+    expect(probeAgeText(t, NOW - (47 * HOUR + 29 * MINUTE), NOW)).toBe('row.poolProbeHoursAgo|count=47')
+  })
 })
 
 describe('probeSourceText', () => {
