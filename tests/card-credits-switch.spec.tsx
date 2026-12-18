@@ -55,10 +55,12 @@ function creditSwitches(container: HTMLElement): { label: string, checked: boole
 }
 
 const render = async (body: Record<string, unknown>, scopeValue: Record<string, unknown>) => {
-  const calls = stubFetch((url) => ({
+  const calls = stubFetch((url, init) => ({
     // The settings write posts to the host's save endpoint; answer it the way
     // the host does (`{ value }`) so the write path completes.
-    body: url.includes('__save') ? { value: {} } : body,
+    body: url.includes('__save')
+      ? { value: (JSON.parse(String(init?.body)) as { value: unknown }).value }
+      : body,
   }))
   const scope = fakeScope(scopeValue)
   const m = await mount(WorkBuddyCard, { t, settingsScope: scope, view: 'page' })
@@ -273,7 +275,11 @@ describe('the readout renders as preference lines, not as the pool heading\'s ex
   }
 
   const renderPool = async (body: Record<string, unknown>, scopeValue: Record<string, unknown>) => {
-    stubFetch((url) => ({ body: url.includes('__save') ? { value: {} } : body }))
+    stubFetch((url, init) => ({
+      body: url.includes('__save')
+        ? { value: (JSON.parse(String(init?.body)) as { value: unknown }).value }
+        : body,
+    }))
     const m = await mount(WorkBuddyCard, { t, settingsScope: fakeScope(scopeValue), view: 'page' })
     await m.settle()
     return m

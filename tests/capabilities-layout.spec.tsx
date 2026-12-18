@@ -53,7 +53,11 @@ const usageOf = (region: string): Record<string, unknown> => ({
 
 async function render(): Promise<Awaited<ReturnType<typeof mount>>> {
   const body = usageOf('cn')
-  stubFetch(url => ({ body: url.includes('__save') ? { value: {} } : body }))
+  stubFetch((url, init) => ({
+    body: url.includes('__save')
+      ? { value: (JSON.parse(String(init?.body)) as { value: unknown }).value }
+      : body,
+  }))
   const m = await mount(WorkBuddyCard, { t, settingsScope: fakeScope({}), view: 'page' })
   await m.settle()
   // The panels are all MOUNTED but the inactive ones are `hidden`. `hidden`

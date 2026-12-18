@@ -112,7 +112,11 @@ describe('the card arms the interval it was given', () => {
     // the actual refreshes instead of inspecting source text.
     fakeIntervals()
     try {
-      stubFetch((url: string) => ({ body: url.includes('__save') ? { value: {} } : usageOf(600_000) }))
+      stubFetch((url: string, init: any) => ({
+        body: url.includes('__save')
+          ? { value: (JSON.parse(String(init?.body)) as { value: unknown }).value }
+          : usageOf(600_000),
+      }))
       const m = await mount(WorkBuddyCard, { t, settingsScope: fakeScope({}), view: 'page' })
       await m.settle()
       const fetchStub = globalThis.fetch as unknown as { mock: { calls: unknown[] } }
@@ -134,7 +138,11 @@ describe('the card arms the interval it was given', () => {
     // not 60 s, which is the cadence this change deliberately moved away from.
     fakeIntervals()
     try {
-      stubFetch((url: string) => ({ body: url.includes('__save') ? { value: {} } : usageOf(undefined) }))
+      stubFetch((url: string, init: any) => ({
+        body: url.includes('__save')
+          ? { value: (JSON.parse(String(init?.body)) as { value: unknown }).value }
+          : usageOf(undefined),
+      }))
       const m = await mount(WorkBuddyCard, { t, settingsScope: fakeScope({}), view: 'page' })
       await m.settle()
       const fetchStub = globalThis.fetch as unknown as { mock: { calls: unknown[] } }
