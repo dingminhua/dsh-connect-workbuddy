@@ -385,7 +385,7 @@ describe('the panel keeps its account rows current while it is open', () => {
     vi.stubGlobal('fetch', async (url: any, init: any) => {
       const target = String(url)
       const payload = target.includes('__save')
-        ? { ok: true, value: { accounts: { cn: 'a-2' } } }
+        ? { ok: true, value: { cn: 'a-2' } }
         : target.includes('account-credits')
           ? { accounts: [
               { id: 'a-1', accountName: 'A One', selected: true, credits: 1072 },
@@ -597,7 +597,7 @@ describe('panel refresh regression boundaries', () => {
     let releaseGlobal: (() => void) | undefined
     vi.stubGlobal('fetch', async (url: unknown) => {
       const target = String(url)
-      if (target.includes('__save')) return jsonAnswer({ ok: true, value: { accounts: { cn: 'a-2' } } })
+      if (target.includes('__save')) return jsonAnswer({ ok: true, value: { cn: 'a-2' } })
       if (target.includes('account-credits')) return jsonAnswer({ accounts: [
         { id: 'a-1', accountName: 'A One', selected: true, credits: 100 },
         { id: 'a-2', accountName: 'A Two', selected: false, credits: 100 },
@@ -645,7 +645,7 @@ describe('panel refresh regression boundaries', () => {
       const target = String(url)
       if (target.includes('__save')) {
         serving = 'a-2'
-        return jsonAnswer({ ok: true, value: { accounts: { cn: serving } } })
+        return jsonAnswer({ ok: true, value: { cn: serving } })
       }
       if (target.includes('account-credits')) return jsonAnswer({ accounts: [
         { id: 'a-1', accountName: 'A One', selected: serving === 'a-1', credits: 100 },

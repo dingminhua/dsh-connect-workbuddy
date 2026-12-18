@@ -50,8 +50,10 @@ async function render(
   scopeValue: Record<string, unknown> = {},
   region: 'cn' | 'global' = 'cn',
 ): Promise<{ m: Awaited<ReturnType<typeof mount>>, calls: { url: string, init: any }[], scope: any }> {
-  const calls = stubFetch(url => ({
-    body: url.includes('__save') ? { value: {} } : usageOf(region),
+  const calls = stubFetch((url, init) => ({
+    body: url.includes('__save')
+      ? { value: (JSON.parse(String(init?.body)) as { value: unknown }).value }
+      : usageOf(region),
   }))
   const scope = fakeScope(scopeValue)
   const m = await mount(WorkBuddyCard, { t, settingsScope: scope, view: 'page' })

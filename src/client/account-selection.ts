@@ -776,8 +776,9 @@ async function writeField(
 ): Promise<void> {
   // 1. Authoritative, server-side merge: cannot drop the sibling region.
   let hostError: unknown
+  let authoritative: Record<string, unknown> | undefined
   try {
-    const authoritative = await saveViaHostEndpoint(field, region, hostValue ?? value)
+    authoritative = await saveViaHostEndpoint(field, region, hostValue ?? value)
     // 2. Refresh the browser mirror with the value the HOST actually stored,
     //    never with a re-merge of the client's own (possibly stale) mirror —
     //    on a scope that stores whatever it is handed, writing the stale merge
@@ -786,6 +787,13 @@ async function writeField(
     if (authoritative !== undefined) {
       try { await scope.set(field, authoritative) } catch { /* optional */ }
     }
+    if (authoritative !== undefined) {
+      if (landed(authoritative[region])) return
+      throw new WorkBuddySettingsWriteError(field, 'Host save endpoint returned a value that did not persist the requested change')
+    }
+    // Older hosts answer `{ok:true}` without the stored value. There is no
+    // read-back to verify on that contract, so preserve the legacy success
+    // behaviour instead of rejecting every save on those hosts.
     return
   } catch (error) {
     hostError = error
@@ -892,7 +900,7 @@ export async function writeRegionModels(
     return stored !== undefined
       && stored.length === written.length
       && stored.every((id, index) => id === written[index])
-  })
+  }, payload)
 }
 
 /**
@@ -930,7 +938,7 @@ export async function writeRegionEnabled(
   await writeField(scope, 'regions', region, slot, readBack => {
     const stored = readBack as Record<string, unknown> | null | undefined
     return stored !== null && stored !== undefined && stored['enabled'] === enabled
-  })
+  }, { enabled })
 }
 
 /**
@@ -962,7 +970,7 @@ export async function writeRegionCnBase(
   await writeField(scope, 'regions', region, slot, readBack => {
     const stored = readBack as Record<string, unknown> | null | undefined
     return stored !== null && stored !== undefined && stored['cnBase'] === cnBase
-  })
+  }, { cnBase })
 }
 
 /**
@@ -995,7 +1003,7 @@ export async function writeRegionImageToolEnabled(
   await writeField(scope, 'regions', region, slot, readBack => {
     const stored = readBack as Record<string, unknown> | null | undefined
     return stored !== null && stored !== undefined && stored['imageToolEnabled'] === enabled
-  })
+  }, { imageToolEnabled: enabled })
 }
 
 export async function writeRegionVideoToolEnabled(
@@ -1007,7 +1015,7 @@ export async function writeRegionVideoToolEnabled(
   await writeField(scope, 'regions', region, slot, readBack => {
     const stored = readBack as Record<string, unknown> | null | undefined
     return stored !== null && stored !== undefined && stored['videoToolEnabled'] === enabled
-  })
+  }, { videoToolEnabled: enabled })
 }
 
 /**
@@ -1039,7 +1047,7 @@ export async function writeRegionPreferredVideoModels(
     return modelId === undefined || modelId === ''
       ? current === undefined || current === ''
       : current === modelId
-  })
+  }, { preferredVideoModels: slot['preferredVideoModels'] })
 }
 
 /**
@@ -1063,7 +1071,7 @@ export async function writeRegionPreferredImageModel(
     return modelId === undefined || modelId === ''
       ? current === undefined || current === ''
       : current === modelId
-  })
+  }, { preferredImageModel: slot['preferredImageModel'] })
 }
 
 export async function writeRegionCreditsShown(
@@ -1075,7 +1083,7 @@ export async function writeRegionCreditsShown(
   await writeField(scope, 'regions', region, slot, readBack => {
     const stored = readBack as Record<string, unknown> | null | undefined
     return stored !== null && stored !== undefined && stored['showCreditsInMainUi'] === shown
-  })
+  }, { showCreditsInMainUi: shown })
 }
 
 /**
@@ -1094,7 +1102,7 @@ export async function writeRegionNewModelsShown(
   await writeField(scope, 'regions', region, slot, readBack => {
     const stored = readBack as Record<string, unknown> | null | undefined
     return stored !== null && stored !== undefined && stored['showNewModelsInMainUi'] === shown
-  })
+  }, { showNewModelsInMainUi: shown })
 }
 
 /**
@@ -1114,7 +1122,7 @@ export async function writeRegionCreditPosition(
   await writeField(scope, 'regions', region, slot, readBack => {
     const stored = readBack as Record<string, unknown> | null | undefined
     return stored !== null && stored !== undefined && stored['creditPosition'] === position
-  })
+  }, { creditPosition: position })
 }
 
 /**
@@ -1323,9 +1331,10 @@ export async function writePoolPreferences(
     if (preferences.growthRedeem !== undefined && pool['growthRedeem'] !== preferences.growthRedeem) return false
     if (preferences.growthActivity !== undefined && pool['growthActivity'] !== preferences.growthActivity) return false
     if (preferences.refreshCredentials !== undefined && pool['refreshCredentials'] !== preferences.refreshCredentials) return false
+    if (preferences.autoCheckin !== undefined && pool['autoCheckin'] !== preferences.autoCheckin) return false
     // Everything compared above matched. Returning `undefined` here (which is
     // what a trailing `if` without a final `return` would do) reads as "did not
     // land" and would leave the draft on screen after a successful save.
     return true
-  })
+  }, { pool: slot })
 }
