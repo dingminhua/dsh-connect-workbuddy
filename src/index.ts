@@ -4187,6 +4187,7 @@ export function apply(ctx: Context, config: Config): void {
           .map(account => ({
             id: account.id,
             accountName: account.accountName,
+            ...account.credentialOwner === undefined ? {} : { credentialOwner: account.credentialOwner },
             ...account.enterprise === true ? { enterprise: true } : {},
             tokenExpiresAtMs: account.tokenExpiresAtMs,
             ...account.credentialIssuedAtMs === undefined ? {} : { tokenIssuedAtMs: account.credentialIssuedAtMs },
@@ -4654,7 +4655,7 @@ export function apply(ctx: Context, config: Config): void {
         )
         const store = stacks[region].store
         for (const [id, credential] of changes) {
-          await store.addOAuthAccount(credential).catch(error => {
+          await store.addOAuthAccount(credential, 'import').catch(error => {
             throw new Error(
               'imported account ' + id + ' could not be stored: '
               + (error instanceof Error ? error.message : String(error)),
@@ -4858,6 +4859,7 @@ export function apply(ctx: Context, config: Config): void {
         account: {
           id: account.id,
           accountName: account.accountName,
+          ...account.credentialOwner === undefined ? {} : { credentialOwner: account.credentialOwner },
           ...account.enterprise === true ? { enterprise: true } : {},
         },
         ...fresh ? { credits: reading } : {},
@@ -5260,6 +5262,7 @@ export function apply(ctx: Context, config: Config): void {
         account: {
           id: account.id,
           accountName: account.accountName,
+          ...account.credentialOwner === undefined ? {} : { credentialOwner: account.credentialOwner },
           ...account.enterprise === true ? { enterprise: true } : {},
         },
         // Keep package deadlines in the snapshot used by request routing:

@@ -14,6 +14,7 @@
  */
 
 import type { Translate } from './searched-paths.ts'
+import type { WorkBuddyCredentialOwner } from '../credential-owner.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -116,5 +117,26 @@ export function credentialValidityText(
     issued: validity.issuedLabel === undefined
       ? t('row.poolValidityRenewedUnknown')
       : t('row.poolValidityRenewed', { date: validity.issuedLabel }),
+  }
+}
+
+/**
+ * The owner tag's visible word and its hover hint. The tag sits beside the
+ * renewal date and tells the reader whether this row is the plugin's own
+ * renewable session or a read-only credential from another source.
+ */
+export function credentialOwnerText(
+  t: Translate,
+  owner: WorkBuddyCredentialOwner,
+): { label: string, hint: string } {
+  switch (owner) {
+    case 'plugin':
+      return { label: t('row.poolOwnerPlugin'), hint: t('row.poolOwnerPluginHint') }
+    case 'desktop':
+      return { label: t('row.poolOwnerDesktop'), hint: t('row.poolOwnerDesktopHint') }
+    case 'import':
+      return { label: t('row.poolOwnerImport'), hint: t('row.poolOwnerImportHint') }
+    case 'unknown':
+      return { label: t('row.poolOwnerUnknown'), hint: t('row.poolOwnerUnknownHint') }
   }
 }

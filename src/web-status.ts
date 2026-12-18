@@ -21,8 +21,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { preferredAccountName } from './auth.ts'
+import { credentialOwnerOf, preferredAccountName } from './auth.ts'
 import type { WorkBuddyCredential, WorkBuddyCredentialStore } from './auth.ts'
+import type { WorkBuddyCredentialOwner } from './credential-owner.ts'
 import { isVaultAccountId } from './auth.ts'
 import { isDeviceId } from './device-id.ts'
 import { isDeviceMode } from './device-profile.ts'
@@ -1210,6 +1211,7 @@ function toWebAccount(account: {
   accountName: string
   domain: string
   source: 'desktop' | 'dsh'
+  credentialOwner?: WorkBuddyCredentialOwner
   tokenExpiresAtMs: number
   selected: boolean
   /** Credential belongs to an enterprise/education tenant (issue #129). */
@@ -1220,6 +1222,7 @@ function toWebAccount(account: {
     accountName: account.accountName,
     domain: account.domain,
     source: account.source,
+    credentialOwner: account.credentialOwner ?? (account.source === 'desktop' ? 'desktop' : 'unknown'),
     tokenExpiresAtMs: account.tokenExpiresAtMs,
     selected: account.selected,
     ...account.enterprise === true ? { enterprise: true } : {},
@@ -1704,6 +1707,7 @@ export async function workBuddyWebStatus(
     ...credential.domain === '' ? {} : { domain: credential.domain },
     region,
     source: credential.source,
+    credentialOwner: credentialOwnerOf(credential),
     tokenExpiresAtMs: credential.expiresAtMs,
     ...credential.refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs: credential.refreshExpiresAtMs },
     selectionExplicit,
@@ -1902,6 +1906,7 @@ async function workBuddyWebPool(
       id: string
       accountName: string
       enterprise?: boolean
+      credentialOwner?: WorkBuddyCredentialOwner
       tokenExpiresAtMs?: number
       tokenIssuedAtMs?: number
     }
@@ -1956,6 +1961,7 @@ async function workBuddyWebPool(
     return {
       accountId: account.id,
       accountName: account.accountName,
+      credentialOwner: measured?.account.credentialOwner ?? account.credentialOwner ?? 'unknown',
       ...account.enterprise === true ? { enterprise: true } : {},
       // The credential's own validity, for the row's validity block. A member
       // carries it on its pool record; an unchecked sign-in carried it on the

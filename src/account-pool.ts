@@ -26,6 +26,7 @@
  */
 
 import type { WorkBuddyModelInfo } from './catalog.ts'
+import type { WorkBuddyCredentialOwner } from './credential-owner.ts'
 import { monthlyAtRiskOf } from './credit-timing.ts'
 import type { WorkBuddyProbeOutcome } from './probe.ts'
 import type { WorkBuddyCreditPackage } from './upstream.ts'
@@ -61,6 +62,11 @@ export interface WorkBuddyPoolAccount {
    * write with `10001`.
    */
   enterprise?: boolean
+  /**
+   * Which session owns this account's credential, when the credential store
+   * knows. Pure ranking ignores it; the card forwards it to its owner tag.
+   */
+  credentialOwner?: WorkBuddyCredentialOwner
 }
 
 /**

@@ -1068,6 +1068,8 @@ export const WORKBUDDY_CARD_CSS = `
    text instead of reading as a remaining-amount indicator. */
 .dsm-workbuddy-pool-validity-fill{display:block;height:100%;min-width:2px;border-radius:999px;background:#5686fe}
 .dsm-workbuddy-pool-validity-issued{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#c6c9d0);opacity:.72}
+.dsm-workbuddy-pool-validity-meta{display:flex;flex-direction:row;align-items:center;gap:4px;min-width:0;white-space:nowrap}
+.dsm-workbuddy-pool-validity-owner{flex:none;padding:0 3px;font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#c6c9d0);border:0.5px solid var(--dsw-alias-border-l2,#3a3d45);border-radius:3px;cursor:help}
 /* Near the automatic renewal margin: the bar turns amber so an account about to
    need a re-sign-in is visible without reading the number. Expired is the muted
    idle colour rather than red — a lapsed login is a normal state the pool simply

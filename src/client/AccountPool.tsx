@@ -47,7 +47,7 @@ import { exclusionText } from './exclusion-text.ts'
 import { availabilityLine, formatShortClock, outcomeOk, outcomeText, stateColor } from './account-state.ts'
 import { formatCredits } from './credit-format.ts'
 import { lapsingOf } from './credit-lapse.ts'
-import { credentialValidity, credentialValidityText } from './credential-validity.ts'
+import { credentialOwnerText, credentialValidity, credentialValidityText } from './credential-validity.ts'
 import { BusyOverlay } from './BusyOverlay.tsx'
 import { DeviceModeBlockedDialog, DeviceProfileDialog } from './DeviceProfileDialog.tsx'
 import type { RealTierAvailability, WorkBuddyDeviceDerived, WorkBuddyDeviceMode, WorkBuddyDeviceProfile } from './device-profile.ts'
@@ -2314,6 +2314,8 @@ function renderAccountRow(input: {
   // whose issuance time is missing says so instead of drawing an invented bar.
   const validity = credentialValidity(account.credentialExpiresAtMs, account.credentialIssuedAtMs, Date.now())
   const validityText = validity === undefined ? undefined : credentialValidityText(t, validity)
+  const owner = account.credentialOwner ?? 'unknown'
+  const ownerText = credentialOwnerText(t, owner)
 
   return h('div', {
     className: `dsm-workbuddy-pool-row${account.current ? ' dsm-workbuddy-pool-row-current' : ''}`,
@@ -2432,7 +2434,14 @@ function renderAccountRow(input: {
                   style: { width: `${Math.round(validity.remaining * 100)}%` },
                 })),
           ),
-          h('span', { className: 'dsm-workbuddy-pool-validity-issued' }, validityText.issued),
+          h('span', { className: 'dsm-workbuddy-pool-validity-meta' },
+            h('span', { className: 'dsm-workbuddy-pool-validity-issued' }, validityText.issued),
+            h('span', {
+              className: `dsm-workbuddy-pool-validity-owner dsm-workbuddy-pool-validity-owner-${owner}`,
+              title: ownerText.hint,
+              'data-credential-owner': owner,
+            }, ownerText.label),
+          ),
         ),
     h('span', { className: 'dsm-workbuddy-pool-credits' },
       // The NOT-checked-in hint belongs with the credits, BEFORE the figure:

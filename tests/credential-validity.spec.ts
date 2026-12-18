@@ -16,6 +16,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   VALIDITY_WARN_DAYS,
+  credentialOwnerText,
   credentialValidity,
   credentialValidityText,
 } from '../src/client/credential-validity.ts'
@@ -172,6 +173,27 @@ describe('credentialValidity', () => {
       // plugin cannot answer would look like a rendering gap.
       const validity = credentialValidity(NOW + 23 * DAY, undefined, NOW)
       expect(validityTextFor(validity!).issued).toBe('row.poolValidityRenewedUnknown')
+    })
+  })
+
+  describe('the owner tag', () => {
+    it('names the four owners and their hover hints', () => {
+      expect(credentialOwnerText(t, 'plugin')).toEqual({
+        label: 'row.poolOwnerPlugin',
+        hint: 'row.poolOwnerPluginHint',
+      })
+      expect(credentialOwnerText(t, 'desktop')).toEqual({
+        label: 'row.poolOwnerDesktop',
+        hint: 'row.poolOwnerDesktopHint',
+      })
+      expect(credentialOwnerText(t, 'import')).toEqual({
+        label: 'row.poolOwnerImport',
+        hint: 'row.poolOwnerImportHint',
+      })
+      expect(credentialOwnerText(t, 'unknown')).toEqual({
+        label: 'row.poolOwnerUnknown',
+        hint: 'row.poolOwnerUnknownHint',
+      })
     })
   })
 })

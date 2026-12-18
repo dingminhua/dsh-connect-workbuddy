@@ -37,6 +37,7 @@ import { isEncryptedFieldWrapper, openEncryptedField, readAtRestKey, WORKBUDDY_A
 import { protectCredentialDirectory } from './windows-acl.ts'
 import { resolveHostEnvironment, type HostEnvironment } from './host-environment.ts'
 import { isCredentialRejectedError, regionOf, type WorkBuddyRefreshOutcome, type WorkBuddyRegion } from './upstream.ts'
+import { isWorkBuddyCredentialOwner, type WorkBuddyCredentialOwner } from './credential-owner.ts'
 
 /** Normalized WorkBuddy credential, timestamps in epoch milliseconds. */
 export interface WorkBuddyCredential {
@@ -66,6 +67,11 @@ export interface WorkBuddyCredential {
   uin?: string
   /** Which auth file this came from; refreshes are always `dsh`. */
   source: 'desktop' | 'dsh'
+  /**
+   * Which session owns this credential. ABSENT on legacy vault entries and
+   * on credentials built by tests; read it through {@link credentialOwnerOf}.
+   */
+  owner?: WorkBuddyCredentialOwner
   /** Absolute path of the auth file this credential was read from. */
   filePath: string
   /**
@@ -297,6 +303,12 @@ export interface WorkBuddyAccountChoice {
   accountName: string
   domain: string
   source: 'desktop' | 'dsh'
+  /**
+   * Session owner used by the card's source tag. Optional in the type so old
+   * test fixtures that only carry `source` keep compiling; the store always
+   * fills it from {@link credentialOwnerOf}.
+   */
+  credentialOwner?: WorkBuddyCredentialOwner
   tokenExpiresAtMs: number
   /**
    * Epoch ms the upstream issued the stored token (`auth.lastRefreshTime`).
@@ -425,6 +437,7 @@ function vaultDocument(credential: WorkBuddyCredential, accountId: string, refre
     version: VAULT_FORMAT_VERSION,
     accountId,
     refreshedAtMs: Date.now(),
+    owner: credentialOwnerOf(credential),
     ...refreshedFrom === undefined ? {} : { refreshedFrom: authFileName(refreshedFrom) },
     auth: {
       accessToken: credential.accessToken,
@@ -483,8 +496,18 @@ function parseVaultDocumentWithWriteTime(
   const refreshedFrom = typeof document['refreshedFrom'] === 'string' && document['refreshedFrom'] !== ''
     ? document['refreshedFrom']
     : undefined
+  // Legacy entries predate the owner field. `refreshedFrom` still tells us
+  // which copy produced them: a vault file name (<accountId>.json) means the
+  // plugin refreshed its own copy; a desktop auth name (*.info) means the
+  // desktop session. With neither signal the honest answer is unknown.
+  const recordedOwner = document['owner']
+  const owner: WorkBuddyCredentialOwner = isWorkBuddyCredentialOwner(recordedOwner)
+    ? recordedOwner
+    : refreshedFrom === undefined
+      ? 'unknown'
+      : refreshedFrom.endsWith('.json') ? 'plugin' : 'desktop'
   return {
-    credential: { ...credential, source: 'dsh' },
+    credential: { ...credential, source: 'dsh', owner },
     ...(refreshedAtMs === undefined ? {} : { refreshedAtMs }),
     ...(refreshedFrom === undefined ? {} : { refreshedFrom }),
   }
@@ -655,6 +678,8 @@ const CREDENTIAL_REFRESH_MARGIN_RATIO = 0.25
 interface VaultDocument {
   version: typeof VAULT_FORMAT_VERSION
   accountId: string
+  /** Session owner; absent on documents written before ownership was recorded. */
+  owner?: WorkBuddyCredentialOwner
   /**
    * Local epoch ms of the write that last produced this entry — the FRESHNESS
    * signal the merge rule compares against a desktop document's
@@ -704,6 +729,17 @@ interface VaultDocument {
     nickname?: string
     uin?: string
   }
+}
+
+/**
+ * The session owner of a credential. Missing means a legacy vault entry or a
+ * synthetic fixture; both read as `unknown` and are promoted to `plugin` once
+ * the plugin successfully refreshes them.
+ */
+export function credentialOwnerOf(
+  credential: Pick<WorkBuddyCredential, 'owner'>,
+): WorkBuddyCredentialOwner {
+  return credential.owner ?? 'unknown'
 }
 
 /**
@@ -1168,6 +1204,7 @@ function parseOwnDocument(text: string, filePath: string): WorkBuddyCredential |
     ...credential,
     ...credential.expiresAtMs === 0 && legacyExpiry > 0 ? { expiresAtMs: legacyExpiry } : {},
     source: 'dsh',
+    owner: 'plugin',
   }
 }
 
@@ -1768,8 +1805,11 @@ export class WorkBuddyCredentialStore {
     const byId = new Map<string, WorkBuddyCredential>()
     const rejectedById = new Map<string, WorkBuddyCredential>()
     for (const file of files) {
-      const credential = await readAuthFile(file, this.resolveAtRestKey)
-      if (credential === undefined || !this.matchesRegion(credential.domain)) continue
+      const raw = await readAuthFile(file, this.resolveAtRestKey)
+      if (raw === undefined || !this.matchesRegion(raw.domain)) continue
+      // Every credential read from the desktop auth directory belongs to the
+      // desktop session, whatever its on-disk shape (plaintext or envelope).
+      const credential: WorkBuddyCredential = { ...raw, owner: 'desktop' }
       const id = workbuddyAccountId(credential)
       if (dismissed.has(id)) continue
       if (this.edgeRejectedFiles.has(file)) {
@@ -2006,6 +2046,7 @@ export class WorkBuddyCredentialStore {
           ? {}
           : { enterprise: true },
         source: credential.source,
+        credentialOwner: credentialOwnerOf(credential),
         tokenExpiresAtMs: credential.expiresAtMs,
         ...credential.lastRefreshAtMs === undefined ? {} : { credentialIssuedAtMs: credential.lastRefreshAtMs },
         filePath: credential.filePath,
@@ -2274,7 +2315,10 @@ export class WorkBuddyCredentialStore {
    *
    * Returns the account id so the card can offer to select it right away.
    */
-  async addOAuthAccount(credential: Omit<WorkBuddyCredential, 'source' | 'filePath'>): Promise<string> {
+  async addOAuthAccount(
+    credential: Omit<WorkBuddyCredential, 'source' | 'filePath'>,
+    owner: 'plugin' | 'import' = 'plugin',
+  ): Promise<string> {
     const id = workbuddyAccountId(credential)
     const dir = this.vaultDir()
     await mkdir(dir, { recursive: true })
@@ -2285,6 +2329,7 @@ export class WorkBuddyCredentialStore {
       // gets stamped now.
       lastRefreshAtMs: credential.lastRefreshAtMs ?? Date.now(),
       source: 'dsh',
+      owner,
       filePath: join(dir, `${id}.json`),
     })
     // Adding an account clears any dismissal of it. Otherwise a user who removed
@@ -2535,6 +2580,10 @@ export class WorkBuddyCredentialStore {
         // never be written by the very path that needs it.
         lastRefreshAtMs: now,
         source: 'dsh',
+        // A legacy entry with no recorded owner becomes plugin-owned once the
+        // plugin has successfully refreshed it: the new token pair was issued
+        // to the plugin, so the next read must treat it as its own session.
+        owner: credentialOwnerOf(credential) === 'unknown' ? 'plugin' : credentialOwnerOf(credential),
       }
       // The refreshed token lands in the unified vault (one file per
       // account). The legacy per-region copy files stay READ-ONLY now: they

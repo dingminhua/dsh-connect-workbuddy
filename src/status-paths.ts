@@ -13,6 +13,7 @@
  */
 
 import type { WorkBuddyBusyLevel } from './busy.ts'
+import type { WorkBuddyCredentialOwner } from './credential-owner.ts'
 import type { WorkBuddyPromo } from './promo.ts'
 import { parseUpstreamResetAt, redactUpstreamText } from './probe.ts'
 import type { WorkBuddyCatalogDegradation } from './upstream.ts'
@@ -1387,6 +1388,8 @@ export interface WorkBuddyWebAccount {
   accountName: string
   domain: string
   source: 'desktop' | 'dsh'
+  /** Which session owns this credential; the card's owner tag reads this. */
+  credentialOwner?: WorkBuddyCredentialOwner
   tokenExpiresAtMs: number
   selected: boolean
   /**
@@ -2239,6 +2242,11 @@ export interface WorkBuddyWebBenefit {
 export interface WorkBuddyWebPoolAccount {
   accountId: string
   accountName: string
+  /**
+   * Which session owns this row's credential. ABSENT on legacy hosts that do
+   * not send it; the card then renders the tag as 未知.
+   */
+  credentialOwner?: WorkBuddyCredentialOwner
   /**
    * The credential belongs to an enterprise/education tenant (issues #124/#129).
    *
