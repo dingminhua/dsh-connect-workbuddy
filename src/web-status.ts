@@ -168,6 +168,14 @@ function snapshotOf(
   const freeRemain = monthly.length > 0
     ? Number(monthly.reduce((sum, p) => sum + p.remain, 0).toFixed(2))
     : undefined
+  // PR #448 re-review #3: keep each monthly package with its cycle point and
+  // capacity. A single `freeRemain` sum lets one pack's refresh be masked by
+  // another's consumption; per-package rows let the reducer tell them apart.
+  const monthlyRows = monthly.map(p => ({
+    cycleRefreshMs: typeof p.cycleRefreshMs === 'number' ? p.cycleRefreshMs : 0,
+    remain: Number(p.remain.toFixed(2)),
+    size: Number(p.size.toFixed(2)),
+  }))
   // Only one-off packages with a positive balance and a known expiry count as
   // "expiring". The monthly package has cycleRefreshMs, not expiresAtMs — a
   // refresh is not an expiry, so it is deliberately excluded here.
@@ -192,6 +200,7 @@ function snapshotOf(
     dailyPkgSum: Number(daily.reduce((sum, p) => sum + p.remain, 0).toFixed(2)),
     ...main === undefined ? {} : { mainRemain: main.remain },
     ...freeRemain === undefined ? {} : { freeRemain },
+    ...monthlyRows.length === 0 ? {} : { monthly: monthlyRows },
     ...checkin === undefined ? {} : { streakDays: checkin.streakDays, checkedIn: checkin.todayCheckedIn },
     ...nearestDays === undefined ? {} : { nearestExpiryDays: nearestDays },
     ...expiries.length === 0 ? {} : { expiries },

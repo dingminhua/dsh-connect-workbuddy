@@ -1259,8 +1259,11 @@ const regionStateConfig = z.object({
    */
   creditLedger: z.boolean().default(false).description(
     'Record a local daily credit snapshot for this region (opt-in, off by default). '
-    + 'Read-only statistics; no account id, token or upstream response is stored. '
-    + 'Kept for at most 60 days in ~/.dsh/.workbuddy-ledger.<region>.json.',
+    + 'Read-only statistics; no nickname, uid, token or upstream response is stored. '
+    + 'A one-way hashed account id (24 hex chars, the same id used for credential files) '
+    + 'is used ONLY in the local file name to keep accounts separate — never in the file. '
+    + 'Kept for at most 60 days in '
+    + '$DSH_HOME/.workbuddy-ledger.<region>.<hashed-account-id>.json.',
   ),
   creditPosition: z.union([z.const('composer'), z.const('stats')]).default('composer').description('Where the credit readout sits: "composer" = the composer tool row (default), "stats" = the ambient row below the composer card, next to the shell\'s own token pills. Choose "stats" if another plugin occupies the composer row.'),
   lastCatalog: z.array(modelConfig).default([]),

@@ -22,10 +22,20 @@
  *   2. 包身份是**按到期时刻分组的多重集**：同一时刻的多个包按数量累计，不再被
  *     Map 覆盖；一个包被消费后 remain 变小、到期时刻不变，仍是同一个包，不算新。
  *
+ * PR #448 复审补充（同 key 异值不再被平均掉）：
+ *   - earned：先按**数量差**判断有没有新包，再用 size 的**多重集差**挑出究竟哪
+ *     几个是新包；不能再用 `count 差 × 平均 size`（prev 一个 100、curr 同到期
+ *     时刻 100+200 会把 200 的新包算成 150）。
+ *   - expired：用 remain 的**多重集差**找出真正消失的那几个包，按各自的 remain
+ *     计，不用平均（prev remain 100+50、curr 只剩 50 会把消失的 100 算成 75）。
+ *   - 月度包按每个包的 `cycleRefreshMs` 分别记录（见 `LedgerMonthly`），A 包刷新
+ *     与 B 包消耗不再在 `freeRemain` 合计里相互抵消；旧文件没有逐包记录时仍回退
+ *     到 `freeRemain` 差值，避免破坏历史数据。
+ *
  * @module dsh-connect-workbuddy/ledger-stats
  */
 
-import type { LedgerDay, LedgerExpiry } from './ledger-store.ts'
+import type { LedgerDay, LedgerExpiry, LedgerMonthly } from './ledger-store.ts'
 
 /** One row the statistics panel renders. */
 export interface LedgerStatRow {
@@ -68,42 +78,122 @@ function round2(value: number): number {
   return Number.isFinite(value) ? Number(value.toFixed(2)) : 0
 }
 
+function sum(values: readonly number[]): number {
+  return round2(values.reduce((total, value) => total + value, 0))
+}
+
+/** One package inside an expiry bucket, with both its balance and capacity. */
+interface LedgerPackage {
+  remain: number
+  /** Full capacity; legacy rows without `size` fall back to their first sampled remain. */
+  size: number
+}
+
 /**
  * Packages grouped by expiry instant as a MULTISET.
  *
  * The expiry instant is the package's identity: consuming a package shrinks its
  * `remain` but keeps the expiry, so it stays the SAME package. Two genuinely
- * different packages can share an expiry — grouping by COUNT (not overwriting a
- * single Map slot) is what stops one of them from silently disappearing (#448).
- *
- * `sizeSum` is the sum of each package's ORIGINAL capacity. `remainSum` is the
- * sum of what is still held. Both are kept per bucket so the flow reductions can
- * use capacity for NEW packages and balance for EXPIRED ones.
+ * different packages can share an expiry — keeping them as an ordered list
+ * (not overwriting a single Map slot) is what stops one of them from silently
+ * disappearing (#448).
  */
 interface PackageBucket {
   expiry: number
-  count: number
-  remainSum: number
-  sizeSum: number
+  items: LedgerPackage[]
 }
 
 function packageBuckets(expiries: readonly LedgerExpiry[] | undefined): Map<number, PackageBucket> {
   const map = new Map<number, PackageBucket>()
   for (const entry of expiries ?? []) {
-    // Legacy rows have no `size`; the best capacity estimate then is what the
-    // package held the first time we saw it. For a NEW package the sampled
-    // remain is usually still full, so this degrades gracefully.
-    const size = entry.size ?? entry.remain
     let bucket = map.get(entry.expiresAtMs)
     if (bucket === undefined) {
-      bucket = { expiry: entry.expiresAtMs, count: 0, remainSum: 0, sizeSum: 0 }
+      bucket = { expiry: entry.expiresAtMs, items: [] }
       map.set(entry.expiresAtMs, bucket)
     }
-    bucket.count += 1
-    bucket.remainSum = round2(bucket.remainSum + entry.remain)
-    bucket.sizeSum = round2(bucket.sizeSum + size)
+    bucket.items.push({
+      remain: round2(entry.remain),
+      size: round2(entry.size ?? entry.remain),
+    })
   }
   return map
+}
+
+/**
+ * Multiset difference: return the values in `items` that cannot be paired with
+ * an equal value in `base` (each base value is used at most once).
+ *
+ * This is the fix for "same key, heterogeneous values get averaged": with
+ * `base=[100]`, `items=[100,200]` the answer is `[200]` — the genuinely new
+ * package — instead of `count差 1 × 平均 150`. Rounded values compare exactly.
+ */
+function multisetAdded(base: readonly number[], items: readonly number[]): number[] {
+  const pool = new Map<number, number>()
+  for (const value of base) pool.set(value, (pool.get(value) ?? 0) + 1)
+  const added: number[] = []
+  for (const value of items) {
+    const left = pool.get(value) ?? 0
+    if (left > 0) pool.set(value, left - 1)
+    else added.push(value)
+  }
+  return added
+}
+
+/** Monthly packages grouped by their cycle identity (one pack per cycle). */
+interface MonthlyCycle {
+  sum: number
+  size: number
+}
+
+function monthlyCycles(rows: readonly LedgerMonthly[] | undefined): Map<string, MonthlyCycle> {
+  const map = new Map<string, MonthlyCycle>()
+  for (const row of rows ?? []) {
+    // The cycle point is the pack's identity; size breaks ties between packs
+    // that happen to share it (e.g. two packs with no reported refresh point).
+    const key = `${row.cycleRefreshMs}:${row.size}`
+    let cycle = map.get(key)
+    if (cycle === undefined) {
+      cycle = { sum: 0, size: 0 }
+      map.set(key, cycle)
+    }
+    cycle.sum = round2(cycle.sum + row.remain)
+    cycle.size = round2(cycle.size + row.size)
+  }
+  return map
+}
+
+/**
+ * Credits that arrived through a monthly-package cycle refresh.
+ *
+ * With per-package records (#448 re-review #3) each pack is compared by its own
+ * cycle point: a NEW cycle contributes that pack's full size; a growing balance
+ * inside the same cycle contributes the increment. Package A refreshing to full
+ * and package B being consumed in the same cycle no longer cancel out in a
+ * single `freeRemain` total.
+ *
+ * Files written before the `monthly` field existed only carry the `freeRemain`
+ * total, so they still fall back to the old difference — which is the best
+ * available estimate and, crucially, does not inflate a first sample.
+ */
+export function refreshOn(day: LedgerDay, prev: LedgerDay | undefined): number {
+  if (day.monthly !== undefined && prev?.monthly !== undefined) {
+    const before = monthlyCycles(prev.monthly)
+    let refresh = 0
+    for (const [key, now] of monthlyCycles(day.monthly)) {
+      const prior = before.get(key)
+      if (prior === undefined) {
+        // A cycle that was not there before: a fresh pack, valued at capacity.
+        refresh += now.size
+      } else if (now.sum > prior.sum) {
+        // Same pack, balance rose inside its cycle: a real top-up.
+        refresh += now.sum - prior.sum
+      }
+    }
+    return round2(refresh)
+  }
+  return day.freeRemain !== undefined && prev?.freeRemain !== undefined
+    ? Math.max(0, day.freeRemain - prev.freeRemain)
+    : 0
 }
 
 /**
@@ -116,41 +206,29 @@ function packageBuckets(expiries: readonly LedgerExpiry[] | undefined): Map<numb
  * made a day that claimed 100 and spent 100 look like 700 earned and 600
  * spent, two numbers that were both wrong.
  *
- * The monthly experience pack has no `expiresAtMs` (its `cycleRefreshMs` is a
- * refresh, not an expiry), so it is outside the expiries list. On the 1st of
- * each month `freeRemain` jumps back to full: that jump is real income and is
- * added here. It is counted only when BOTH days recorded `freeRemain`, so a
- * ledger with no prior sample cannot inflate a whole pack into one day's gain.
- *
- * The fallback for days recorded before the package list existed: the daily
- * package COUNT difference is exact while nothing has expired yet, which is
- * what the two oldest ledger days need.
+ * New packages are valued at their FULL `size`. A consumed package keeps its
+ * expiry, so the count guard makes sure a shrinking balance never counts as a
+ * new package; the multiset difference then identifies WHICH packages are new
+ * even when several share one expiry.
  */
 export function earnedOn(day: LedgerDay, prev: LedgerDay | undefined): number {
   if (prev === undefined) return 0
-  // 月度体验包没有 expiresAtMs（cycleRefreshMs 是「刷新」而非「过期」），因此
-  // 不在 expiries 列表里。每月 1 号刷新时 freeRemain 从旧值涨回满额，这部分是
-  // 当天真实到账的收入，必须计入，否则余额方程会把它误算成消耗，再被
-  // Math.max(0, …) 夹成 0（12-01 那天的「消耗为 0」就是这么来的）。
-  // 只有两天都记录了 freeRemain 才算增量：prev 缺失时无法区分「刷新」和
-  // 「第一次记录」，宁可少算，也不能把整包虚增成当天收入。
-  const refresh =
-    day.freeRemain !== undefined && prev.freeRemain !== undefined
-      ? Math.max(0, day.freeRemain - prev.freeRemain)
-      : 0
+  const refresh = refreshOn(day, prev)
   if (day.expiries === undefined || prev.expiries === undefined) {
     return Math.max(0, Math.round(day.dailyPkgCount) - Math.round(prev.dailyPkgCount)) * 100 + round2(refresh)
   }
   const prevBuckets = packageBuckets(prev.expiries)
   let earned = refresh
-  for (const [expiry, bucket] of packageBuckets(day.expiries)) {
-    const before = prevBuckets.get(expiry)
-    const added = bucket.count - (before?.count ?? 0)
-    if (added <= 0) continue
-    // PR #448: value a new package at its capacity. All packages sharing one
-    // expiry are interchangeable for this purpose, so the bucket's average
-    // size is the right per-package value (and is exact when they all match).
-    earned += added * (bucket.sizeSum / bucket.count)
+  for (const bucket of packageBuckets(day.expiries).values()) {
+    const before = prevBuckets.get(bucket.expiry)
+    const addedCount = bucket.items.length - (before?.items.length ?? 0)
+    if (addedCount <= 0) continue
+    // Which of today's packages are new: match by capacity, not by average.
+    const addedSizes = multisetAdded(
+      before?.items.map(item => item.size) ?? [],
+      bucket.items.map(item => item.size),
+    ).slice(0, addedCount)
+    earned += sum(addedSizes)
   }
   return round2(earned)
 }
@@ -161,11 +239,13 @@ export function earnedOn(day: LedgerDay, prev: LedgerDay | undefined): number {
  * This is the number the balance equation cannot separate on its own: an
  * expired package and a consumed one both make the balance drop. The package
  * list tells them apart — a package that is GONE and whose expiry has passed
- * expired; a package that is gone but still has time left was consumed.
+ * expired; one that is gone but still has time left was consumed.
  *
+ * The vanished packages are picked by a multiset difference on `remain`, so a
+ * bucket holding 100+50 that drops to just 50 loses 100 (not the average 75).
  * A package that is still listed with a zero balance and a passed expiry also
- * counts: the upstream keeps exhausted packages around (the monthly package
- * appears with `remain: 0`), so "still listed" does not mean "still alive".
+ * counts: the upstream keeps exhausted packages around, so "still listed" does
+ * not mean "still alive".
  */
 export function expiredOn(day: LedgerDay, prev: LedgerDay | undefined): number {
   if (prev === undefined || prev.expiries === undefined || day.expiries === undefined) return 0
@@ -173,20 +253,17 @@ export function expiredOn(day: LedgerDay, prev: LedgerDay | undefined): number {
   let expired = 0
   for (const [expiry, before] of packageBuckets(prev.expiries)) {
     const now = curr.get(expiry)
-    if (now === undefined || now.count < before.count) {
-      // Gone (or partly gone) from the list: expired if its time has come,
-      // consumed otherwise. Use the previous per-package remain as its value.
-      if (expiry <= day.atMs) {
-        const lost = before.count - (now?.count ?? 0)
-        expired += lost * (before.remainSum / before.count)
-      }
-      continue
-    }
-    // Still listed but emptied, and its expiry has passed: the credits went
-    // with the package rather than being spent.
-    if (before.remainSum > 0 && now.remainSum === 0 && expiry <= day.atMs) {
-      expired += before.remainSum
-    }
+    const beforeRemains = before.items.map(item => item.remain)
+    const nowRemains = now?.items.map(item => item.remain) ?? []
+    // The packages in `before` that no longer appear in `now`, valued at their
+    // own balance. Exact multiset matching keeps a heterogeneous bucket honest.
+    const removed = multisetAdded(nowRemains, beforeRemains)
+    if (expiry > day.atMs) continue
+    // Same number of packages with a positive balance left: this is consumption
+    // inside the bucket, not an expiry (a partial spend before expiry).
+    const countDropped = (now?.items.length ?? 0) < before.items.length
+    if (!countDropped && sum(nowRemains) > 0) continue
+    expired += sum(removed)
   }
   return round2(expired)
 }
@@ -209,9 +286,7 @@ export function buildRows(days: readonly LedgerDay[]): LedgerStatRow[] {
   const sorted = [...days].sort((a, b) => a.day.localeCompare(b.day))
   return sorted.map((day, index) => {
     const prev = index > 0 ? sorted[index - 1] : undefined
-    const refresh = day.freeRemain !== undefined && prev?.freeRemain !== undefined
-      ? round2(Math.max(0, day.freeRemain - prev.freeRemain))
-      : 0
+    const refresh = round2(refreshOn(day, prev))
     return {
       day: day.day,
       total: day.total,

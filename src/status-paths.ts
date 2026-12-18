@@ -286,6 +286,8 @@ export interface WorkBuddyLedgerDay {
   benefitsClaimed?: readonly string[]
   nearestExpiryDays?: number
   expiries?: readonly WorkBuddyLedgerExpiry[]
+  /** Per-package monthly records; see the host-side `LedgerMonthly`. */
+  monthly?: readonly WorkBuddyLedgerMonthly[]
 }
 
 /** One expiring package: credits still held and its one-off expiry (epoch ms). */
@@ -298,6 +300,13 @@ export interface WorkBuddyLedgerExpiry {
    * Absent on rows written before this field existed.
    */
   size?: number
+}
+
+/** One monthly/experience package recorded for the statistics panel. */
+export interface WorkBuddyLedgerMonthly {
+  cycleRefreshMs: number
+  remain: number
+  size: number
 }
 
 /** One row the statistics panel renders. */

@@ -8,7 +8,7 @@
  *   - 导入按本地日去重，较旧的行不能覆盖插件自己采的较新样本。
  */
 import { describe, expect, it } from 'vitest'
-import { buildRows, earnedOn, expiredOn, mergeDays, spentOn, summarize } from '../src/ledger-stats.ts'
+import { buildRows, earnedOn, expiredOn, mergeDays, refreshOn, spentOn, summarize } from '../src/ledger-stats.ts'
 import type { LedgerDay } from '../src/ledger-store.ts'
 import { roundCredits, normalized } from '../src/ledger-store.ts'
 
@@ -30,6 +30,7 @@ function day(partial: Partial<LedgerDay> & { day: string }): LedgerDay {
     ...partial.freeRemain === undefined ? {} : { freeRemain: partial.freeRemain },
     ...partial.streakDays === undefined ? {} : { streakDays: partial.streakDays },
     ...partial.expiries === undefined ? {} : { expiries: partial.expiries },
+    ...partial.monthly === undefined ? {} : { monthly: partial.monthly },
   }
 }
 
@@ -105,6 +106,24 @@ describe('earnedOn', () => {
     expect(earnedOn(curr, prev)).toBe(200)
   })
 
+  it('values a new package at its OWN size when packages share an expiry with different sizes (PR #448 re-review)', () => {
+    // Reviewer's counterexample: yesterday one 100-credit package at expiry X,
+    // today TWO packages at X (100 + 200). `added × average size` reported
+    // 1 × 150 = 150; the genuinely new package is worth its full 200.
+    const prev = day({
+      day: '2026-11-24', total: 100,
+      expiries: [{ remain: 100, expiresAtMs: FUTURE, size: 100 }],
+    })
+    const curr = day({
+      day: '2026-11-25', total: 300,
+      expiries: [
+        { remain: 100, expiresAtMs: FUTURE, size: 100 },
+        { remain: 200, expiresAtMs: FUTURE, size: 200 },
+      ],
+    })
+    expect(earnedOn(curr, prev)).toBe(200)
+  })
+
   it('counts the monthly experience pack refresh as income', () => {
     // 12-01 bug: the monthly pack has no expiresAtMs, so it is not in the
     // expiries list. Its freeRemain jumps 0 -> 500 on the 1st; missing that
@@ -162,6 +181,77 @@ describe('expiredOn', () => {
       expiries: [{ remain: 0, expiresAtMs: EXPIRED }],
     })
     expect(expiredOn(curr, prev)).toBe(100)
+  })
+
+  it('values a vanished package at its OWN remain when a bucket holds different balances (PR #448 re-review)', () => {
+    // Reviewer's counterexample: two packages at the passed expiry, 100 and 50;
+    // tomorrow only the 50 one remains. `lost × average remain` reported 1 × 75;
+    // the package that actually vanished held 100.
+    const prev = day({
+      day: '2026-11-24', total: 150,
+      expiries: [
+        { remain: 100, expiresAtMs: EXPIRED, size: 100 },
+        { remain: 50, expiresAtMs: EXPIRED, size: 100 },
+      ],
+    })
+    const curr = day({
+      day: '2026-11-25', total: 50,
+      expiries: [{ remain: 50, expiresAtMs: EXPIRED, size: 100 }],
+    })
+    expect(expiredOn(curr, prev)).toBe(100)
+  })
+
+  it('does NOT count an expired bucket that still holds a positive balance as vanished', () => {
+    // Consumption after expiry but before the package is cleared still leaves
+    // credits on the table; they are spent, not lost wholesale.
+    const prev = day({
+      day: '2026-11-24', total: 100,
+      expiries: [{ remain: 100, expiresAtMs: EXPIRED, size: 100 }],
+    })
+    const curr = day({
+      day: '2026-11-25', total: 60,
+      expiries: [{ remain: 60, expiresAtMs: EXPIRED, size: 100 }],
+    })
+    expect(expiredOn(curr, prev)).toBe(0)
+  })
+})
+
+describe('refreshOn', () => {
+  it('counts a monthly pack refresh at its cycle point, not from a collapsed total', () => {
+    // PR #448 re-review #3: pack A (cycle 1) refreshes 0 -> 500 while pack B
+    // (cycle 2) is consumed 100 -> 70. A total-based diff sees 570 - 100 = 470,
+    // losing A's real 500 gain; per-cycle records keep them separate.
+    const prev = day({
+      day: '2026-11-30', total: 100,
+      monthly: [
+        { cycleRefreshMs: 1, remain: 0, size: 500 },
+        { cycleRefreshMs: 2, remain: 100, size: 100 },
+      ],
+    })
+    const curr = day({
+      day: '2026-12-01', total: 570,
+      monthly: [
+        { cycleRefreshMs: 3, remain: 500, size: 500 },
+        { cycleRefreshMs: 2, remain: 70, size: 100 },
+      ],
+    })
+    expect(refreshOn(curr, prev)).toBe(500)
+    expect(earnedOn(curr, prev)).toBe(500)
+  })
+
+  it('does NOT inflate the first sample into a full-pack refresh', () => {
+    const prev = day({ day: '2026-11-30', total: 0 })
+    const curr = day({
+      day: '2026-12-01', total: 500,
+      monthly: [{ cycleRefreshMs: 1, remain: 500, size: 500 }],
+    })
+    expect(refreshOn(curr, prev)).toBe(0)
+  })
+
+  it('falls back to the freeRemain difference for files without per-package rows', () => {
+    const prev = day({ day: '2026-11-30', total: 0, freeRemain: 0 })
+    const curr = day({ day: '2026-12-01', total: 500, freeRemain: 500 })
+    expect(refreshOn(curr, prev)).toBe(500)
   })
 })
 

@@ -41,7 +41,6 @@ import {
   nextRegionPreferredVideoModels,
   nextRegionVideoToolEnabled,
   regionCnBaseOf,
-  regionCreditLedgerOf,
   regionCreditsShownOf,
   regionNewModelsShownOf,
   regionMultiplierRefreshOf,
@@ -1439,14 +1438,15 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
 
   /**
    * Whether the Host records the credit ledger in this region. Same read
-   * preference as the other opt-ins: the Host's answer wins over the browser
-   * mirror (which can be stale on affected 0.1.7 deployments), and absent is
-   * NOT consent — an older Host that cannot answer leaves the ledger OFF.
+   * preference as the other opt-ins, but with a stricter absent rule: ONLY an
+   * explicit `true` from the Host turns the ledger on. Unlike switches whose
+   * browser mirror is authoritative on affected deployments, this statistic is
+   * a privacy opt-in — a stale mirror or an older Host that cannot answer must
+   * never briefly show a ledger the user turned off (absent = OFF).
    */
   const creditLedgerOn = (item: WorkBuddyWebRegion): boolean => {
     const usage = statusByRegion[item] as { creditLedgerEnabled?: unknown } | undefined
-    if (typeof usage?.creditLedgerEnabled === 'boolean') return usage.creditLedgerEnabled
-    return regionCreditLedgerOf(settingsScope?.getSnapshot().value, item)
+    return usage?.creditLedgerEnabled === true
   }
 
   /**

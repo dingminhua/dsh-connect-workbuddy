@@ -73,6 +73,13 @@ export const LEDGER_MAX_DAYS = 60
  */
 export const LEDGER_MAX_EXPIRIES = 32
 
+/**
+ * Cap on the monthly-package list of a single day (#448 re-review #3). An
+ * account normally holds one or two monthly packs; sixteen is generous while
+ * keeping one day's row bounded.
+ */
+export const LEDGER_MAX_MONTHLY = 16
+
 /** One day's credit snapshot. All numbers are credits, no identity fields. */
 export interface LedgerDay {
   /** Local calendar day, `YYYY-MM-DD`. */
@@ -106,6 +113,14 @@ export interface LedgerDay {
    * is deliberately excluded — "refresh" is not "expire".
    */
   expiries?: readonly LedgerExpiry[]
+  /**
+   * Monthly/experience packages, one row each, keyed by their cycle refresh
+   * point — NOT collapsed into a single `freeRemain` sum. Kept separate so a
+   * refresh of package A cannot cancel out consumption of package B in the
+   * income calculation (#448 re-review #3). `freeRemain` stays as the legacy
+   * total for older files that predate this field.
+   */
+  monthly?: readonly LedgerMonthly[]
 }
 
 /** One expiring package as the statistics panel renders it. */
@@ -123,6 +138,16 @@ export interface LedgerExpiry {
    * Older rows written before this field existed fall back to `remain`.
    */
   size?: number
+}
+
+/** One monthly/experience package as recorded for the statistics reducer. */
+export interface LedgerMonthly {
+  /** Cycle refresh point (epoch ms) — the package's identity within a cycle. */
+  cycleRefreshMs: number
+  /** Credits still available in this package. */
+  remain: number
+  /** The package's full capacity, used to value a freshly refreshed cycle. */
+  size: number
 }
 
 /** The document actually written to disk. */
@@ -204,6 +229,18 @@ export function normalized(day: LedgerDay): LedgerDay {
           ...e.size === undefined ? {} : { size: roundCredits(e.size) },
         }))
         .sort((a, b) => a.expiresAtMs - b.expiresAtMs),
+    },
+    ...day.monthly === undefined ? {} : {
+      monthly: day.monthly
+        .filter(m => m && typeof m.cycleRefreshMs === 'number' && Number.isFinite(m.cycleRefreshMs)
+          && typeof m.remain === 'number' && typeof m.size === 'number')
+        .slice(0, LEDGER_MAX_MONTHLY)
+        .map(m => ({
+          cycleRefreshMs: m.cycleRefreshMs,
+          remain: roundCredits(m.remain),
+          size: roundCredits(m.size),
+        }))
+        .sort((a, b) => a.cycleRefreshMs - b.cycleRefreshMs),
     },
   }
 }
