@@ -26,3 +26,26 @@ export function isWorkBuddyCredentialOwner(value: unknown): value is WorkBuddyCr
   return typeof value === 'string'
     && (WORKBUDDY_CREDENTIAL_OWNERS as readonly string[]).includes(value)
 }
+
+/**
+ * Whether the plugin may renew this owner's session.
+ *
+ * `desktop` belongs to the WorkBuddy app and `import` to the user's exported
+ * snapshot; rotating either refresh token here would invalidate the source
+ * session (#439). `unknown` is a legacy vault record that the plugin may renew
+ * and then re-label as `plugin`.
+ */
+export function isRenewableCredentialOwner(owner: WorkBuddyCredentialOwner): boolean {
+  return owner === 'plugin' || owner === 'unknown'
+}
+
+/**
+ * Whether a scanned desktop credential must leave this stored session alone.
+ *
+ * Explicit plugin/import sessions are authoritative: a desktop file for the
+ * same account may be newer, but replacing the vault entry would change who
+ * owns it and expose the plugin session's refresh token to the shared path.
+ */
+export function isStoredCredentialOwner(owner: WorkBuddyCredentialOwner): boolean {
+  return owner === 'plugin' || owner === 'import'
+}

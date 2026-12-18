@@ -258,6 +258,8 @@ export interface WorkBuddyPoolRanked {
   score: number
   /** Absent when the account is a candidate; set when it is excluded. */
   excludedBy?: WorkBuddyPoolExclusion
+  /** When the stored credential expires, carried for read-only expiry checks. */
+  tokenExpiresAtMs?: number
 }
 
 /**
@@ -655,6 +657,7 @@ export function rankPool(
     return {
       account: member.account,
       score: scoreOf(member),
+      ...member.tokenExpiresAtMs === undefined ? {} : { tokenExpiresAtMs: member.tokenExpiresAtMs },
       ...excludedBy === undefined ? {} : { excludedBy },
       // Ordering keys below the primary score; not part of the public row.
       _usable: excludedBy === undefined,
@@ -753,9 +756,10 @@ export function rankPool(
     // Ids are unique, so this makes the order TOTAL.
     return left.account.id < right.account.id ? -1 : left.account.id > right.account.id ? 1 : 0
   })
-  return rows.map(({ account, score, excludedBy }) => ({
+  return rows.map(({ account, score, excludedBy, tokenExpiresAtMs }) => ({
     account,
     score,
+    ...tokenExpiresAtMs === undefined ? {} : { tokenExpiresAtMs },
     ...excludedBy === undefined ? {} : { excludedBy },
   }))
 }

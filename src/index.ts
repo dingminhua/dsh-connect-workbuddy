@@ -31,6 +31,7 @@ import type { AdapterRegistrationHandle, DirectoryRegistrationHandle } from '@de
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { preferredAccountName, workbuddyAccountId, WorkBuddyCredentialStore, type WorkBuddyCredential } from './auth.ts'
+import { isRenewableCredentialOwner } from './credential-owner.ts'
 import { deriveCatalog, fallbackModelsFor, withoutRouters, WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyContextBudget, WorkBuddyModelInfo } from './catalog.ts'
 import {
@@ -246,11 +247,14 @@ export {
   isEncryptedCredentialError,
   legacyWorkbuddyOwnAuthPath,
   parseWorkBuddyAuth,
+  READ_ONLY_CREDENTIAL_CODE,
+  isReadOnlyCredentialError,
   WORKBUDDY_AUTH_FILE_ENV,
   WORKBUDDY_AUTH_FILENAME,
   workbuddyAccountId,
   WorkBuddyCredentialStore,
   WorkBuddyEncryptedCredentialError,
+  WorkBuddyReadOnlyCredentialError,
   workbuddyOwnAuthPath,
   type WorkBuddyAccountChoice,
   type WorkBuddyAuthStatus,
@@ -4693,6 +4697,17 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
+  function isExpiredReadOnlyMember(
+    member: { account: { credentialOwner?: string }, tokenExpiresAtMs?: number },
+    nowMs = Date.now(),
+  ): boolean {
+    const owner = member.account.credentialOwner
+    if (owner !== 'desktop' && owner !== 'import') return false
+    return member.tokenExpiresAtMs === undefined
+      || member.tokenExpiresAtMs <= 0
+      || nowMs >= member.tokenExpiresAtMs
+  }
+
   /**
    * The next account to try for a request whose current account just failed,
    * or `undefined` when this region's pool has nobody left.
@@ -4712,7 +4727,8 @@ export function apply(ctx: Context, config: Config): void {
    * (#373) but never `resolve()`: the saved selection and the store's runtime
    * rotation state stay untouched, so this is per-request borrowing rather
    * than a silent change of who pays. A token the local file says is expired
-   * is refreshed first, never sent to the edge as-is.
+   * is refreshed first for renewable owners, never sent to the edge as-is;
+   * expired desktop/import credentials are skipped because they are read-only.
    *
    * Uses `localPoolMembers`, NOT `poolMembersOf`. This runs on the failure path
    * of a request the user is already waiting on, and `poolMembersOf` fetches
@@ -4744,7 +4760,8 @@ export function apply(ctx: Context, config: Config): void {
       // just limited would burn a round trip to learn what we already recorded.
       if (row.excludedBy !== undefined) continue
       if (tried.has(row.account.id)) continue
-      const credential = await stacks[region].store.credentialForUse(row.account.id)
+      if (isExpiredReadOnlyMember(row)) continue
+      const credential = await stacks[region].store.credentialForUse(row.account.id).catch(() => undefined)
       if (credential !== undefined) return credential
     }
     return undefined
@@ -5193,13 +5210,14 @@ export function apply(ctx: Context, config: Config): void {
       }
     }
     const prefs = poolPreferencesOf(current(), region)
+    const nowMs = Date.now()
     const winner = rankPool(
       await localPoolMembers(region),
-      Date.now(),
+      nowMs,
       prefs.orderAccountIds,
       incumbent,
       prefs.creditFloor,
-    ).find(row => row.excludedBy === undefined)
+    ).find(row => row.excludedBy === undefined && !isExpiredReadOnlyMember(row, nowMs))
     // Nobody usable is NOT "no account": clearing the override hands the REQUEST
     // to the saved selection, and the failure is then reported honestly instead of
     // being masked by a pool with nothing better to offer. (The card does not
@@ -5231,7 +5249,7 @@ export function apply(ctx: Context, config: Config): void {
       .find(candidate => candidate.account.id === servingId)
     // Not a member at all (unchecked, or the pool is empty) means the pool has no
     // opinion, so it must not assert one.
-    return row !== undefined && row.excludedBy !== undefined
+    return row !== undefined && (row.excludedBy !== undefined || isExpiredReadOnlyMember(row))
   }
 
   /**
@@ -6076,8 +6094,9 @@ export function apply(ctx: Context, config: Config): void {
    * succeed must not stop the rest of the pool, and `refreshNow` already leaves a
    * usable unexpired token in place when it fails.
    *
-   * Members only, and ALL of them: an account the user checked into the pool is
-   * one that can serve a request, whatever kind of account it is.
+   * Members only, and only renewable owners: plugin OAuth and legacy unknown
+   * sessions are renewed, while desktop and imported credentials stay read-only
+   * even when they are checked into the pool.
    */
   async function credentialRefreshTick(region: WorkBuddyRegion): Promise<void> {
     if (credentialRunning[region] === true) return
@@ -6087,6 +6106,7 @@ export function apply(ctx: Context, config: Config): void {
       // must stop the work, and the settings object is live.
       if (!credentialRefreshEnabled(region)) return
       for (const member of await poolMemberAccounts(region)) {
+        if (!isRenewableCredentialOwner(member.credentialOwner ?? 'unknown')) continue
         await stacks[region].store.credentialForUse(member.id).catch(() => undefined)
       }
       scheduleCredentialRefresh(region, CREDENTIAL_IDLE_MS)

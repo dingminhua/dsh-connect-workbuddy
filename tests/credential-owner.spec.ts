@@ -10,7 +10,12 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { WorkBuddyCredentialStore, workbuddyAccountId } from '../src/auth.ts'
+import {
+  isReadOnlyCredentialError,
+  WorkBuddyCredentialStore,
+  WorkBuddyReadOnlyCredentialError,
+  workbuddyAccountId,
+} from '../src/auth.ts'
 import type { WorkBuddyCredential } from '../src/auth.ts'
 
 let root: string
@@ -151,7 +156,7 @@ describe('credential owner metadata', () => {
     expect(doc.owner).toBe('desktop')
   })
 
-  it('re-labels the vault entry as desktop when a fresher live desktop sign-in replaces it', async () => {
+  it('keeps the plugin OAuth session when a fresher live desktop sign-in appears', async () => {
     const authDir = join(root, 'auth-both')
     await mkdir(authDir, { recursive: true })
     const now = Date.now()
@@ -171,13 +176,164 @@ describe('credential owner metadata', () => {
 
     const [account] = await store.accounts()
     expect(account?.id).toBe(id)
-    expect(account?.credentialOwner).toBe('desktop')
-    expect(account?.source).toBe('desktop')
+    expect(account?.credentialOwner).toBe('plugin')
+    expect(account?.source).toBe('dsh')
     const credential = await store.credentialFor(id)
-    expect(credential?.accessToken).toBe('desktop-newer-access')
-    // The live scan outranks the vault copy for this read; the vault entry is
-    // only rewritten when the scan is newer than its local write time.
+    expect(credential?.accessToken).toBe('oauth-access')
+    // The desktop scan must not rewrite the plugin-owned session, even though
+    // the live desktop token claims a newer issuance time.
     const doc = JSON.parse(await readFile(join(root, 'vault', `${id}.json`), 'utf8'))
     expect(doc.owner).toBe('plugin')
+    expect(doc.auth.accessToken).toBe('oauth-access')
+  })
+})
+
+describe('credential owner refresh gate', () => {
+  async function writeDesktop(
+    authDir: string,
+    token: string,
+    options: { expiresAtMs: number, issuedAtMs?: number },
+  ): Promise<void> {
+    await mkdir(authDir, { recursive: true })
+    await writeFile(join(authDir, 'workbuddy-desktop.info'), JSON.stringify({
+      account: { uid: 'uid-owner', uin: '100000000001', nickname: 'Owner Fixture' },
+      auth: {
+        accessToken: token,
+        refreshToken: `refresh-${token}`,
+        domain: 'www.codebuddy.cn',
+        expiresAt: options.expiresAtMs,
+        ...options.issuedAtMs === undefined ? {} : { lastRefreshTime: options.issuedAtMs },
+      },
+    }), 'utf8')
+  }
+
+  function countingStore(authDir: string): { store: WorkBuddyCredentialStore, calls: () => number } {
+    let calls = 0
+    const store = new WorkBuddyCredentialStore({
+      region: 'cn',
+      authDirs: [authDir],
+      vaultDir: join(root, 'vault'),
+      earlyRefreshEnabled: () => true,
+      refresh: async () => {
+        calls += 1
+        return {
+          accessToken: 'refreshed-access',
+          refreshToken: 'refreshed-refresh',
+          expiresInSec: 28 * 24 * 60 * 60,
+        }
+      },
+    })
+    return { store, calls: () => calls }
+  }
+
+  it('hands out a still-valid desktop credential inside the early window without refreshing it', async () => {
+    const authDir = join(root, 'auth-desktop-valid')
+    await writeDesktop(authDir, 'desktop-access', {
+      expiresAtMs: Date.now() + 3 * DAY,
+      issuedAtMs: Date.now() - 25 * DAY,
+    })
+    const { store, calls } = countingStore(authDir)
+    const [account] = await store.accounts()
+    expect(account?.credentialOwner).toBe('desktop')
+    expect((await store.resolve()).accessToken).toBe('desktop-access')
+    expect((await store.credentialForUse(account!.id))?.accessToken).toBe('desktop-access')
+    expect(calls(), 'desktop sessions are never renewed by the plugin').toBe(0)
+  })
+
+  it('refuses to renew an expired desktop credential and keeps its vault entry desktop-owned', async () => {
+    const authDir = join(root, 'auth-desktop-expired')
+    await writeDesktop(authDir, 'desktop-expired-access', {
+      expiresAtMs: Date.now() - 60_000,
+      issuedAtMs: Date.now() - 29 * DAY,
+    })
+    const { store, calls } = countingStore(authDir)
+    const [account] = await store.accounts()
+    const error = await store.resolve().then(() => undefined, (e: unknown) => e)
+    expect(error).toBeInstanceOf(WorkBuddyReadOnlyCredentialError)
+    expect(isReadOnlyCredentialError(error)).toBe(true)
+    expect((error as WorkBuddyReadOnlyCredentialError).owner).toBe('desktop')
+    await expect(store.credentialForUse(account!.id)).rejects.toBeInstanceOf(WorkBuddyReadOnlyCredentialError)
+    expect(calls()).toBe(0)
+    const doc = JSON.parse(await readFile(join(root, 'vault', `${account!.id}.json`), 'utf8'))
+    expect(doc.owner).toBe('desktop')
+    expect(doc.auth.accessToken).toBe('desktop-expired-access')
+  })
+
+  it('refuses to renew an expired imported credential', async () => {
+    const authDir = join(root, 'auth-empty-import')
+    await mkdir(authDir, { recursive: true })
+    const { store, calls } = countingStore(authDir)
+    const id = await store.addOAuthAccount(oauthCredential({
+      uid: 'uid-import-expired',
+      accessToken: 'import-expired-access',
+      expiresAtMs: Date.now() - 60_000,
+    }), 'import')
+    const error = await store.resolve().then(() => undefined, (e: unknown) => e)
+    expect(error).toBeInstanceOf(WorkBuddyReadOnlyCredentialError)
+    expect((error as WorkBuddyReadOnlyCredentialError).owner).toBe('import')
+    await expect(store.credentialForUse(id)).rejects.toBeInstanceOf(WorkBuddyReadOnlyCredentialError)
+    expect(calls()).toBe(0)
+    const doc = JSON.parse(await readFile(join(root, 'vault', `${id}.json`), 'utf8'))
+    expect(doc.owner).toBe('import')
+    expect(doc.auth.accessToken).toBe('import-expired-access')
+  })
+
+  it('renews an expired plugin credential and keeps it plugin-owned', async () => {
+    const authDir = join(root, 'auth-empty-plugin')
+    await mkdir(authDir, { recursive: true })
+    const { store, calls } = countingStore(authDir)
+    const id = await store.addOAuthAccount(oauthCredential({
+      expiresAtMs: Date.now() - 60_000,
+    }))
+    const refreshed = await store.credentialForUse(id)
+    expect(refreshed?.accessToken).toBe('refreshed-access')
+    expect(refreshed?.owner).toBe('plugin')
+    expect(calls()).toBe(1)
+    const doc = JSON.parse(await readFile(join(root, 'vault', `${id}.json`), 'utf8'))
+    expect(doc.owner).toBe('plugin')
+    expect(doc.auth.accessToken).toBe('refreshed-access')
+  })
+
+  it('still updates a desktop-owned vault cache when the live desktop file is newer', async () => {
+    const authDir = join(root, 'auth-desktop-update')
+    await writeDesktop(authDir, 'desktop-old', {
+      expiresAtMs: Date.now() + 10 * DAY,
+      issuedAtMs: Date.now() - 10 * DAY,
+    })
+    const first = countingStore(authDir).store
+    const [initial] = await first.accounts()
+    expect(initial?.credentialOwner).toBe('desktop')
+    expect((await first.current())?.accessToken).toBe('desktop-old')
+
+    await writeDesktop(authDir, 'desktop-new', {
+      expiresAtMs: Date.now() + 20 * DAY,
+      issuedAtMs: Date.now() + 60_000,
+    })
+    const second = countingStore(authDir).store
+    const [updated] = await second.accounts()
+    expect(updated?.credentialOwner).toBe('desktop')
+    expect((await second.current())?.accessToken).toBe('desktop-new')
+    const doc = JSON.parse(await readFile(join(root, 'vault', `${updated!.id}.json`), 'utf8'))
+    expect(doc.owner).toBe('desktop')
+    expect(doc.auth.accessToken).toBe('desktop-new')
+  })
+
+  it('keeps an imported credential when a fresher desktop sign-in appears', async () => {
+    const authDir = join(root, 'auth-import-priority')
+    await mkdir(authDir, { recursive: true })
+    const store = makeStore(authDir)
+    const credential = oauthCredential({ accessToken: 'import-access', refreshToken: 'import-refresh' })
+    const id = await store.addOAuthAccount(credential, 'import')
+    await writeDesktop(authDir, 'desktop-newer-access', {
+      expiresAtMs: Date.now() + 28 * DAY,
+      issuedAtMs: Date.now() + 60_000,
+    })
+    const [account] = await store.accounts()
+    expect(account?.id).toBe(id)
+    expect(account?.credentialOwner).toBe('import')
+    expect((await store.current())?.accessToken).toBe('import-access')
+    const doc = JSON.parse(await readFile(join(root, 'vault', `${id}.json`), 'utf8'))
+    expect(doc.owner).toBe('import')
+    expect(doc.auth.accessToken).toBe('import-access')
   })
 })
