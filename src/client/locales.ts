@@ -508,7 +508,7 @@ export const en = {
   // comes first — stated in days here because that is what a user can reason
   // about, and the ratio only matters for a token that is not 28 days long.
   'row.poolRefreshCredentials': 'Refresh credentials close to expiry',
-  'row.poolRefreshCredentialsHint': 'Applies only to plugin-owned sessions. On: a plugin login within 5 days of expiry, or within a quarter of its own lifetime (whichever comes first), is refreshed ahead of time whenever used; the background pass checks renewable pool members. Desktop, imported and unknown-source credentials are read-only and never refreshed. Off: no early refresh; an expired plugin login is refreshed on demand next time it is used.',
+  'row.poolRefreshCredentialsHint': 'Applies to plugin-owned sessions and legacy unknown-source records. On: a renewable login within 5 days of expiry, or within a quarter of its own lifetime (whichever comes first), is refreshed ahead of time whenever used; the background pass checks renewable pool members. Desktop and imported credentials are read-only and never refreshed. Off: no early refresh; an expired renewable login is refreshed on demand next time it is used.',
   // Growth center (issue #286) — both switches opt-in, both regions.
   'row.poolGrowthRedeem': 'Redeem growth rewards automatically',
   'row.poolGrowthRedeemHint': 'On: once a day the plugin redeems any streak tier the gateway marks available, for each pooled account. Locked tiers are skipped, so repeat runs write nothing. Available in both regions.',
@@ -609,7 +609,7 @@ export const en = {
   'row.poolOwnerPluginHint': 'Owned by the plugin; renewed automatically',
   'row.poolOwnerDesktopHint': 'Owned by the WorkBuddy desktop app; read-only, not renewed',
   'row.poolOwnerImportHint': 'User-imported; read-only, not renewed',
-  'row.poolOwnerUnknownHint': 'Unknown legacy source; read-only, not renewed. Sign in again or re-import.',
+  'row.poolOwnerUnknownHint': 'Unknown; renewed automatically and becomes plugin-owned on success',
   'row.poolServingOutside': '“{account}” is serving right now but is not in this pool: rotation will not pick it, and batch check-in and test will not touch it.',
   'row.poolUnsavedMembers': 'Selection changed — save to apply',
   // Manual priority ordering: the rank badge and the ↑/↓ move arrows. The badge
@@ -1386,7 +1386,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 「登录」而不是「凭据」：卡片其他地方（「登录有效期至」「它保留自己的登录
   // 状态」）就是这么称呼这件事的，用户更能直接想到过期会发生什么。
   'row.poolRefreshCredentials': '自动刷新即将过期的登录',
-  'row.poolRefreshCredentialsHint': '仅作用于插件自己扫码持有的登录。开启：距到期不足 5 天、或不足自身寿命四分之一（取更早者）时，使用该账号会提前刷新；后台轮次只检查可续期的池成员。桌面端、导入与来源未知的凭据只读，不会续期。关闭：不会提前刷新；插件登录真正过期后，下次使用时才按需刷新一次。',
+  'row.poolRefreshCredentialsHint': '作用于插件扫码持有的登录与来源未知的旧版记录。开启：可续期登录距到期不足 5 天、或不足自身寿命四分之一（取更早者）时，使用该账号会提前刷新；后台轮次只检查可续期的池成员。桌面端与导入凭据只读，不会续期。关闭：不会提前刷新；可续期登录真正过期后，下次使用时才按需刷新一次。',
   // 成长中心（issue #286）：两个开关均默认关闭，两个区都可用。
   'row.poolGrowthRedeem': '自动兑换成长奖励',
   'row.poolGrowthRedeemHint': '开启：插件每天为池内每个账号兑换上游标记为可领的连签档位，已锁的档位跳过，因此重复运行不会重复写。国内版与国际版均可用。',
@@ -1480,7 +1480,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.poolOwnerPluginHint': '插件持有，自动续期',
   'row.poolOwnerDesktopHint': 'WorkBuddy 桌面端持有，只读，不续期',
   'row.poolOwnerImportHint': '用户导入，只读，不续期',
-  'row.poolOwnerUnknownHint': '来源未知的旧版凭据，只读，不续期；请重新登录或重新导入',
+  'row.poolOwnerUnknownHint': '未知，自动续期，成功后转为插件',
   'row.poolServingOutside': '「{account}」正在使用，但不在这个池里：轮换不会挑它，批量签到与测试也不会动它。',
   'row.poolUnsavedMembers': '勾选已改动 —— 保存后生效',
   // 手动优先级排序：排序徽标与 ↑/↓ 移动按钮。徽标不可点（只描述当前顺序），箭头负责调整。

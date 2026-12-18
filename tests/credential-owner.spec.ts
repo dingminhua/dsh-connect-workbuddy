@@ -4,8 +4,9 @@
  * The card's owner tag is only honest when the Host records where each session
  * came from: a plugin OAuth entry must stay plugin-owned when a desktop login
  * for the same account is scanned. Legacy documents with no owner read back as
- * read-only unknown; `refreshedFrom` is written only by the plugin's refresh
- * path, so its presence proves the token pair is plugin-issued.
+ * unknown and become plugin-owned after a successful refresh; `refreshedFrom`
+ * is written only by the plugin's refresh path, so its presence proves the
+ * token pair is plugin-issued.
  */
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -102,7 +103,7 @@ describe('credential owner metadata', () => {
     expect(account?.credentialOwner).toBe('unknown')
   })
 
-  it('treats an unknown legacy credential as read-only instead of refreshing it', async () => {
+  it('promotes an unknown legacy credential to plugin after a successful refresh', async () => {
     const authDir = join(root, 'auth-empty')
     await mkdir(authDir, { recursive: true })
     const vaultDir = join(root, 'vault')
@@ -125,14 +126,14 @@ describe('credential owner metadata', () => {
     const [before] = await store.accounts()
     expect(before?.credentialOwner).toBe('unknown')
 
-    const error = await store.resolve().then(() => undefined, (e: unknown) => e)
-    expect(error).toBeInstanceOf(WorkBuddyReadOnlyCredentialError)
-    expect((error as WorkBuddyReadOnlyCredentialError).owner).toBe('unknown')
+    const refreshed = await store.resolve()
+    expect(refreshed.accessToken).toBe('refreshed-access')
+    expect(refreshed.owner).toBe('plugin')
     const doc = JSON.parse(await readFile(join(vaultDir, `${id}.json`), 'utf8'))
-    expect(doc.owner).toBeUndefined()
-    expect(doc.auth.accessToken).toBe('oauth-access')
+    expect(doc.owner).toBe('plugin')
+    expect(doc.auth.accessToken).toBe('refreshed-access')
     const [after] = await store.accounts()
-    expect(after?.credentialOwner).toBe('unknown')
+    expect(after?.credentialOwner).toBe('plugin')
   })
 
   it('classifies legacy entries with refreshedFrom as plugin-issued for both source suffixes', async () => {
@@ -339,6 +340,42 @@ describe('credential owner refresh gate', () => {
     expect(calls()).toBe(1)
     const doc = JSON.parse(await readFile(join(root, 'vault', `${id}.json`), 'utf8'))
     expect(doc.auth.accessToken).toBe('refreshed-access')
+  })
+
+  it('re-reads a newer desktop credential after session-dead without rotating it', async () => {
+    const authDir = join(root, 'auth-desktop-reread')
+    await writeDesktop(authDir, 'desktop-old-access', {
+      expiresAtMs: Date.now() + 10 * DAY,
+      issuedAtMs: Date.now() - 10 * DAY,
+    })
+    const { store, calls } = countingStore(authDir)
+    const [account] = await store.accounts()
+    const oldCredential = await store.credentialFor(account!.id)
+    expect(oldCredential?.accessToken).toBe('desktop-old-access')
+
+    await writeDesktop(authDir, 'desktop-new-access', {
+      expiresAtMs: Date.now() + 20 * DAY,
+      issuedAtMs: Date.now() + 60_000,
+    })
+    const retryCredential = await store.refreshAfterSessionDead(oldCredential!)
+    expect(retryCredential.accessToken).toBe('desktop-new-access')
+    expect(calls(), 'desktop source is re-read, never refreshed by the plugin').toBe(0)
+  })
+
+  it('rejects a session-dead retry for an import without rotating it', async () => {
+    const authDir = join(root, 'auth-empty-import-session-dead')
+    await mkdir(authDir, { recursive: true })
+    const { store, calls } = countingStore(authDir)
+    const id = await store.addOAuthAccount(oauthCredential({
+      uid: 'uid-import-session-dead',
+      accessToken: 'import-access',
+    }), 'import')
+    const credential = await store.credentialFor(id)
+    await expect(store.refreshAfterSessionDead(credential!)).rejects.toMatchObject({
+      code: 'WORKBUDDY_READ_ONLY_CREDENTIAL',
+      owner: 'import',
+    })
+    expect(calls()).toBe(0)
   })
 
   it('does not let an in-flight refresh overwrite a newer OAuth login', async () => {

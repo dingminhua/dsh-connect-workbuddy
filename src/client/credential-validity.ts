@@ -23,8 +23,9 @@ const DAY_MS = 24 * 60 * 60 * 1000
  *
  * Deliberately the same idea as the Host's own early-refresh window
  * `min(5 days, lifetime x 25%)`: while the region's automatic-refresh switch is
- * on, the Host refreshes a plugin-owned credential that is inside this window.
- * Desktop, imported and unknown-source credentials stay read-only. With the
+ * on, the Host refreshes a renewable credential that is inside this window.
+ * Desktop and imported credentials stay read-only; legacy unknown records are
+ * renewable. With the
  * switch off the bar still warns that expiry is approaching, but the Host only
  * refreshes an expired plugin login. Stated as a plain number here because the
  * bar is a hint, not a scheduler; the Host owns the decision.

@@ -290,16 +290,16 @@ describe('rankPool', () => {
         credentialOwner: 'plugin',
         tokenExpiresAtMs: NOW + 60_000,
       }),
-      member('unknown-expired', {
+      member('import-expired', {
         credits: 9_999,
-        credentialOwner: 'unknown',
+        credentialOwner: 'import',
         tokenExpiresAtMs: NOW - 1,
       }),
     ], NOW)
     expect(ranked[0]?.account.id).toBe('plugin-valid')
     expect(ranked[0]?.excludedBy).toBeUndefined()
     expect(ranked.find(row => row.account.id === 'desktop-expired')?.excludedBy).toBe('credential-expired')
-    expect(ranked.find(row => row.account.id === 'unknown-expired')?.excludedBy).toBe('credential-expired')
+    expect(ranked.find(row => row.account.id === 'import-expired')?.excludedBy).toBe('credential-expired')
   })
 
   it('prefers the account whose credits expire soonest when totals tie', () => {

@@ -767,12 +767,13 @@ export interface WorkBuddyPoolPreferences {
    * is about keeping an account usable, which is orthogonal to claiming a reward:
    * the background pass covers every renewable pool member — consumer AND
    * enterprise — and the on-use gate covers every renewable account in the
-   * region. Desktop, imported and unknown-source credentials stay read-only.
+   * region. Desktop and imported credentials stay read-only; legacy unknown
+   * records are renewable and become plugin-owned after a successful refresh.
    * It has its own clock so it keeps running on days when every reward was
    * already settled.
    *
    * OFF means no early refresh anywhere in this region; a truly expired
-   * plugin-owned login is still refreshed on demand when next needed. Opt-OUT
+   * renewable login is still refreshed on demand when next needed. Opt-OUT
    * (absent means ON): a pass with nothing due is a local read, sends no
    * request and never spends credit.
    */
@@ -1162,8 +1163,8 @@ const poolConfig = z.object({
    * alike. The timer checks pool members; the store gate covers every account in
    * the region, including a manually selected non-pool account. A still-valid
    * token inside the window is used unchanged; once it is actually expired, the
-   * next use still refreshes a plugin-owned token on demand (that is recovery,
-   * not early renewal). Read-only owners are never refreshed.
+   * next use still refreshes a renewable token on demand (that is recovery,
+   * not early renewal). Desktop and imported owners are never refreshed.
    *
    * WHY IT NEEDS ITS OWN CLOCK. `credentialForUse` only runs when something else
    * already needed a credential, so without a wake-up source the plugin refreshes
@@ -1176,7 +1177,7 @@ const poolConfig = z.object({
    * margin is a local read, sends no upstream request, never spends credit, and
    * never changes which account serves a request.
    */
-  refreshCredentials: z.boolean().default(true).description('Refresh plugin-owned logins early while they are close to expiry — within 5 days or a quarter of their lifetime, whichever comes first — whenever they are used; the background pass checks renewable pool members (opt-out). Desktop, imported and unknown-source credentials are read-only and never refreshed. When off, no early refresh happens; an expired plugin login is refreshed on demand the next time it is needed.'),
+  refreshCredentials: z.boolean().default(true).description('Refresh renewable logins early while they are close to expiry — within 5 days or a quarter of their lifetime, whichever comes first — whenever they are used; the background pass checks renewable pool members (opt-out). Desktop and imported credentials are read-only and never refreshed; legacy unknown records are promoted to plugin-owned on success. When off, no early refresh happens; an expired renewable login is refreshed on demand the next time it is needed.'),
   orderAccountIds: z.array(z.string()).default([]).description('The user\'s hand-ordered pool order, as account ids. Independent of membership: an id need not be checked in (it only takes effect once the account is a member), and ids not listed sort last. Separate from memberAccountIds so reordering never conflicts with, or is destroyed by, a membership edit.'),
 })
 
@@ -3353,7 +3354,9 @@ export function apply(ctx: Context, config: Config): void {
         // Search retries use the same owner gate and guarded vault write as
         // every other renewal path; a raw client.refreshToken() here would
         // rotate desktop/import refresh tokens and bypass persistence.
-        return await stacks[regionOf(credential.domain)].store.renewCredentialForUse(credential)
+        // Read-only desktop credentials may still pick up a newer token the
+        // desktop app wrote, without the plugin rotating anything.
+        return await stacks[regionOf(credential.domain)].store.refreshAfterSessionDead(credential)
       },
       cnBase: () => {
         const resolved = resolveCnGateway(regionStateOf(current(), 'cn').cnBase)
@@ -6114,9 +6117,9 @@ export function apply(ctx: Context, config: Config): void {
    * succeed must not stop the rest of the pool, and `refreshNow` already leaves a
    * usable unexpired token in place when it fails.
    *
-   * Members only, and only renewable owners: plugin OAuth sessions are renewed,
-   * while desktop, imported and unknown-source credentials stay read-only even
-   * when they are checked into the pool.
+   * Members only, and only renewable owners: plugin OAuth and legacy unknown
+   * sessions are renewed, while desktop and imported credentials stay read-only
+   * even when they are checked into the pool.
    */
   async function credentialRefreshTick(region: WorkBuddyRegion): Promise<void> {
     if (credentialRunning[region] === true) return

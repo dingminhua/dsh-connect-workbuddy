@@ -23,10 +23,11 @@
  *   WORKBUDDY_APP_EXECUTABLE 指定」这条**可执行**的建议——对已登录的用户说
  *   「请重新登录一次」指向的是唯一无效的动作。判定只在失败路径上跑一次
  *   `diagnose()`，健康路径不付任何代价。
- *   另（issue #439）：凭据按 owner 决定能否续期。只有插件自己扫码持有
- *   （plugin）的会话可续期；桌面端、导入与来源未知的 legacy 记录都只读，
- *   过期时抛 `WorkBuddyReadOnlyCredentialError`，绝不拿它们的 refresh token
- *   去上游轮换。显式 plugin/import 的 vault 条目也不会被桌面扫描覆盖。
+ *   另（issue #439）：凭据按 owner 决定能否续期。插件自己扫码持有（plugin）
+ *   的会话与来源未知的 legacy 记录可续期，unknown 成功后转为 plugin；桌面端
+ *   与导入凭据只读，过期时抛 `WorkBuddyReadOnlyCredentialError`，绝不拿它们
+ *   的 refresh token 去上游轮换。显式 plugin/import 的 vault 条目也不会被
+ *   桌面扫描覆盖。
  *
  * @module dsh-connect-workbuddy/auth
  */
@@ -46,6 +47,7 @@ import { isCredentialRejectedError, regionOf, type WorkBuddyRefreshOutcome, type
 import {
   isAuthoritativeVaultOwner,
   isReadOnlyCredentialOwner,
+  isRenewableCredentialOwner,
   isWorkBuddyCredentialOwner,
   type WorkBuddyCredentialOwner,
   type WorkBuddyReadOnlyCredentialOwner,
@@ -203,11 +205,8 @@ export class WorkBuddyReadOnlyCredentialError extends Error {
       owner === 'desktop'
         ? 'workbuddy: this sign-in belongs to the WorkBuddy desktop app and is read-only here;'
           + ' sign in again in the desktop app, then retry'
-        : owner === 'import'
-          ? 'workbuddy: this imported credential is read-only and has expired;'
-            + ' import a fresh credential, then retry'
-          : 'workbuddy: this legacy credential has no recorded owner and is read-only here;'
-            + ' sign in again in the plugin or re-import it, then retry',
+        : 'workbuddy: this imported credential is read-only and has expired;'
+          + ' import a fresh credential, then retry',
     )
     this.name = 'WorkBuddyReadOnlyCredentialError'
     this.owner = owner
@@ -552,8 +551,8 @@ function parseVaultDocumentWithWriteTime(
   // Legacy entries predate the owner field. `refreshedFrom` is written ONLY by
   // the plugin's refreshNow(), so its presence proves the plugin issued the
   // token pair — even when the value names a desktop `.info` source. Entries
-  // without it cannot distinguish old imports from old plugin OAuth, so the
-  // safe default is unknown/read-only rather than guessing a renewable owner.
+  // without it stay `unknown` and are renewable under the aggressive policy;
+  // a successful refresh promotes them to `plugin`.
   const recordedOwner = document['owner']
   const owner: WorkBuddyCredentialOwner = isWorkBuddyCredentialOwner(recordedOwner)
     ? recordedOwner
@@ -781,8 +780,8 @@ interface VaultDocument {
 
 /**
  * The session owner of a credential. Missing means a legacy vault entry or a
- * synthetic fixture; both read as `unknown`, which is read-only because old
- * imports and old plugin OAuth entries cannot be distinguished.
+ * synthetic fixture; both read as `unknown` and are promoted to `plugin` once
+ * the plugin successfully refreshes them.
  */
 export function credentialOwnerOf(
   credential: Pick<WorkBuddyCredential, 'owner'>,
@@ -1566,8 +1565,8 @@ async function readAuthFile(
  * refreshed credential in the plugin-owned copy, and never write the desktop
  * app's files. A failed refresh still returns a not-yet-expired token so an
  * unreachable refresh endpoint does not take down a working session.
- * Only `plugin` owners are eligible for renewal; desktop, imported and legacy
- * unknown credentials are read-only and throw a
+ * `plugin` and legacy `unknown` owners are eligible for renewal; desktop and
+ * imported credentials are read-only and throw a
  * {@link WorkBuddyReadOnlyCredentialError} once actually expired.
  */
 export class WorkBuddyCredentialStore {
@@ -2351,6 +2350,27 @@ export class WorkBuddyCredentialStore {
     return await task
   }
 
+  /**
+   * Obtain a usable credential after an upstream session-dead response, used by
+   * paths such as web search that may retry once.
+   *
+   * Renewable owners go through the normal refresh and persistence path. A
+   * desktop credential is never refreshed here: re-scan the desktop source once
+   * in case the app already wrote a newer token, otherwise surface the
+   * read-only error. Imported credentials cannot be refreshed by design.
+   */
+  async refreshAfterSessionDead(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+    const owner = credentialOwnerOf(credential)
+    if (isRenewableCredentialOwner(owner)) return await this.renewCredentialForUse(credential)
+    if (owner === 'desktop') {
+      this.invalidateScan()
+      const latest = await this.credentialFor(workbuddyAccountId(credential))
+      if (latest !== undefined && latest.accessToken !== credential.accessToken) return latest
+      throw new WorkBuddyReadOnlyCredentialError('desktop')
+    }
+    throw new WorkBuddyReadOnlyCredentialError('import')
+  }
+
   /** The credential to send upstream: {@link current}, refreshed on demand. */
   async resolve(): Promise<WorkBuddyCredential> {
     const credential = await this.current()
@@ -2706,9 +2726,10 @@ export class WorkBuddyCredentialStore {
         // never be written by the very path that needs it.
         lastRefreshAtMs: now,
         source: 'dsh',
-        // Only plugin-owned sessions reach this path; the refreshed pair stays
-        // plugin-owned.
-        owner: credentialOwnerOf(credential),
+        // A legacy entry with no recorded owner becomes plugin-owned once the
+        // plugin has successfully refreshed it: the new token pair was issued
+        // to the plugin, so the next read must treat it as its own session.
+        owner: credentialOwnerOf(credential) === 'unknown' ? 'plugin' : credentialOwnerOf(credential),
       }
       // The refreshed token lands in the unified vault (one file per
       // account). The legacy per-region copy files stay READ-ONLY now: they

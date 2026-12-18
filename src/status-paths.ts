@@ -2515,11 +2515,12 @@ export interface WorkBuddyWebPool {
    * A deliberate departure from the three opt-in switches above because a pass
    * with nothing due is a local read: no upstream request, no credit spent, and
    * no change to which account serves a request. The background pass covers
-   * every renewable pool member (consumer and enterprise alike); desktop,
-   * imported and unknown-source credentials are read-only and skipped. When
-   * `false`, still-valid renewable credentials inside the window are handed
-   * out unchanged; an already-expired plugin login is refreshed on demand the
-   * next time it is needed.
+   * every renewable pool member (consumer and enterprise alike); desktop and
+   * imported credentials are read-only and skipped. Legacy unknown records are
+   * renewable and become plugin-owned on success. When `false`, still-valid
+   * renewable credentials inside the window are handed out unchanged; an
+   * already-expired renewable login is refreshed on demand the next time it is
+   * needed.
    */
   refreshCredentials?: boolean
   /**
