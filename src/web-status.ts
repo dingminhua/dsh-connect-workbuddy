@@ -21,8 +21,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { preferredAccountName } from './auth.ts'
+import { credentialOwnerOf, isReadOnlyCredentialError, preferredAccountName, WorkBuddyReadOnlyCredentialError } from './auth.ts'
 import type { WorkBuddyCredential, WorkBuddyCredentialStore } from './auth.ts'
+import type { WorkBuddyCredentialOwner } from './credential-owner.ts'
+import { isExpiredReadOnlyOwner } from './credential-owner.ts'
 import { isVaultAccountId } from './auth.ts'
 import { isDeviceId } from './device-id.ts'
 import { isDeviceMode } from './device-profile.ts'
@@ -1210,6 +1212,7 @@ function toWebAccount(account: {
   accountName: string
   domain: string
   source: 'desktop' | 'dsh'
+  credentialOwner?: WorkBuddyCredentialOwner
   tokenExpiresAtMs: number
   selected: boolean
   /** Credential belongs to an enterprise/education tenant (issue #129). */
@@ -1220,6 +1223,7 @@ function toWebAccount(account: {
     accountName: account.accountName,
     domain: account.domain,
     source: account.source,
+    credentialOwner: account.credentialOwner ?? (account.source === 'desktop' ? 'desktop' : 'unknown'),
     tokenExpiresAtMs: account.tokenExpiresAtMs,
     selected: account.selected,
     ...account.enterprise === true ? { enterprise: true } : {},
@@ -1615,6 +1619,7 @@ export async function workBuddyWebStatus(
     }
   }
   let credential
+  let readOnlyExpiredError: WorkBuddyReadOnlyCredentialError | undefined
   try {
     // The first paint reads the credential that is ALREADY known locally.
     // `resolve()` is the right call for the full document — it makes sure the
@@ -1622,7 +1627,20 @@ export async function workBuddyWebStatus(
     // the network, and no token refresh may decide when the account list
     // appears. An expired token is fine here: the card only needs identity and
     // expiry to paint, and the follow-up full document still validates it.
-    credential = fast ? await store.current() : await store.resolve()
+    const currentCredential = typeof store.current === 'function' ? await store.current() : undefined
+    const currentOwner = currentCredential === undefined ? undefined : credentialOwnerOf(currentCredential)
+    if (!fast
+      && currentCredential !== undefined
+      && currentOwner !== undefined
+      && isExpiredReadOnlyOwner(currentOwner, currentCredential.expiresAtMs)) {
+      // Keep the signed-in shell, account list and pool available even when
+      // the saved read-only credential has expired. `resolve()` would throw,
+      // but the card must still let the user switch to a healthy account.
+      credential = currentCredential
+      readOnlyExpiredError = new WorkBuddyReadOnlyCredentialError(currentOwner === 'desktop' ? 'desktop' : 'import')
+    } else {
+      credential = fast ? currentCredential : await store.resolve()
+    }
     // With nothing known locally there is nothing to paint either; `resolve()`
     // then only classifies WHY (it makes no network call without a credential),
     // so the first paint still gets the same diagnosis as the full document.
@@ -1746,7 +1764,7 @@ export async function workBuddyWebStatus(
   }
   // The first paint carries no live figures at all: this is the await that used
   // to make the account list wait on a billing endpoint (issue #77).
-  const figures: WorkBuddyLiveFigures = fast
+  const figures: WorkBuddyLiveFigures = fast || readOnlyExpiredError !== undefined
     ? {}
     : await liveFigures(deps, region, credential, selected)
   // "· N 新模型": which ids of THIS region's roster this machine first saw inside
@@ -1794,6 +1812,7 @@ export async function workBuddyWebStatus(
       newModelIds: [...rosterSeen.newModelIds],
       ...rosterSeen.versionNote === undefined ? {} : { rosterSeenVersionNote: rosterSeen.versionNote },
     },
+    ...readOnlyExpiredError === undefined ? {} : { creditsError: readOnlyExpiredError.message },
     ...figures,
     ...multiplierSchedule,
     // The pool is assembled last and never allowed to fail the document: it is
@@ -1902,6 +1921,7 @@ async function workBuddyWebPool(
       id: string
       accountName: string
       enterprise?: boolean
+      credentialOwner?: WorkBuddyCredentialOwner
       tokenExpiresAtMs?: number
       tokenIssuedAtMs?: number
     }
@@ -1956,6 +1976,7 @@ async function workBuddyWebPool(
     return {
       accountId: account.id,
       accountName: account.accountName,
+      credentialOwner: measured?.account.credentialOwner ?? account.credentialOwner ?? 'unknown',
       ...account.enterprise === true ? { enterprise: true } : {},
       // The credential's own validity, for the row's validity block. A member
       // carries it on its pool record; an unchecked sign-in carried it on the
@@ -2318,7 +2339,13 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       }
       // Resolve the credential for THIS account, not the signed-in default: a
       // claim must never be redirected onto whichever account the pool prefers.
-      const credential = await deps.store(region).credentialFor(accountId)
+      let credential: WorkBuddyCredential | undefined
+      try {
+        credential = await deps.store(region).credentialForUse(accountId)
+      } catch (error: unknown) {
+        if (isReadOnlyCredentialError(error)) return json(res, 409, { error: error.message })
+        throw error
+      }
       if (credential === undefined) return json(res, 404, { error: 'no credential for this account' })
       // Upstream READ endpoints advertise campaigns to enterprise members even
       // though every WRITE answers `10001 企业账号不支持该操作`. Refuse here so a

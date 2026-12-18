@@ -399,43 +399,55 @@ describe('OAuth account lands in the vault and is discovered', () => {
     })
     const accounts = await store.accounts()
     expect(accounts).toHaveLength(1)
-    expect((await store.current())?.accessToken).toBe('desktop-token')
+    // A plugin OAuth session is authoritative over the same account's desktop
+    // file; the scan must not replace it or create a duplicate row.
+    expect((await store.current())?.accessToken).toBe('oauth-token')
     expect(workbuddyAccountId((await store.current())!)).toBe(accounts[0]?.id)
   })
 
-  it('a desktop scan UPDATES an existing vault entry when the live file is fresher', async () => {
+  it('a desktop scan still updates a desktop-owned vault cache when the live file is fresher', async () => {
     // Two desktop documents for one account: the vault first cached the older
-    // scan, then the app re-issued the live file. The next scan must REPLACE
-    // the vault entry (issuance time newer than the write time) — the "scan
-    // writes only on change" rule's positive branch.
+    // scan, then the app re-issued the live file. Desktop-owned caches remain
+    // replaceable by a newer desktop read, while explicit plugin/import
+    // sessions stay authoritative.
     const authDir = join(root, 'auth')
     await mkdir(authDir, { recursive: true })
-    const freshIssued = Date.now() + 86400000
     await writeFile(join(authDir, 'workbuddy-desktop.info'), JSON.stringify({
       account: { uid: 'uid-y', uin: '100600', nickname: 'Tau' },
-      // Issued 60s AFTER the OAuth write below: the live file must win.
-      auth: { accessToken: 'desktop-v2', refreshToken: 'r', domain: 'www.codebuddy.cn', expiresAt: freshIssued, lastRefreshTime: (Date.now() + 60_000) / 1000 },
+      auth: {
+        accessToken: 'desktop-v1', refreshToken: 'r', domain: 'www.codebuddy.cn',
+        expiresAt: Date.now() + 86400000, lastRefreshTime: Date.now() - 86400000,
+      },
     }), 'utf8')
     const vaultDir = join(root, 'vault')
-    const store = new WorkBuddyCredentialStore({
+    const first = new WorkBuddyCredentialStore({
       region: 'cn',
       authDirs: [authDir],
       vaultDir,
       refresh: async () => ({ accessToken: 'never' }),
     })
-    // Seed the vault with the account as an OAuth login FIRST (an older world).
-    await store.addOAuthAccount({
-      accessToken: 'oauth-old', refreshToken: 'r',
-      expiresAtMs: Date.now() + 3600000,
-      domain: 'www.codebuddy.cn', uid: 'uid-y', uin: '100600', nickname: 'Tau',
+    const firstAccounts = await first.accounts()
+    expect(firstAccounts).toHaveLength(1)
+    expect((await first.current())?.accessToken).toBe('desktop-v1')
+
+    await writeFile(join(authDir, 'workbuddy-desktop.info'), JSON.stringify({
+      account: { uid: 'uid-y', uin: '100600', nickname: 'Tau' },
+      auth: {
+        accessToken: 'desktop-v2', refreshToken: 'r', domain: 'www.codebuddy.cn',
+        expiresAt: Date.now() + 86400000, lastRefreshTime: (Date.now() + 60_000) / 1000,
+      },
+    }), 'utf8')
+    const second = new WorkBuddyCredentialStore({
+      region: 'cn',
+      authDirs: [authDir],
+      vaultDir,
+      refresh: async () => ({ accessToken: 'never' }),
     })
-    // Wait out the write-time clock so the live issuance is strictly newer.
-    await new Promise(resolve => setTimeout(resolve, 5))
-    const accounts = await store.accounts()
+    const accounts = await second.accounts()
     expect(accounts).toHaveLength(1)
-    expect((await store.current())?.accessToken).toBe('desktop-v2')
-    // The vault file now carries the DESKTOP token (the scan won and wrote).
+    expect((await second.current())?.accessToken).toBe('desktop-v2')
     const entry = JSON.parse(await (await import('node:fs/promises')).readFile(join(vaultDir, accounts[0]!.id + '.json'), 'utf8'))
+    expect(entry.owner).toBe('desktop')
     expect(entry.auth.accessToken).toBe('desktop-v2')
   })
 

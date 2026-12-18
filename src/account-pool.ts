@@ -26,6 +26,7 @@
  */
 
 import type { WorkBuddyModelInfo } from './catalog.ts'
+import { isExpiredReadOnlyOwner, type WorkBuddyCredentialOwner } from './credential-owner.ts'
 import { monthlyAtRiskOf } from './credit-timing.ts'
 import type { WorkBuddyProbeOutcome } from './probe.ts'
 import type { WorkBuddyCreditPackage } from './upstream.ts'
@@ -61,6 +62,12 @@ export interface WorkBuddyPoolAccount {
    * write with `10001`.
    */
   enterprise?: boolean
+  /**
+   * Which session owns this account's credential, when the credential store
+   * knows. Ranking uses it to exclude expired read-only credentials; the card
+   * forwards it to its owner tag.
+   */
+  credentialOwner?: WorkBuddyCredentialOwner
 }
 
 /**
@@ -221,6 +228,8 @@ export interface WorkBuddyPoolMember {
  */
 export type WorkBuddyPoolExclusion =
   | 'unusable'
+  /** The stored credential is expired and its owner is read-only. */
+  | 'credential-expired'
   | 'rate-limited'
   | 'model-busy'
   | 'out-of-credit'
@@ -252,6 +261,8 @@ export interface WorkBuddyPoolRanked {
   score: number
   /** Absent when the account is a candidate; set when it is excluded. */
   excludedBy?: WorkBuddyPoolExclusion
+  /** When the stored credential expires, carried for read-only expiry checks. */
+  tokenExpiresAtMs?: number
 }
 
 /**
@@ -617,7 +628,7 @@ export function rankPool(
     // The safety line is an ADDITIONAL, in-memory exclusion: it never writes a
     // probe or vault state, so a daily reset (balance rises above the floor)
     // clears it on the next snapshot with no local bookkeeping (#376).
-    const excludedBy = exclusionOf(member.probe, nowMs) ?? creditFloorExclusion(member, creditFloor)
+    const excludedBy = poolExclusionOf(member, nowMs, creditFloor)
     let atRiskAmount = member.credits?.expiringSoon ?? 0
     let firstDeadline = atRiskAmount > 0
       ? member.credits?.nearestExpiryMs ?? Number.POSITIVE_INFINITY
@@ -649,6 +660,7 @@ export function rankPool(
     return {
       account: member.account,
       score: scoreOf(member),
+      ...member.tokenExpiresAtMs === undefined ? {} : { tokenExpiresAtMs: member.tokenExpiresAtMs },
       ...excludedBy === undefined ? {} : { excludedBy },
       // Ordering keys below the primary score; not part of the public row.
       _usable: excludedBy === undefined,
@@ -747,11 +759,30 @@ export function rankPool(
     // Ids are unique, so this makes the order TOTAL.
     return left.account.id < right.account.id ? -1 : left.account.id > right.account.id ? 1 : 0
   })
-  return rows.map(({ account, score, excludedBy }) => ({
+  return rows.map(({ account, score, excludedBy, tokenExpiresAtMs }) => ({
     account,
     score,
+    ...tokenExpiresAtMs === undefined ? {} : { tokenExpiresAtMs },
     ...excludedBy === undefined ? {} : { excludedBy },
   }))
+}
+
+/**
+ * The single exclusion verdict shared by ranking, shortfall explanations and
+ * account-status projections. A probe or safety-line exclusion wins; otherwise
+ * an expired read-only credential is excluded until its source renews it.
+ */
+export function poolExclusionOf(
+  member: WorkBuddyPoolMember,
+  nowMs: number,
+  creditFloor = 0,
+): WorkBuddyPoolExclusion | undefined {
+  const owner = member.account.credentialOwner
+  return exclusionOf(member.probe, nowMs)
+    ?? creditFloorExclusion(member, creditFloor)
+    ?? (owner !== undefined && isExpiredReadOnlyOwner(owner, member.tokenExpiresAtMs, nowMs)
+      ? 'credential-expired'
+      : undefined)
 }
 
 /**

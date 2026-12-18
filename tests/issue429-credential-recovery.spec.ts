@@ -92,31 +92,33 @@ describe('issue #429: demoted vault credentials remain recoverable', () => {
     expect((await store.current())?.accessToken).toBe('new-oauth-token')
   })
 
-  it('still serves the live file when its issuance is newer than the vault copy', async () => {
+  it('keeps a plugin OAuth session when the live file claims a newer issuance', async () => {
     await writeDesktop('newer-live-token', Date.now() + 60_000)
     const store = storeOf()
     await store.addOAuthAccount(oauthCredential('older-oauth-token'))
 
-    expect((await store.current())?.accessToken).toBe('newer-live-token')
+    expect((await store.current())?.accessToken).toBe('older-oauth-token')
   })
 
-  it('preserves an imported credential\'s original issuance time', async () => {
+  it('keeps an imported credential ahead of a newer desktop file and preserves its issuance time', async () => {
     await writeDesktop('newer-live-token', Date.now() - 86_400_000)
     const store = storeOf()
+    const issuedAtMs = Date.now() - 10 * 86_400_000
     await store.addOAuthAccount({
       ...oauthCredential('imported-old-token'),
-      lastRefreshAtMs: Date.now() - 10 * 86_400_000,
-    })
+      lastRefreshAtMs: issuedAtMs,
+    }, 'import')
 
-    expect((await store.current())?.accessToken).toBe('newer-live-token')
+    expect((await store.current())?.accessToken).toBe('imported-old-token')
   })
 
   it('a successful refresh replaces the rejected vault content and clears its demotion', async () => {
-    const desktopPath = await writeDesktop('expired-live-token', Date.now() - 10 * 86_400_000, Date.now() + 60_000)
     const store = storeOf(async () => ({ accessToken: 'refreshed-token', expiresInSec: 3600 }))
-    const id = (await store.accounts())[0]!.id
+    const id = await store.addOAuthAccount({
+      ...oauthCredential('expired-oauth-token'),
+      expiresAtMs: Date.now() - 60_000,
+    })
     store.demoteEdgeRejectedFile(join(vaultDir, `${id}.json`))
-    await rm(desktopPath)
 
     expect((await store.credentialForUse(id))?.accessToken).toBe('refreshed-token')
     // A second, stale desktop candidate must not win merely because the vault

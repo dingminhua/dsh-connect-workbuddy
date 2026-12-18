@@ -142,6 +142,7 @@ function signedInStore(): unknown {
     current: async () => credential,
     resolve: async () => credential,
     credentialFor: async () => credential,
+    credentialForUse: async () => credential,
     selectionLost: async () => false,
     // The usage route reads these to summarise the region's sign-in state.
     status: async () => ({ accounts: 1, selected: true }),
@@ -828,6 +829,7 @@ describe('the benefit claim route', () => {
         current: async () => credential,
         resolve: async () => credential,
         credentialFor: async () => credential,
+        credentialForUse: async () => credential,
         selectionLost: async () => false,
         status: async () => ({ accounts: 1, selected: true }),
         hasExplicitSelection: async () => true,

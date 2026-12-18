@@ -14,6 +14,7 @@
  */
 
 import type { Translate } from './searched-paths.ts'
+import type { WorkBuddyCredentialOwner } from '../credential-owner.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -22,11 +23,12 @@ const DAY_MS = 24 * 60 * 60 * 1000
  *
  * Deliberately the same idea as the Host's own early-refresh window
  * `min(5 days, lifetime x 25%)`: while the region's automatic-refresh switch is
- * on, the Host refreshes a credential that is inside this window. With the
+ * on, the Host refreshes a renewable credential that is inside this window.
+ * Desktop and imported credentials stay read-only; legacy unknown records are
+ * renewable. With the
  * switch off the bar still warns that expiry is approaching, but the Host only
- * refreshes once the credential has actually expired (or its expiry is
- * unknown). Stated as a plain number here because the bar is a hint, not a
- * scheduler; the Host owns both the decision and the switch.
+ * refreshes an expired plugin login. Stated as a plain number here because the
+ * bar is a hint, not a scheduler; the Host owns the decision.
  */
 export const VALIDITY_WARN_DAYS = 5
 
@@ -116,5 +118,26 @@ export function credentialValidityText(
     issued: validity.issuedLabel === undefined
       ? t('row.poolValidityRenewedUnknown')
       : t('row.poolValidityRenewed', { date: validity.issuedLabel }),
+  }
+}
+
+/**
+ * The owner tag's visible word and its hover hint. The tag sits beside the
+ * renewal date and tells the reader whether this row is the plugin's own
+ * renewable session or a read-only credential from another source.
+ */
+export function credentialOwnerText(
+  t: Translate,
+  owner: WorkBuddyCredentialOwner,
+): { label: string, hint: string } {
+  switch (owner) {
+    case 'plugin':
+      return { label: t('row.poolOwnerPlugin'), hint: t('row.poolOwnerPluginHint') }
+    case 'desktop':
+      return { label: t('row.poolOwnerDesktop'), hint: t('row.poolOwnerDesktopHint') }
+    case 'import':
+      return { label: t('row.poolOwnerImport'), hint: t('row.poolOwnerImportHint') }
+    case 'unknown':
+      return { label: t('row.poolOwnerUnknown'), hint: t('row.poolOwnerUnknownHint') }
   }
 }

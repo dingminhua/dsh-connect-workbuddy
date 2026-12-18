@@ -2533,3 +2533,41 @@ describe('the pending check-in hint sits before the credits figure', () => {
     await m.unmount()
   })
 })
+
+describe('credential owner tag', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const cases = [
+    ['plugin', 'row.poolOwnerPlugin', 'row.poolOwnerPluginHint'],
+    ['desktop', 'row.poolOwnerDesktop', 'row.poolOwnerDesktopHint'],
+    ['import', 'row.poolOwnerImport', 'row.poolOwnerImportHint'],
+    ['unknown', 'row.poolOwnerUnknown', 'row.poolOwnerUnknownHint'],
+  ] as const
+
+  it('renders the owner word and its hover hint beside the validity dates', async () => {
+    stubFetch(() => ({ body: {} }))
+    for (const [owner, labelKey, hintKey] of cases) {
+      const account = accountOf({
+        accountId: `owned-${owner}`,
+        accountName: 'Owned',
+        current: true,
+        member: true,
+        credentialExpiresAtMs: Date.now() + 20 * DAY,
+        credentialIssuedAtMs: Date.now() - 8 * DAY,
+        credentialOwner: owner,
+      })
+      const m = await mount(AccountPool, baseProps({
+        pool: poolOf({
+          memberAccountIds: [account.accountId],
+          effectiveMemberAccountIds: [account.accountId],
+          accounts: [account],
+        }),
+      }))
+      const tag = m.container.querySelector('.dsm-workbuddy-pool-validity-owner')
+      expect(tag, `owner tag for ${owner}`).not.toBeNull()
+      expect(tag?.textContent).toBe(labelKey)
+      expect(tag?.getAttribute('title')).toBe(hintKey)
+      expect(tag?.getAttribute('data-credential-owner')).toBe(owner)
+      await m.unmount()
+    }
+  })
+})

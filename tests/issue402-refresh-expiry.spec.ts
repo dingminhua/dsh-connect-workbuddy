@@ -9,7 +9,7 @@ import { WorkBuddyUpstreamClient } from '../src/upstream.ts'
 const credential: WorkBuddyCredential = {
   accessToken: 'at', refreshToken: 'rt', expiresAtMs: Date.now() + 60_000,
   refreshExpiresAtMs: Date.now() + 86_400_000,
-  domain: 'www.codebuddy.cn', uid: 'fixture', source: 'desktop', filePath: '/tmp/auth.info',
+  domain: 'www.codebuddy.cn', uid: 'fixture', source: 'dsh', owner: 'plugin', filePath: '/tmp/auth.info',
 }
 
 let home: string | undefined

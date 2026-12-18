@@ -11,6 +11,7 @@ import {
 } from '../src/account-pool.ts'
 import type { WorkBuddyPoolMember } from '../src/account-pool.ts'
 import type { WorkBuddyModelInfo } from '../src/catalog.ts'
+import type { WorkBuddyCredentialOwner } from '../src/credential-owner.ts'
 
 const NOW = 1_800_000_000_000
 
@@ -25,10 +26,16 @@ function member(
     enterprise?: boolean
     probe?: WorkBuddyPoolMember['probe']
     tokenExpiresAtMs?: number
+    credentialOwner?: WorkBuddyCredentialOwner
   } = {},
 ): WorkBuddyPoolMember {
   return {
-    account: { id, accountName: id, ...options.enterprise ? { enterprise: true } : {} },
+    account: {
+      id,
+      accountName: id,
+      credentialOwner: options.credentialOwner ?? 'plugin',
+      ...options.enterprise ? { enterprise: true } : {},
+    },
     ...options.credits === undefined
       ? {}
       : {
@@ -269,6 +276,30 @@ describe('rankPool', () => {
     expect(ranked[0]?.account.id).toBe('modest-but-ok')
     expect(ranked[0]?.excludedBy).toBeUndefined()
     expect(ranked[1]?.excludedBy).toBe('rate-limited')
+  })
+
+  it('excludes expired read-only owners while keeping renewable accounts usable', () => {
+    const ranked = rankPool([
+      member('desktop-expired', {
+        credits: 9_999,
+        credentialOwner: 'desktop',
+        tokenExpiresAtMs: NOW - 1,
+      }),
+      member('plugin-valid', {
+        credits: 1,
+        credentialOwner: 'plugin',
+        tokenExpiresAtMs: NOW + 60_000,
+      }),
+      member('import-expired', {
+        credits: 9_999,
+        credentialOwner: 'import',
+        tokenExpiresAtMs: NOW - 1,
+      }),
+    ], NOW)
+    expect(ranked[0]?.account.id).toBe('plugin-valid')
+    expect(ranked[0]?.excludedBy).toBeUndefined()
+    expect(ranked.find(row => row.account.id === 'desktop-expired')?.excludedBy).toBe('credential-expired')
+    expect(ranked.find(row => row.account.id === 'import-expired')?.excludedBy).toBe('credential-expired')
   })
 
   it('prefers the account whose credits expire soonest when totals tie', () => {

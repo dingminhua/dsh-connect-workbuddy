@@ -13,6 +13,7 @@
  */
 
 import type { WorkBuddyBusyLevel } from './busy.ts'
+import type { WorkBuddyCredentialOwner } from './credential-owner.ts'
 import type { WorkBuddyPromo } from './promo.ts'
 import { parseUpstreamResetAt, redactUpstreamText } from './probe.ts'
 import type { WorkBuddyCatalogDegradation } from './upstream.ts'
@@ -1387,6 +1388,8 @@ export interface WorkBuddyWebAccount {
   accountName: string
   domain: string
   source: 'desktop' | 'dsh'
+  /** Which session owns this credential; the card's owner tag reads this. */
+  credentialOwner?: WorkBuddyCredentialOwner
   tokenExpiresAtMs: number
   selected: boolean
   /**
@@ -2185,6 +2188,7 @@ export interface WorkBuddyWebTpsAnswer {
 /** Why one account is currently out of the pool. */
 export type WorkBuddyWebPoolExclusion =
   | 'unusable'
+  | 'credential-expired'
   | 'rate-limited'
   /**
    * The MODEL this account was measured against is loaded, not the account.
@@ -2239,6 +2243,11 @@ export interface WorkBuddyWebBenefit {
 export interface WorkBuddyWebPoolAccount {
   accountId: string
   accountName: string
+  /**
+   * Which session owns this row's credential. ABSENT on legacy hosts that do
+   * not send it; the card then renders the tag as 未知.
+   */
+  credentialOwner?: WorkBuddyCredentialOwner
   /**
    * The credential belongs to an enterprise/education tenant (issues #124/#129).
    *
@@ -2506,11 +2515,12 @@ export interface WorkBuddyWebPool {
    * A deliberate departure from the three opt-in switches above because a pass
    * with nothing due is a local read: no upstream request, no credit spent, and
    * no change to which account serves a request. The background pass covers
-   * every pool member (consumer and enterprise alike); the on-use gate covers
-   * every account in the region. When `false`, still-valid credentials inside
-   * the window are handed out unchanged; only a credential that is already
-   * expired (or whose expiry is unknown) is refreshed on demand the next time
-   * it is needed.
+   * every renewable pool member (consumer and enterprise alike); desktop and
+   * imported credentials are read-only and skipped. Legacy unknown records are
+   * renewable and become plugin-owned on success. When `false`, still-valid
+   * renewable credentials inside the window are handed out unchanged; an
+   * already-expired renewable login is refreshed on demand the next time it is
+   * needed.
    */
   refreshCredentials?: boolean
   /**
