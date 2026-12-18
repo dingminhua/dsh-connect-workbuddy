@@ -614,9 +614,12 @@ export const WORKBUDDY_CARD_CSS = `
 /* The upstream's own promotion badge ("限时免费" / "Free now" / "Pro Only").
    The colour is the upstream's own, handed in as a custom property; without
    one the brand colour stands in. "flex:none" keeps the badge whole while the
-   model name beside it truncates with an ellipsis. The plain background comes
-   first so an engine without color-mix still gets a readable chip. */
-.dsm-workbuddy-model-label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;vertical-align:baseline}
+   model name beside it truncates with an ellipsis. The wrapper caps at 100%
+   so a long name shrinks instead of pushing the badge out of a narrow row.
+   The plain background comes first so an engine without color-mix still gets
+   a readable chip. */
+.dsm-workbuddy-model-label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;vertical-align:baseline;max-width:100%}
+.dsm-workbuddy-model-label>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* The same chip, inside the HOST's picker. A model row there is one line wide
    and already carries the name, the check mark and the load icon, so the chip
    gets a hard ceiling and the TEXT inside it truncates — the chip itself must
