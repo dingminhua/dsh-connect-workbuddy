@@ -55,6 +55,7 @@ import type {
   WorkBuddyPoolCheckinRow,
   WorkBuddyPoolTestRow,
 } from './account-pool-run.ts'
+import type { TravelRow } from './growth-travel.ts'
 import { fastDetailOf, regionOfStatusUrl, regionsMapOf, transferActionOf } from './status-paths.ts'
 import type { WorkBuddyCreditPosition } from './status-paths.ts'
 import { toWebCatalogDegradation } from './status-paths.ts'
@@ -665,6 +666,8 @@ export interface WorkBuddyPoolDeps {
     growthRedeem?: boolean
     /** Auto-light "active today" via ACP (issue #286, opt-in, both regions). */
     growthActivity?: boolean
+    /** Auto-advance domestic Buddy cat travel (issue #463, opt-in, CN only). */
+    growthTravel?: boolean
     /**
      * Whether the plugin refreshes this region's logins early while they are close
      * to expiring (opt-out). Optional on the contract so a caller that predates the
@@ -820,6 +823,12 @@ export interface WorkBuddyPoolDeps {
    */
   checkinSupported?(region: WorkBuddyRegion): boolean
   /**
+   * Whether this region offers Buddy cat travel at all (issue #463). Only CN
+   * does; the card hides the switch/button when false and the route refuses
+   * the action before reaching {@link travelRun}.
+   */
+  travelSupported?(region: WorkBuddyRegion): boolean
+  /**
    * Claim the daily reward for every account of one region.
    *
    * Absent means the action answers 503 — the same contract as {@link
@@ -834,6 +843,13 @@ export interface WorkBuddyPoolDeps {
    * batch (`done`/`skipped`/`failed` plus a message).
    */
   growthRun?(region: WorkBuddyRegion, action: 'growth-redeem' | 'growth-activity'): Promise<readonly WorkBuddyPoolCheckinRow[]>
+  /**
+   * Manually advance cat travel for every pooled CN account (issue #463).
+   * The on-demand equivalent of the opt-in background switch; absent means
+   * the action answers 503. Rows are travel-specific (departed/claimed/
+   * traveling/skipped/failed with location and server ETA).
+   */
+  travelRun?(region: WorkBuddyRegion): Promise<readonly TravelRow[]>
   /**
    * What the automatic check-in has settled today, when it is switched on
    * (issue #191).
@@ -2064,12 +2080,14 @@ async function workBuddyWebPool(
     // all. The route still refuses the action for an unsupported region, so a
     // stale page cannot reach it by calling the endpoint directly.
     checkinSupported: pool.checkinSupported?.(region) === true,
+    travelSupported: pool.travelSupported?.(region) === true,
     // The SAVED switch, not the running one: the card edits this field, and a
     // draft-and-save cycle must show what is stored. Absent reads as OFF, which
     // is the truth for every profile until someone ticks it.
     ...preferences.autoCheckin !== true ? {} : { autoCheckin: true },
     ...preferences.growthRedeem !== true ? {} : { growthRedeem: true },
     ...preferences.growthActivity !== true ? {} : { growthActivity: true },
+    ...preferences.growthTravel !== true ? {} : { growthTravel: true },
     // EXPLICIT `false` MUST REACH THE CARD. The card reads
     // `pool?.refreshCredentials !== false`, so omitting this field made a saved
     // "off" look like the default ON and the switch snapped back after Save.
@@ -2622,6 +2640,25 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
               return json(res, 503, { reason: 'pool-unavailable', error: 'pool growth action unavailable' })
             }
             const rows = await pool.growthRun(region, action)
+            return json(res, 200, { action, rows })
+          }
+          if (action === 'travel') {
+            // Manual CN-only cat-travel action (issue #463). The region check
+            // comes BEFORE the runner: a stale page or hand-rolled request on
+            // global must learn "not offered here" rather than spend requests
+            // on a region whose travel module does not exist. Not gated on the
+            // opt-in switch — the click is consent for this one run; the
+            // empty-pool guard above still applies.
+            if (pool.travelSupported?.(region) !== true) {
+              return json(res, 409, {
+                reason: 'travel-unsupported',
+                error: 'this region does not offer Buddy cat travel',
+              })
+            }
+            if (pool.travelRun === undefined) {
+              return json(res, 503, { reason: 'pool-unavailable', error: 'pool travel action unavailable' })
+            }
+            const rows = await pool.travelRun(region)
             return json(res, 200, { action, rows })
           }
           if (pool.test === undefined) {

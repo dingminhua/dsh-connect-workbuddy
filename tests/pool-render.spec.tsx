@@ -1741,6 +1741,89 @@ describe('the mode bar draws both switches the same way', () => {
   })
 })
 
+describe('cat travel UI (issue #463)', () => {
+  function travelPool(over: Record<string, unknown> = {}): Record<string, unknown> {
+    return poolOf({
+      travelSupported: true,
+      growthTravel: false,
+      memberAccountIds: [GENUINE_ID],
+      effectiveMemberAccountIds: [GENUINE_ID],
+      accounts: [GENUINE_ACCOUNT],
+      ...over,
+    })
+  }
+
+  it('renders the switch and manual button ONLY when the Host reports support', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mount(AccountPool, baseProps({ pool: travelPool() }))
+    expect(m.button('row.poolTravelRun'), 'manual travel button present on CN').toBeDefined()
+    expect(m.text()).toContain('row.poolGrowthTravel')
+    const blocks = m.container.querySelectorAll('.dsm-workbuddy-pool-auto-checkin')
+    const growth = blocks[blocks.length - 1]
+    const boxes = Array.from(growth?.querySelectorAll<HTMLInputElement>('input[type=checkbox]') ?? [])
+    expect(boxes.length, 'two shared growth switches plus the CN travel switch').toBe(3)
+    const travelBox = boxes[2]!
+    expect(travelBox.checked, 'travel is opt-in and starts OFF').toBe(false)
+    await m.click(travelBox)
+    expect(travelBox.checked).toBe(true)
+    expect(m.button('row.poolSaved').disabled, 'toggling the switch dirties the draft').toBe(false)
+    await m.unmount()
+
+    const unsupported = await mount(AccountPool, baseProps({
+      region: 'global',
+      pool: travelPool({ travelSupported: false, checkinSupported: false }),
+    }))
+    expect(unsupported.buttons().some(b => (b.textContent ?? '').includes('row.poolTravelRun'))).toBe(false)
+    expect(unsupported.text()).not.toContain('row.poolGrowthTravel')
+    await unsupported.unmount()
+
+    const olderHost = await mount(AccountPool, baseProps({
+      pool: travelPool({ travelSupported: undefined }),
+    }))
+    expect(olderHost.buttons().some(b => (b.textContent ?? '').includes('row.poolTravelRun'))).toBe(false)
+    expect(olderHost.text()).not.toContain('row.poolGrowthTravel')
+    await olderHost.unmount()
+  })
+
+  it('manual travel posts action=travel without needing the auto switch and logs structured rows', async () => {
+    const posts = stubFetch(url => url.includes('action=travel')
+      ? {
+          body: {
+            action: 'travel',
+            rows: [
+              { accountId: GENUINE_ID, accountName: 'Real One', status: 'departed', location: '咖啡馆', remainingMs: 90 * 60_000 },
+              { accountId: GENUINE_ID, accountName: 'Real One', status: 'claimed', credit: 10, location: '咖啡馆', remainingMs: 60 * 60_000 },
+              { accountId: GENUINE_ID, accountName: 'Real One', status: 'claimed', credit: 5 },
+              { accountId: GENUINE_ID, accountName: 'Real One', status: 'traveling', location: '海边', remainingMs: 30 * 60_000 },
+              { accountId: GENUINE_ID, accountName: 'Real One', status: 'skipped', reason: 'no-active-buddy' },
+              { accountId: GENUINE_ID, accountName: 'Real One', status: 'skipped', reason: 'daily-limit-reached' },
+              { accountId: GENUINE_ID, accountName: 'Real One', status: 'failed', message: 'boom' },
+            ],
+          },
+        }
+      : { body: {} })
+    const m = await mount(AccountPool, baseProps({ pool: travelPool({ growthTravel: false }) }))
+    await m.click(m.button('row.poolTravelRun'))
+    expect(posts).toHaveLength(1)
+    expect(posts[0]?.url).toContain('action=travel')
+    expect(posts[0]?.init?.method).toBe('POST')
+    const text = m.text()
+    expect(text).toContain('row.poolLogTravelStart|count=1')
+    expect(text).toContain('row.poolLogTravelDeparted|accountName=Real One|location=咖啡馆|eta=row.poolTravelEtaMinutes|minutes=90')
+    expect(text).toContain('row.poolLogTravelClaimedAndDeparted|accountName=Real One|credit=10|location=咖啡馆|eta=row.poolTravelEtaMinutes|minutes=60')
+    expect(text).toContain('row.poolLogTravelClaimed|accountName=Real One|credit=5')
+    expect(text).toContain('row.poolLogTravelTraveling|accountName=Real One|location=海边|eta=row.poolTravelEtaMinutes|minutes=30')
+    expect(text).toContain('row.poolLogTravelNoBuddy|accountName=Real One')
+    expect(text).toContain('row.poolLogTravelDailyLimit|accountName=Real One')
+    expect(text).toContain('row.poolLogTravelFailed|accountName=Real One|message=boom')
+    expect(text).toContain('row.poolLogTravelBatchDone')
+    // Both locales state the CN-only boundary.
+    expect(zh['row.poolGrowthTravelHint']).toContain('国内版')
+    expect(en['row.poolGrowthTravelHint']).toContain('CN only')
+    await m.unmount()
+  })
+})
+
 describe('a rate-limited account says so ONCE', () => {
   /**
    * THE REPORT: the state line read 「被限流 · 11/08 03:56 之后可再用 · 约 7 小时后 被限流」.

@@ -1222,6 +1222,8 @@ export async function writePoolPreferences(
     growthRedeem?: boolean
     /** Auto-light "active today" via ACP (issue #286). Omitted = leave untouched. */
     growthActivity?: boolean
+    /** Auto-advance domestic Buddy cat travel (issue #463). Omitted = leave untouched. */
+    growthTravel?: boolean
     /**
      * Refresh this region's logins EARLY while they are close to expiring: the
      * background pass checks pool members, and every use-driven hand-out in the
@@ -1252,7 +1254,7 @@ export async function writePoolPreferences(
     memberAccountIds: preferences.memberAccountIds,
     orderAccountIds: preferences.orderAccountIds,
   }
-  // Carry forward the two growth switches when this caller predates them (issue
+  // Carry forward the growth switches when this caller predates them (issue
   // #286): a save from an older card must not silently turn them off. A caller
   // that DID supply them overwrites these values below.
   const currentPool = (scope.getSnapshot().value as {
@@ -1263,6 +1265,9 @@ export async function writePoolPreferences(
   }
   if (preferences.growthActivity === undefined && typeof currentPool?.['growthActivity'] === 'boolean') {
     slot['growthActivity'] = currentPool['growthActivity']
+  }
+  if (preferences.growthTravel === undefined && typeof currentPool?.['growthTravel'] === 'boolean') {
+    slot['growthTravel'] = currentPool['growthTravel']
   }
   if (preferences.refreshCredentials === undefined && typeof currentPool?.['refreshCredentials'] === 'boolean') {
     slot['refreshCredentials'] = currentPool['refreshCredentials']
@@ -1286,6 +1291,9 @@ export async function writePoolPreferences(
   }
   if (preferences.growthActivity !== undefined) {
     slot['growthActivity'] = preferences.growthActivity
+  }
+  if (preferences.growthTravel !== undefined) {
+    slot['growthTravel'] = preferences.growthTravel
   }
   if (preferences.refreshCredentials !== undefined) {
     slot['refreshCredentials'] = preferences.refreshCredentials
@@ -1330,6 +1338,7 @@ export async function writePoolPreferences(
     // "leave untouched", so there is nothing to verify in that case.
     if (preferences.growthRedeem !== undefined && pool['growthRedeem'] !== preferences.growthRedeem) return false
     if (preferences.growthActivity !== undefined && pool['growthActivity'] !== preferences.growthActivity) return false
+    if (preferences.growthTravel !== undefined && pool['growthTravel'] !== preferences.growthTravel) return false
     if (preferences.refreshCredentials !== undefined && pool['refreshCredentials'] !== preferences.refreshCredentials) return false
     if (preferences.autoCheckin !== undefined && pool['autoCheckin'] !== preferences.autoCheckin) return false
     // Everything compared above matched. Returning `undefined` here (which is
