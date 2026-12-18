@@ -260,6 +260,39 @@ describe('workBuddyWebStatus', () => {
     expect(legacy.pool?.refreshCredentials).toBe(true)
   })
 
+  it('carries the package breakdown from the same balance read into the pool row', async () => {
+    // The row's clickable credit figure opens a package dialog. Its detail must
+    // come from the same reading as the total above it — a click-time refetch
+    // could answer with a later balance and make the breakdown disagree with
+    // the number the user just clicked. The wire uses the existing web package
+    // vocabulary (`cycleRefreshMs` for a monthly reset), not the raw host name.
+    const refreshAtMs = Date.now() + 2 * 86_400_000
+    const expiresAtMs = Date.now() + 5 * 86_400_000
+    const pool = {
+      preferences: () => ({ enabled: true, targetModelId: '', memberAccountIds: ['aaa'], orderAccountIds: [] }),
+      members: async () => [{
+        account: { id: 'aaa', accountName: 'Alpha' },
+        credits: {
+          total: 106,
+          expiringSoon: 0,
+          packages: [
+            { packageName: 'P1', remain: 6, size: 10, monthly: false, expiresAtMs },
+            { packageName: 'M1', remain: 100, size: 500, monthly: true, refreshAtMs },
+          ],
+        },
+      }],
+      catalog: () => [],
+    }
+    const status = await workBuddyWebStatus(deps({ pool: pool as never }), 'cn')
+    if (status.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    const row = status.pool?.accounts.find(account => account.accountId === 'aaa')
+    expect(row?.credits).toBe(106)
+    expect(row?.creditPackages).toEqual([
+      { packageName: 'P1', remain: 6, size: 10, monthly: false, expiresAtMs },
+      { packageName: 'M1', remain: 100, size: 500, monthly: true, cycleRefreshMs: refreshAtMs },
+    ])
+  })
+
   it('reports signed-out with an empty list when no credential file exists at all', async () => {
     const status = await workBuddyWebStatus(deps({
       store: () => ({
