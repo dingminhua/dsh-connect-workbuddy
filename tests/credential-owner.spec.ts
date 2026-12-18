@@ -57,6 +57,34 @@ function oauthCredential(overrides: Partial<WorkBuddyCredential> = {}): Omit<Wor
   }
 }
 
+async function writeLegacyUnknownVault(
+  vaultDir: string,
+  credential: Omit<WorkBuddyCredential, 'source' | 'filePath'>,
+): Promise<string> {
+  await mkdir(vaultDir, { recursive: true })
+  const id = workbuddyAccountId(credential)
+  await writeFile(join(vaultDir, `${id}.json`), JSON.stringify({
+    version: 1,
+    accountId: id,
+    refreshedAtMs: Date.now() - DAY,
+    auth: {
+      accessToken: credential.accessToken,
+      refreshToken: credential.refreshToken,
+      expiresAt: Math.floor(credential.expiresAtMs / 1000),
+      ...credential.lastRefreshAtMs === undefined
+        ? {}
+        : { lastRefreshTime: Math.floor(credential.lastRefreshAtMs / 1000) },
+      domain: credential.domain,
+    },
+    account: {
+      uid: credential.uid,
+      ...credential.uin === undefined ? {} : { uin: credential.uin },
+      ...credential.nickname === undefined ? {} : { nickname: credential.nickname },
+    },
+  }), 'utf8')
+  return id
+}
+
 describe('credential owner metadata', () => {
   it('records a QR OAuth add as plugin and an import as import', async () => {
     const authDir = join(root, 'auth-empty')
@@ -312,6 +340,49 @@ describe('credential owner refresh gate', () => {
     expect(accounts).toHaveLength(2)
     expect(accounts.find(account => account.selected)?.credentialOwner).toBe('plugin')
     expect((await store.resolve()).accessToken).toBe('plugin-valid-access')
+  })
+
+  it('migrates a legacy unknown vault entry to read-only desktop when a newer live desktop file exists', async () => {
+    const authDir = join(root, 'auth-migrate-normal')
+    await writeDesktop(authDir, 'desktop-live-access', {
+      expiresAtMs: Date.now() + 20 * DAY,
+      issuedAtMs: Date.now() - DAY,
+    })
+    await writeLegacyUnknownVault(join(root, 'vault'), oauthCredential({
+      accessToken: 'legacy-unknown-access',
+      expiresAtMs: Date.now() + 6 * 60 * 60 * 1000,
+      lastRefreshAtMs: Date.now() - 2 * DAY,
+    }))
+    const { store, calls } = countingStore(authDir)
+    const [account] = await store.accounts()
+    expect(account?.credentialOwner).toBe('desktop')
+    expect(account?.source).toBe('desktop')
+    expect((await store.resolve()).accessToken).toBe('desktop-live-access')
+    expect(calls()).toBe(0)
+    const doc = JSON.parse(await readFile(join(root, 'vault', `${account!.id}.json`), 'utf8'))
+    expect(doc.owner).toBe('desktop')
+    expect(doc.auth.accessToken).toBe('desktop-live-access')
+  })
+
+  it('migrates a legacy unknown entry whose issuance is newer than the live desktop file without refreshing it', async () => {
+    const authDir = join(root, 'auth-migrate-edge')
+    await writeDesktop(authDir, 'desktop-live-access', {
+      expiresAtMs: Date.now() + 20 * DAY,
+      issuedAtMs: Date.now() - 5 * DAY,
+    })
+    await writeLegacyUnknownVault(join(root, 'vault'), oauthCredential({
+      accessToken: 'legacy-unknown-newer-issuance',
+      expiresAtMs: Date.now() + 6 * 60 * 60 * 1000,
+      lastRefreshAtMs: Date.now(),
+    }))
+    const { store, calls } = countingStore(authDir)
+    const [account] = await store.accounts()
+    expect(account?.credentialOwner).toBe('desktop')
+    expect((await store.resolve()).accessToken).toBe('desktop-live-access')
+    expect(calls(), 'legacy unknown cache must not override and refresh the live desktop session').toBe(0)
+    const doc = JSON.parse(await readFile(join(root, 'vault', `${account!.id}.json`), 'utf8'))
+    expect(doc.owner).toBe('desktop')
+    expect(doc.auth.accessToken).toBe('desktop-live-access')
   })
 
   it('refuses to renew an expired imported credential', async () => {

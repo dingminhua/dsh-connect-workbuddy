@@ -1306,8 +1306,14 @@ function shouldReplaceVaultEntry(
   // Explicit plugin/import sessions are not a cache of the desktop file. A
   // newer desktop token must not overwrite them: doing so would change the
   // session owner and put the plugin's refresh token back on the shared path.
-  if (isAuthoritativeVaultOwner(credentialOwnerOf(incumbent.credential))) return false
+  const incumbentOwner = credentialOwnerOf(incumbent.credential)
+  if (isAuthoritativeVaultOwner(incumbentOwner)) return false
   if (fileRank(candidate.filePath) !== 0) return false
+  // Source-aware migration: a legacy unknown vault entry for an account with
+  // a live desktop file is an old desktop cache. The live file proves the
+  // desktop session exists, so downgrade the vault entry to desktop/read-only
+  // even when the legacy cache claims a newer issuance time.
+  if (incumbentOwner === 'unknown') return true
   const writeMs = incumbent.refreshedAtMs
   if (writeMs === undefined) return true
   const issuanceMs = candidate.lastRefreshAtMs
@@ -2042,6 +2048,11 @@ export class WorkBuddyCredentialStore {
         // desktop file claims a newer issuance time. That takeover is what
         // re-enabled the shared refresh-token path in #439.
         scan.set(id, entry.credential)
+      } else if (credentialOwnerOf(entry.credential) === 'unknown' && fileRank(existing.filePath) === 0) {
+        // Source-aware migration: keep the live desktop credential read-only
+        // instead of letting an old unknown cache override it and later refresh
+        // the desktop session's refresh token.
+        scan.set(id, existing)
       } else if (entry.refreshedFrom !== undefined && entry.refreshedFrom === authFileName(existing.filePath)) {
         scan.set(id, entry.credential)
       } else if (entry.credential.lastRefreshAtMs !== undefined
