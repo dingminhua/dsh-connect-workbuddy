@@ -2,6 +2,10 @@
  * #438 — the maintainer's review asked for an explicit retention period and a
  * storage cap on the local credit ledger. These pin the two bounds so a future
  * refactor cannot quietly turn the bounded file back into an unbounded log.
+ *
+ * #448 — the ledger is now per-account: a valid 24-hex hashed id is part of the
+ * filename, so switching accounts must not mix their days. The isolation test
+ * below pins that boundary.
  */
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -17,6 +21,11 @@ import {
   writeLedgerDay,
 } from '../src/ledger-store.ts'
 import type { LedgerDay } from '../src/ledger-store.ts'
+
+/** A valid 24-hex hashed account id (what `workbuddyAccountId` produces). */
+const ACCOUNT = 'a'.repeat(24)
+/** A second account, to prove the two files do not share a day. */
+const OTHER = 'b'.repeat(24)
 
 let home: string
 let previousHome: string | undefined
@@ -92,18 +101,52 @@ describe('writeLedgerDay prunes on disk', () => {
     // 120 consecutive days, oldest first. Each write reads the file back, so
     // this exercises the real merge-and-prune path, not just the pure helper.
     const all = consecutiveDays(120)
-    for (const entry of all) await writeLedgerDay('cn', entry)
-    const stored = await readLedger('cn')
+    for (const entry of all) await writeLedgerDay('cn', ACCOUNT, entry)
+    const stored = await readLedger('cn', ACCOUNT)
     expect(stored).toHaveLength(LEDGER_MAX_DAYS)
     expect(stored[0]!.day).toBe(all[all.length - LEDGER_MAX_DAYS]!.day)
     expect(stored[stored.length - 1]!.day).toBe(all[all.length - 1]!.day)
-    const raw = await readFile(ledgerStorePath('cn'), 'utf8')
+    const raw = await readFile(ledgerStorePath('cn', ACCOUNT), 'utf8')
     expect(JSON.parse(raw).days).toHaveLength(LEDGER_MAX_DAYS)
   })
 
   it('never prunes away the day just written', async () => {
-    await writeLedgerDay('cn', dayOf('2026-12-17'))
-    expect((await readLedger('cn')).map(d => d.day)).toEqual(['2026-12-17'])
+    await writeLedgerDay('cn', ACCOUNT, dayOf('2026-12-17'))
+    expect((await readLedger('cn', ACCOUNT)).map(d => d.day)).toEqual(['2026-12-17'])
+  })
+
+  it('keeps a stale same-day sample from rolling a newer one back', async () => {
+    // PR #448: the old write path replaced the same day unconditionally, so a
+    // slow/out-of-order poll could overwrite today's good sample with stale
+    // figures. atMs wins — the write path must now merge, not clobber.
+    const newer = { ...dayOf('2026-12-17'), atMs: 2000, total: 150 }
+    const older = { ...dayOf('2026-12-17'), atMs: 1000, total: 50 }
+    await writeLedgerDay('cn', ACCOUNT, newer)
+    await writeLedgerDay('cn', ACCOUNT, older)
+    expect((await readLedger('cn', ACCOUNT))[0]!.total).toBe(150)
+    // And the reverse order must not matter either.
+    const other = { ...dayOf('2026-12-18'), total: 10 }
+    await writeLedgerDay('cn', OTHER, other)
+    expect((await readLedger('cn', OTHER))[0]!.total).toBe(10)
+  })
+})
+
+describe('per-account isolation', () => {
+  it('writes separate files and reads back only the calling account\'s days', async () => {
+    // PR #448: switching accounts used to mix both balances into one per-region
+    // file. Now the hashed id is in the path, so A's day is invisible to B.
+    await writeLedgerDay('cn', ACCOUNT, { ...dayOf('2026-12-17'), total: 111 })
+    await writeLedgerDay('cn', OTHER, { ...dayOf('2026-12-17'), total: 999 })
+    expect((await readLedger('cn', ACCOUNT))[0]!.total).toBe(111)
+    expect((await readLedger('cn', OTHER))[0]!.total).toBe(999)
+    expect(await readLedger('cn', 'c'.repeat(24))).toEqual([])
+  })
+
+  it('falls back to a non-colliding bucket for a malformed id (no path traversal)', async () => {
+    await writeLedgerDay('cn', '../evil', { ...dayOf('2026-12-17'), total: 7 })
+    // It must not address a real account's file, and must not write outside
+    // DSH_HOME. Reading a valid account stays empty.
+    expect(await readLedger('cn', ACCOUNT)).toEqual([])
   })
 })
 
@@ -116,4 +159,17 @@ describe('normalized expiry cap', () => {
     expect(out.expiries).toHaveLength(LEDGER_MAX_EXPIRIES)
     expect(out.expiries![0]!.expiresAtMs).toBeLessThan(out.expiries![1]!.expiresAtMs)
   })
+
+  it('rounds and preserves the original package size', () => {
+    // PR #448: `size` is the full capacity used by the reducer for new-package
+    // income; float noise must be normalized at the store boundary.
+    const out = normalized({
+      ...dayOf('2026-12-17'),
+      expiries: [{ remain: 70.129, expiresAtMs: FUTURE_TEST, size: 100.004 }],
+    })
+    expect(out.expiries![0]!.remain).toBe(70.13)
+    expect(out.expiries![0]!.size).toBe(100)
+  })
 })
+
+const FUTURE_TEST = 4_000_000_000_000

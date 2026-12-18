@@ -292,6 +292,12 @@ export interface WorkBuddyLedgerDay {
 export interface WorkBuddyLedgerExpiry {
   remain: number
   expiresAtMs: number
+  /**
+   * Original capacity, used by the statistics reduction to count a new package
+   * at its FULL value even when part of it was spent before we sampled it.
+   * Absent on rows written before this field existed.
+   */
+  size?: number
 }
 
 /** One row the statistics panel renders. */
@@ -2594,14 +2600,6 @@ export interface WorkBuddyWebPool {
    * runner happens to be doing with the previous value.
    */
   autoCheckin?: boolean
-  /**
-   * The saved idle heartbeat for the automatic check-in, in ms.
-   *
-   * Carried so the card can render the saved cadence rather than a local guess,
-   * and so a verification can confirm the runner will use the value the user
-   * chose. Absent reads as the 30-minute default (an older profile).
-   */
-  checkinIntervalMs?: number
   /** Auto-redeem claimable growth-tiers (issue #286). Absent means OFF. */
   growthRedeem?: boolean
   /** Auto-light "active today" via ACP (issue #286). Absent means OFF. */

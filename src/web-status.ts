@@ -24,6 +24,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import { preferredAccountName } from './auth.ts'
 import type { WorkBuddyCredential, WorkBuddyCredentialStore } from './auth.ts'
 import { isVaultAccountId } from './auth.ts'
+import { workbuddyAccountId } from './auth.ts'
 import { isDeviceId } from './device-id.ts'
 import { isDeviceMode } from './device-profile.ts'
 import type { WorkBuddyDeviceSettingsPort } from './device-profile.ts'
@@ -160,13 +161,25 @@ function snapshotOf(
   const main = nonDaily.length > 0
     ? nonDaily.reduce((best, p) => (p.size > best.size ? p : best))
     : undefined
-  const monthly = packages.find(p => p.monthly)
+  // PR #448: sum ALL monthly/experience packages, not just the first one. A
+  // profile can hold more than one, and dropping the rest made the refresh
+  // increment (and therefore `earned`) systematically undercount.
+  const monthly = packages.filter(p => p.monthly)
+  const freeRemain = monthly.length > 0
+    ? Number(monthly.reduce((sum, p) => sum + p.remain, 0).toFixed(2))
+    : undefined
   // Only one-off packages with a positive balance and a known expiry count as
   // "expiring". The monthly package has cycleRefreshMs, not expiresAtMs — a
   // refresh is not an expiry, so it is deliberately excluded here.
+  // Carry `size` (the original capacity) so the statistics reducer can count a
+  // new package at its full value even when part was spent before sampling.
   const expiries = packages
     .filter(p => !p.monthly && p.remain > 0 && p.expiresAtMs !== undefined)
-    .map(p => ({ remain: Number(p.remain.toFixed(2)), expiresAtMs: p.expiresAtMs! }))
+    .map(p => ({
+      remain: Number(p.remain.toFixed(2)),
+      expiresAtMs: p.expiresAtMs!,
+      ...p.size === undefined ? {} : { size: Number(p.size.toFixed(2)) },
+    }))
     .sort((a, b) => a.expiresAtMs - b.expiresAtMs)
   const nearestDays = expiries.length > 0
     ? Math.max(0, Math.ceil((expiries[0]!.expiresAtMs - Date.now()) / 86_400_000))
@@ -178,7 +191,7 @@ function snapshotOf(
     dailyPkgCount: daily.length,
     dailyPkgSum: Number(daily.reduce((sum, p) => sum + p.remain, 0).toFixed(2)),
     ...main === undefined ? {} : { mainRemain: main.remain },
-    ...monthly === undefined ? {} : { freeRemain: monthly.remain },
+    ...freeRemain === undefined ? {} : { freeRemain },
     ...checkin === undefined ? {} : { streakDays: checkin.streakDays, checkedIn: checkin.todayCheckedIn },
     ...nearestDays === undefined ? {} : { nearestExpiryDays: nearestDays },
     ...expiries.length === 0 ? {} : { expiries },
@@ -616,9 +629,15 @@ export interface WorkBuddyStatusRouteOptions {
    * no billing request. It is deliberately a separate dep from `readLedger` so
    * the read-only ledger route cannot be tricked into writing.
    */
-  readLedger?(region: WorkBuddyRegion): Promise<readonly WorkBuddyLedgerDay[]>
+  /**
+   * `accountId` is the HASHED id of the account whose figures produced the
+   * snapshot (write) or whose ledger is being displayed (read). It is never a
+   * name/uin — see `workbuddyAccountId`. The Host uses it to keep each account's
+   * days in a separate file, so switching accounts cannot mix their balances.
+   */
+  readLedger?(region: WorkBuddyRegion, accountId: string): Promise<readonly WorkBuddyLedgerDay[]>
   /** `snapshot` is the day-derived ledger row, built from figures already fetched. */
-  recordLedger?(region: WorkBuddyRegion, snapshot: WorkBuddyLedgerDay): Promise<void>
+  recordLedger?(region: WorkBuddyRegion, accountId: string, snapshot: WorkBuddyLedgerDay): Promise<void>
   /**
    * OAuth QR sign-in: start a login and poll it to completion.
    *
@@ -743,13 +762,6 @@ export interface WorkBuddyPoolDeps {
      * profile until someone ticks it.
      */
     autoCheckin?: boolean
-    /**
-     * The saved idle heartbeat for the automatic check-in, in ms (fork addition).
-     *
-     * Optional so a Host that never learnt about the setting still satisfies this
-     * interface — its absence reads as the historical 30-minute default.
-     */
-    checkinIntervalMs?: number
     /** Auto-redeem claimable streak tiers (issue #286, opt-in, both regions). */
     growthRedeem?: boolean
     /** Auto-light "active today" via ACP (issue #286, opt-in, both regions). */
@@ -1855,8 +1867,12 @@ export async function workBuddyWebStatus(
   if (!fast && figures.credits !== undefined && deps.recordLedger !== undefined) {
     // Build the snapshot here where the freshly-read figures live. The Host's
     // writer de-dupes by local day, so N polls still produce one row per day.
+    // PR #448: tag it with the hashed id of the account whose credits these
+    // ARE — the same `credential` that fetched them, not whichever account the
+    // pool happens to bill next — so a switch cannot file two accounts' figures
+    // under one day. The id is a 24-hex hash, never a name/uin/token.
     const snapshot = snapshotOf(figures.credits, figures.checkin, day)
-    if (snapshot !== undefined) void deps.recordLedger(region, snapshot).catch(() => {})
+    if (snapshot !== undefined) void deps.recordLedger(region, workbuddyAccountId(credential), snapshot).catch(() => {})
   }
   // "· N 新模型": which ids of THIS region's roster this machine first saw inside
   // the new-model window. READ-ONLY — the catalog reconciler is the only writer
@@ -2156,9 +2172,6 @@ async function workBuddyWebPool(
     // draft-and-save cycle must show what is stored. Absent reads as OFF, which
     // is the truth for every profile until someone ticks it.
     ...preferences.autoCheckin !== true ? {} : { autoCheckin: true },
-    // The saved idle cadence, when the profile chose one. Absent reads as the
-    // 30-minute default, which is what an older profile gets.
-    ...preferences.checkinIntervalMs === undefined ? {} : { checkinIntervalMs: preferences.checkinIntervalMs },
     ...preferences.growthRedeem !== true ? {} : { growthRedeem: true },
     ...preferences.growthActivity !== true ? {} : { growthActivity: true },
     // EXPLICIT `false` MUST REACH THE CARD. The card reads
@@ -2393,7 +2406,15 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       // writes. The Host writes ONE snapshot per local day from the usage route.
       // A Host without ledger support answers an empty document rather than 503,
       // so an older build degrades to "no snapshots yet" in the statistics tab.
-      const days = deps.readLedger === undefined ? [] : await deps.readLedger(region)
+      // PR #448: read the CURRENT account's ledger, not a shared per-region
+      // file — otherwise switching accounts shows the previous account's
+      // balance as if it were the new one's. `currentAccountId` already applies
+      // the same pool selection the request path uses. Without the dep (older
+      // bundle) we degrade to an empty document, same as a Host without ledger.
+      const accountId = await deps.pool?.currentAccountId?.(region)
+      const days = deps.readLedger === undefined || accountId === undefined
+        ? []
+        : await deps.readLedger(region, accountId)
       json(res, 200, ledgerAnswerOf(days))
     })
     // Keep the NEW upstream shape (`auth: 'anonymous'`, issue #294) while adding

@@ -32,6 +32,7 @@ import {
 import type { WorkBuddyLedgerAnswer } from '../status-paths.ts'
 import { withWorkBuddyRegion } from '../status-paths.ts'
 import type { Translate } from './searched-paths.ts'
+import { resolveRequestUrl } from './request-url.ts'
 
 /** 表格只显示最近这么多天，避免账本变长后把卡片撑成一面墙。 */
 const VISIBLE_ROWS = 30
@@ -104,7 +105,7 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
     setError(undefined)
     try {
       const url = withWorkBuddyRegion(WORKBUDDY_LEDGER_PATH, region)
-      const response = await fetcher(url, { signal })
+      const response = await fetcher(resolveRequestUrl(url), { signal })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const data: WorkBuddyLedgerAnswer = await response.json() as WorkBuddyLedgerAnswer
       // 区域切换后旧请求的响应才回来：它已经不是当前区域的数据，直接丢弃。

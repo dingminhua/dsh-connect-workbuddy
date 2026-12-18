@@ -7,6 +7,14 @@
  * 改动：这里存的是**每个本地日的一条积分快照**，字段全部是从上游已读到的
  *   数字（余额、各积分包剩余），不写账号名、uid、token 或任何可反查身份的值。
  *
+ * ## 为什么按账号隔离（PR #448 review）
+ *
+ * 账本曾经是每 region 一个文件，但快照取自「当前选中账号」——切换账号后，
+ * 两个账号的余额被写进同一个文件、按同一天去重，赚/花/过期全部失真。现在
+ * 文件路径带 **hashed accountId**（`workbuddyAccountId` 的 24 位 hex，和 vault
+ * 用的是同一个 id）：账号之间物理隔离，切号不会互相污染，而且不写昵称/uid/
+ * token。id 进路径前用 `isVaultAccountId` 校验，顺带挡住路径穿越。
+ *
  * ## 为什么单独落盘，而不是塞进 settings
  *
  * 与 `auto-checkin-store.ts` 同理：这是插件高频写的运行状态，不是用户偏好。
@@ -14,9 +22,12 @@
  *
  * ## 数据形状
  *
- * 一个文件 `.workbuddy-ledger.<region>.json`，版本化，按 `day` 去重（同一天
- * 多次采样只保留最后一条）。这样「每天赚了多少」永远是一天一行，不会被
+ * 一个文件 `.workbuddy-ledger.<region>.<accountId>.json`，版本化，按 `day` 去重
+ * （同一天多次采样只保留最后一条）。这样「每天赚了多少」永远是一天一行，不会被
  * 卡片 1 小时的刷新或多次读取放大。
+ *
+ * 同日合并规则只有一条：**atMs 大的样本胜出**（`mergeLedgerDays`）。写路径与
+ * CSV 导入共用它，所以一个迟到的旧样本永远盖不掉刚采到的新样本。
  *
  * @module dsh-connect-workbuddy/ledger-store
  */
@@ -25,13 +36,23 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 // Host-first with a local fallback; see `src/host-peers.ts` and issue #47.
 import { resolveDshHome, withFileLock, writeFileAtomic } from './host-peers.ts'
+import { isVaultAccountId } from './auth.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 
 /** On-disk format version; readers reject anything else. */
 const STORE_FORMAT_VERSION = 1
 
-/** Filename prefix for one region's ledger. */
+/** Filename prefix for one account's ledger. */
 const LEDGER_PREFIX = '.workbuddy-ledger'
+
+/**
+ * Fallback bucket for an id that fails `isVaultAccountId`.
+ *
+ * Only reachable from a malformed caller (the Host always passes a real hashed
+ * id). Keeping it distinct from every real id means bad input cannot land on top
+ * of a legitimate account's ledger.
+ */
+const UNKNOWN_ACCOUNT_BUCKET = 'unknown'
 
 /**
  * Retention window: at most this many local days are kept on disk (#438).
@@ -66,7 +87,7 @@ export interface LedgerDay {
   dailyPkgSum: number
   /** The main one-off package's remaining credits, when identifiable. */
   mainRemain?: number
-  /** The monthly experience package's remaining credits, when identifiable. */
+  /** Sum of ALL monthly/experience packages' remaining credits, when present. */
   freeRemain?: number
   /** Consecutive check-in days, when the upstream reported it. */
   streakDays?: number
@@ -93,6 +114,15 @@ export interface LedgerExpiry {
   remain: number
   /** One-off expiry, epoch ms. */
   expiresAtMs: number
+  /**
+   * The package's ORIGINAL capacity (the upstream `size`), when known.
+   *
+   * A brand-new package that was already partly spent when sampled still
+   * represents its FULL capacity as that day's income; using `remain` here is
+   * what made "new 100 / spent 30 / left 70" read as earned 70, spent 0 (#448).
+   * Older rows written before this field existed fall back to `remain`.
+   */
+  size?: number
 }
 
 /** The document actually written to disk. */
@@ -110,9 +140,14 @@ export function localDay(nowMs: number): string {
   return `${year}-${month}-${day}`
 }
 
-/** One region's ledger path. */
-export function ledgerStorePath(region: WorkBuddyRegion): string {
-  return join(resolveDshHome(), `${LEDGER_PREFIX}.${region}.json`)
+/**
+ * One account's ledger path. `accountId` is a hashed vault id (24 hex); the
+ * format check keeps a malformed value from addressing anything outside the
+ * ledger directory and keeps bad input off a real account's file.
+ */
+export function ledgerStorePath(region: WorkBuddyRegion, accountId: string): string {
+  const safe = isVaultAccountId(accountId) ? accountId : UNKNOWN_ACCOUNT_BUCKET
+  return join(resolveDshHome(), `${LEDGER_PREFIX}.${region}.${safe}.json`)
 }
 
 /** Whether a parsed value looks like one well-formed day. */
@@ -163,7 +198,11 @@ export function normalized(day: LedgerDay): LedgerDay {
       expiries: day.expiries
         .filter(e => e && typeof e.expiresAtMs === 'number' && Number.isFinite(e.expiresAtMs))
         .slice(0, LEDGER_MAX_EXPIRIES)
-        .map(e => ({ remain: roundCredits(e.remain), expiresAtMs: e.expiresAtMs }))
+        .map(e => ({
+          remain: roundCredits(e.remain),
+          expiresAtMs: e.expiresAtMs,
+          ...e.size === undefined ? {} : { size: roundCredits(e.size) },
+        }))
         .sort((a, b) => a.expiresAtMs - b.expiresAtMs),
     },
   }
@@ -192,10 +231,28 @@ export function pruneLedgerDays(days: readonly LedgerDay[], maxDays = LEDGER_MAX
   return sorted.filter(entry => entry.day >= cutoff).slice(-maxDays)
 }
 
-/** Read every day's ledger, oldest first. Never throws. */
-export async function readLedger(region: WorkBuddyRegion): Promise<readonly LedgerDay[]> {
+/**
+ * Merge snapshots by local day — the sample with the greatest `atMs` wins.
+ *
+ * ONE rule shared by the write path and CSV import (#448): a late-arriving OLD
+ * sample must never overwrite a newer one. Previously the write path silently
+ * replaced the same day unconditionally, so an out-of-order/stale poll could
+ * roll today's snapshot backwards and corrupt the earn/spend equation.
+ */
+export function mergeLedgerDays(existing: readonly LedgerDay[], incoming: readonly LedgerDay[]): LedgerDay[] {
+  const byDay = new Map<string, LedgerDay>()
+  for (const entry of existing) byDay.set(entry.day, entry)
+  for (const entry of incoming) {
+    const prior = byDay.get(entry.day)
+    if (prior === undefined || entry.atMs > prior.atMs) byDay.set(entry.day, entry)
+  }
+  return [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day))
+}
+
+/** Read every day's ledger for one account, oldest first. Never throws. */
+export async function readLedger(region: WorkBuddyRegion, accountId: string): Promise<readonly LedgerDay[]> {
   try {
-    const raw = await readFile(ledgerStorePath(region), 'utf8')
+    const raw = await readFile(ledgerStorePath(region, accountId), 'utf8')
     const parsed = JSON.parse(raw) as Partial<LedgerDocument>
     if (parsed?.version !== STORE_FORMAT_VERSION || !Array.isArray(parsed.days)) return []
     // Normalize on READ as well: a file written by an earlier build may still
@@ -207,20 +264,19 @@ export async function readLedger(region: WorkBuddyRegion): Promise<readonly Ledg
 }
 
 /**
- * Merge ONE day's snapshot, replacing the same day if present. Never throws.
+ * Merge ONE day's snapshot into one account's ledger, replacing the same day if
+ * present but ONLY when the incoming sample is newer. Never throws.
  *
- * A snapshot is a point-in-time reading, so a later sample supersedes an earlier
+ * A snapshot is a point-in-time reading: a later sample supersedes an earlier
  * one on the same day — keeping both would double-count a day's check-in.
  */
-export async function writeLedgerDay(region: WorkBuddyRegion, day: LedgerDay): Promise<void> {
-  const path = ledgerStorePath(region)
+export async function writeLedgerDay(region: WorkBuddyRegion, accountId: string, day: LedgerDay): Promise<void> {
+  const path = ledgerStorePath(region, accountId)
   try {
     await withFileLock(path, async () => {
-      const existing = await readLedger(region)
-      const merged: LedgerDay[] = [
-        ...existing.filter(entry => entry.day !== day.day),
-        normalized(day),
-      ]
+      const existing = await readLedger(region, accountId)
+      // atMs-wins merge inside the lock: a stale sample cannot roll a day back.
+      const merged = mergeLedgerDays(existing, [normalized(day)])
       // Prune on the way out so the file itself stays bounded (#438). The
       // merged day is always the newest, so it can never be pruned away.
       const retained = pruneLedgerDays(merged)

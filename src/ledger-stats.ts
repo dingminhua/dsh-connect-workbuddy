@@ -16,6 +16,12 @@
  * 天只领了 100 分、什么都没花的日子会显示成「获取 700、消耗 600」——两个数都
  * 是假的。包列表（按到期时刻区分）让三个数可以分开算。
  *
+ * PR #448 修正两处流量口径：
+ *   1. 新包按 **size（满额）** 计收入，而不是采样时的 remain —— 否则「新包 100、
+ *      当天花 30、剩 70」会被算成 earned 70 / spent 0；
+ *   2. 包身份是**按到期时刻分组的多重集**：同一时刻的多个包按数量累计，不再被
+ *     Map 覆盖；一个包被消费后 remain 变小、到期时刻不变，仍是同一个包，不算新。
+ *
  * @module dsh-connect-workbuddy/ledger-stats
  */
 
@@ -35,6 +41,8 @@ export interface LedgerStatRow {
   delta: number
   streakDays?: number
   checkedIn?: boolean
+  /** Credits that arrived via monthly-package refresh (a subset of earned). */
+  refresh?: number
   nearestExpiryDays?: number
 }
 
@@ -61,18 +69,40 @@ function round2(value: number): number {
 }
 
 /**
- * The packages a day knows about, keyed by their expiry instant.
+ * Packages grouped by expiry instant as a MULTISET.
  *
- * The expiry instant is the package's IDENTITY: every daily check-in package
- * has its own one-off expiry, so two packages never share a key. Keying by
- * expiry (rather than by name or by index) is what lets the flow computation
- * tell "a new package appeared" from "an old package's balance shrank" — a
- * package whose credits were consumed keeps its expiry date, so it stays the
- * SAME package and is not counted as newly earned.
+ * The expiry instant is the package's identity: consuming a package shrinks its
+ * `remain` but keeps the expiry, so it stays the SAME package. Two genuinely
+ * different packages can share an expiry — grouping by COUNT (not overwriting a
+ * single Map slot) is what stops one of them from silently disappearing (#448).
+ *
+ * `sizeSum` is the sum of each package's ORIGINAL capacity. `remainSum` is the
+ * sum of what is still held. Both are kept per bucket so the flow reductions can
+ * use capacity for NEW packages and balance for EXPIRED ones.
  */
-function packageMap(expiries: readonly LedgerExpiry[] | undefined): Map<number, LedgerExpiry> {
-  const map = new Map<number, LedgerExpiry>()
-  for (const entry of expiries ?? []) map.set(entry.expiresAtMs, entry)
+interface PackageBucket {
+  expiry: number
+  count: number
+  remainSum: number
+  sizeSum: number
+}
+
+function packageBuckets(expiries: readonly LedgerExpiry[] | undefined): Map<number, PackageBucket> {
+  const map = new Map<number, PackageBucket>()
+  for (const entry of expiries ?? []) {
+    // Legacy rows have no `size`; the best capacity estimate then is what the
+    // package held the first time we saw it. For a NEW package the sampled
+    // remain is usually still full, so this degrades gracefully.
+    const size = entry.size ?? entry.remain
+    let bucket = map.get(entry.expiresAtMs)
+    if (bucket === undefined) {
+      bucket = { expiry: entry.expiresAtMs, count: 0, remainSum: 0, sizeSum: 0 }
+      map.set(entry.expiresAtMs, bucket)
+    }
+    bucket.count += 1
+    bucket.remainSum = round2(bucket.remainSum + entry.remain)
+    bucket.sizeSum = round2(bucket.sizeSum + size)
+  }
   return map
 }
 
@@ -111,10 +141,16 @@ export function earnedOn(day: LedgerDay, prev: LedgerDay | undefined): number {
   if (day.expiries === undefined || prev.expiries === undefined) {
     return Math.max(0, Math.round(day.dailyPkgCount) - Math.round(prev.dailyPkgCount)) * 100 + round2(refresh)
   }
-  const prevKeys = packageMap(prev.expiries)
+  const prevBuckets = packageBuckets(prev.expiries)
   let earned = refresh
-  for (const entry of day.expiries) {
-    if (!prevKeys.has(entry.expiresAtMs)) earned += entry.remain
+  for (const [expiry, bucket] of packageBuckets(day.expiries)) {
+    const before = prevBuckets.get(expiry)
+    const added = bucket.count - (before?.count ?? 0)
+    if (added <= 0) continue
+    // PR #448: value a new package at its capacity. All packages sharing one
+    // expiry are interchangeable for this purpose, so the bucket's average
+    // size is the right per-package value (and is exact when they all match).
+    earned += added * (bucket.sizeSum / bucket.count)
   }
   return round2(earned)
 }
@@ -133,19 +169,23 @@ export function earnedOn(day: LedgerDay, prev: LedgerDay | undefined): number {
  */
 export function expiredOn(day: LedgerDay, prev: LedgerDay | undefined): number {
   if (prev === undefined || prev.expiries === undefined || day.expiries === undefined) return 0
-  const curr = packageMap(day.expiries)
+  const curr = packageBuckets(day.expiries)
   let expired = 0
-  for (const entry of prev.expiries) {
-    const now = curr.get(entry.expiresAtMs)
-    if (now === undefined) {
-      // Gone from the list: expired if its time has come, consumed otherwise.
-      if (entry.expiresAtMs <= day.atMs) expired += entry.remain
+  for (const [expiry, before] of packageBuckets(prev.expiries)) {
+    const now = curr.get(expiry)
+    if (now === undefined || now.count < before.count) {
+      // Gone (or partly gone) from the list: expired if its time has come,
+      // consumed otherwise. Use the previous per-package remain as its value.
+      if (expiry <= day.atMs) {
+        const lost = before.count - (now?.count ?? 0)
+        expired += lost * (before.remainSum / before.count)
+      }
       continue
     }
     // Still listed but emptied, and its expiry has passed: the credits went
     // with the package rather than being spent.
-    if (now.remain === 0 && entry.remain > 0 && entry.expiresAtMs <= day.atMs) {
-      expired += entry.remain - now.remain
+    if (before.remainSum > 0 && now.remainSum === 0 && expiry <= day.atMs) {
+      expired += before.remainSum
     }
   }
   return round2(expired)
@@ -169,6 +209,9 @@ export function buildRows(days: readonly LedgerDay[]): LedgerStatRow[] {
   const sorted = [...days].sort((a, b) => a.day.localeCompare(b.day))
   return sorted.map((day, index) => {
     const prev = index > 0 ? sorted[index - 1] : undefined
+    const refresh = day.freeRemain !== undefined && prev?.freeRemain !== undefined
+      ? round2(Math.max(0, day.freeRemain - prev.freeRemain))
+      : 0
     return {
       day: day.day,
       total: day.total,
@@ -178,6 +221,7 @@ export function buildRows(days: readonly LedgerDay[]): LedgerStatRow[] {
       delta: prev === undefined ? 0 : round2(day.total - prev.total),
       ...day.streakDays === undefined ? {} : { streakDays: day.streakDays },
       ...day.checkedIn === undefined ? {} : { checkedIn: day.checkedIn },
+      ...refresh === 0 ? {} : { refresh },
       ...day.nearestExpiryDays === undefined ? {} : { nearestExpiryDays: day.nearestExpiryDays },
     }
   })

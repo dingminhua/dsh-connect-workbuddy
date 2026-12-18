@@ -78,6 +78,33 @@ describe('earnedOn', () => {
     expect(earnedOn(day({ day: '2026-11-24', total: 2000 }), undefined)).toBe(0)
   })
 
+  it('counts a new package at its FULL size, not its sampled remain (PR #448)', () => {
+    // The reported bug: a new 100-credit package that was already 30 spent when
+    // sampled reads remain=70. Counting `remain` made it earned 70 / spent 0;
+    // counting `size` is correct — earned 100, spent 30.
+    const prev = day({ day: '2026-11-24', total: 0, expiries: [] })
+    const curr = day({
+      day: '2026-11-25', total: 70,
+      expiries: [{ remain: 70, expiresAtMs: FUTURE, size: 100 }],
+    })
+    expect(earnedOn(curr, prev)).toBe(100)
+    expect(spentOn(curr, prev)).toBe(30)
+  })
+
+  it('counts several packages sharing one expiry (no Map overwrite, PR #448)', () => {
+    // Two distinct 100-credit packages with the same expiry used to collapse to
+    // one entry in the old Map<expiresAtMs, …>, hiding half the earned credits.
+    const prev = day({ day: '2026-11-24', total: 0, expiries: [] })
+    const curr = day({
+      day: '2026-11-25', total: 200,
+      expiries: [
+        { remain: 100, expiresAtMs: FUTURE, size: 100 },
+        { remain: 100, expiresAtMs: FUTURE, size: 100 },
+      ],
+    })
+    expect(earnedOn(curr, prev)).toBe(200)
+  })
+
   it('counts the monthly experience pack refresh as income', () => {
     // 12-01 bug: the monthly pack has no expiresAtMs, so it is not in the
     // expiries list. Its freeRemain jumps 0 -> 500 on the 1st; missing that

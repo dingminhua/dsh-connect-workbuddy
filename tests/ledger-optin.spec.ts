@@ -43,6 +43,8 @@ describe('credit ledger opt-in', () => {
     // Getting this backwards turns the ledger ON for every upgraded user. The
     // read side must stay ungated so already-recorded days remain visible.
     expect(source).toContain('regionStateOf(current(), region).creditLedger === true')
-    expect(source).toContain('readLedger: region => readLedger(region),')
+    // PR #448: the ledger is keyed by hashed accountId, not shared per region.
+    expect(source).toContain('readLedger: (region, accountId) => readLedger(region, accountId),')
+    expect(source).toContain('writeLedgerDay(region, accountId, snapshot)')
   })
 })
