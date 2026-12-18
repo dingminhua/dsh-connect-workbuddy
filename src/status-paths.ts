@@ -2188,6 +2188,7 @@ export interface WorkBuddyWebTpsAnswer {
 /** Why one account is currently out of the pool. */
 export type WorkBuddyWebPoolExclusion =
   | 'unusable'
+  | 'credential-expired'
   | 'rate-limited'
   /**
    * The MODEL this account was measured against is loaded, not the account.
@@ -2514,11 +2515,11 @@ export interface WorkBuddyWebPool {
    * A deliberate departure from the three opt-in switches above because a pass
    * with nothing due is a local read: no upstream request, no credit spent, and
    * no change to which account serves a request. The background pass covers
-   * every pool member (consumer and enterprise alike); the on-use gate covers
-   * every account in the region. When `false`, still-valid credentials inside
-   * the window are handed out unchanged; only a credential that is already
-   * expired (or whose expiry is unknown) is refreshed on demand the next time
-   * it is needed.
+   * every renewable pool member (consumer and enterprise alike); desktop,
+   * imported and unknown-source credentials are read-only and skipped. When
+   * `false`, still-valid renewable credentials inside the window are handed
+   * out unchanged; an already-expired plugin login is refreshed on demand the
+   * next time it is needed.
    */
   refreshCredentials?: boolean
   /**

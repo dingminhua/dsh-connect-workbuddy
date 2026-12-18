@@ -340,6 +340,7 @@ export function availabilityMark(
  */
 function exclusionLabel(t: Translate, excludedBy: WorkBuddyWebPoolExclusion): string {
   switch (excludedBy) {
+    case 'credential-expired': return t('row.poolExcludedExpired')
     case 'rate-limited': return t('row.poolExcludedRateLimited')
     case 'model-busy': return t('row.poolExcludedModelBusy')
     case 'out-of-credit': return t('row.poolExcludedOutOfCredit')

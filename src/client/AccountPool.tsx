@@ -130,11 +130,12 @@ export interface PoolPreferences {
    * Refresh this region's logins EARLY while they are close to expiring. Draft, opt-OUT.
    *
    * A peer of the three reward switches, not a sub-option of check-in: it covers
-   * every pool member (consumer and enterprise alike) in its background pass and
-   * runs on its own clock, so it keeps working on days when the rewards were
-   * already settled. The on-use gate is region-wide, including manually selected
-   * non-pool accounts. Off stops early renewal on every path in this region; an
-   * already-expired login is still refreshed on demand the next time it is used.
+   * every renewable pool member (consumer and enterprise alike) in its
+   * background pass and runs on its own clock, so it keeps working on days when
+   * the rewards were already settled. Desktop, imported and unknown-source
+   * credentials are read-only. The on-use gate is region-wide, including
+   * manually selected non-pool accounts. Off stops early renewal on every path
+   * in this region; an expired plugin login is still refreshed on demand.
    */
   refreshCredentials: boolean
   /**
@@ -1640,10 +1641,11 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       // any of them. The reward jobs all target consumer accounts (an enterprise
       // account has no check-in — that is exactly what `enterprise` in the auth
       // store means), while renewal is about keeping a credential sendable, which
-      // every pool member needs. Its own clock, so it also keeps running on days
-      // when every reward was already settled. Off disables EARLY refresh on
-      // every path of this region (the background pass and use-driven hand-outs
-      // alike); a truly expired login still refreshes on demand when next used.
+      // every renewable pool member needs; desktop/import/unknown credentials
+      // stay read-only. Its own clock, so it also keeps running on days when
+      // every reward was already settled. Off disables EARLY refresh on every
+      // path of this region (the background pass and use-driven hand-outs
+      // alike); an expired plugin login still refreshes on demand when next used.
       // Same DOM shape and the same "draft until Save" rule keep the four
       // switches one visual family.
       h('div', { className: 'dsm-workbuddy-pool-auto-checkin' },

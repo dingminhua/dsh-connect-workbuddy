@@ -26,7 +26,7 @@
  */
 
 import type { WorkBuddyModelInfo } from './catalog.ts'
-import type { WorkBuddyCredentialOwner } from './credential-owner.ts'
+import { isExpiredReadOnlyOwner, type WorkBuddyCredentialOwner } from './credential-owner.ts'
 import { monthlyAtRiskOf } from './credit-timing.ts'
 import type { WorkBuddyProbeOutcome } from './probe.ts'
 import type { WorkBuddyCreditPackage } from './upstream.ts'
@@ -227,6 +227,8 @@ export interface WorkBuddyPoolMember {
  */
 export type WorkBuddyPoolExclusion =
   | 'unusable'
+  /** The stored credential is expired and its owner is read-only. */
+  | 'credential-expired'
   | 'rate-limited'
   | 'model-busy'
   | 'out-of-credit'
@@ -625,7 +627,12 @@ export function rankPool(
     // The safety line is an ADDITIONAL, in-memory exclusion: it never writes a
     // probe or vault state, so a daily reset (balance rises above the floor)
     // clears it on the next snapshot with no local bookkeeping (#376).
-    const excludedBy = exclusionOf(member.probe, nowMs) ?? creditFloorExclusion(member, creditFloor)
+    const owner = member.account.credentialOwner
+    const excludedBy = exclusionOf(member.probe, nowMs)
+      ?? creditFloorExclusion(member, creditFloor)
+      ?? (owner !== undefined && isExpiredReadOnlyOwner(owner, member.tokenExpiresAtMs, nowMs)
+        ? 'credential-expired'
+        : undefined)
     let atRiskAmount = member.credits?.expiringSoon ?? 0
     let firstDeadline = atRiskAmount > 0
       ? member.credits?.nearestExpiryMs ?? Number.POSITIVE_INFINITY

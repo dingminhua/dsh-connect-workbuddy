@@ -30,7 +30,13 @@ import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import type { AdapterRegistrationHandle, DirectoryRegistrationHandle } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { preferredAccountName, workbuddyAccountId, WorkBuddyCredentialStore, type WorkBuddyCredential } from './auth.ts'
+import {
+  isReadOnlyCredentialError,
+  preferredAccountName,
+  workbuddyAccountId,
+  WorkBuddyCredentialStore,
+  type WorkBuddyCredential,
+} from './auth.ts'
 import { isRenewableCredentialOwner } from './credential-owner.ts'
 import { deriveCatalog, fallbackModelsFor, withoutRouters, WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyContextBudget, WorkBuddyModelInfo } from './catalog.ts'
@@ -759,13 +765,16 @@ export interface WorkBuddyPoolPreferences {
    *
    * A PEER of the three switches above, not a sub-option of any of them. Renewal
    * is about keeping an account usable, which is orthogonal to claiming a reward:
-   * the background pass covers every pool member — consumer AND enterprise — and
-   * the on-use gate covers every account in the region. It has its own clock so
-   * it keeps running on days when every reward was already settled.
+   * the background pass covers every renewable pool member — consumer AND
+   * enterprise — and the on-use gate covers every renewable account in the
+   * region. Desktop, imported and unknown-source credentials stay read-only.
+   * It has its own clock so it keeps running on days when every reward was
+   * already settled.
    *
-   * OFF means no early refresh anywhere in this region; a truly expired login is
-   * still refreshed on demand when next needed. Opt-OUT (absent means ON): a pass
-   * with nothing due is a local read, sends no request and never spends credit.
+   * OFF means no early refresh anywhere in this region; a truly expired
+   * plugin-owned login is still refreshed on demand when next needed. Opt-OUT
+   * (absent means ON): a pass with nothing due is a local read, sends no
+   * request and never spends credit.
    */
   refreshCredentials?: boolean
 }
@@ -1153,7 +1162,8 @@ const poolConfig = z.object({
    * alike. The timer checks pool members; the store gate covers every account in
    * the region, including a manually selected non-pool account. A still-valid
    * token inside the window is used unchanged; once it is actually expired, the
-   * next use still refreshes it on demand (that is recovery, not early renewal).
+   * next use still refreshes a plugin-owned token on demand (that is recovery,
+   * not early renewal). Read-only owners are never refreshed.
    *
    * WHY IT NEEDS ITS OWN CLOCK. `credentialForUse` only runs when something else
    * already needed a credential, so without a wake-up source the plugin refreshes
@@ -1166,7 +1176,7 @@ const poolConfig = z.object({
    * margin is a local read, sends no upstream request, never spends credit, and
    * never changes which account serves a request.
    */
-  refreshCredentials: z.boolean().default(true).description('Refresh this region\'s logins early while they are close to expiry — within 5 days or a quarter of their lifetime, whichever comes first — whenever they are used; the background pass checks pool members (opt-out). When off, nothing in this region is refreshed early; an already-expired login is still refreshed on demand the next time it is needed.'),
+  refreshCredentials: z.boolean().default(true).description('Refresh plugin-owned logins early while they are close to expiry — within 5 days or a quarter of their lifetime, whichever comes first — whenever they are used; the background pass checks renewable pool members (opt-out). Desktop, imported and unknown-source credentials are read-only and never refreshed. When off, no early refresh happens; an expired plugin login is refreshed on demand the next time it is needed.'),
   orderAccountIds: z.array(z.string()).default([]).description('The user\'s hand-ordered pool order, as account ids. Independent of membership: an id need not be checked in (it only takes effect once the account is a member), and ids not listed sort last. Separate from memberAccountIds so reordering never conflicts with, or is destroyed by, a membership edit.'),
 })
 
@@ -3157,6 +3167,7 @@ export function apply(ctx: Context, config: Config): void {
    */
   const toolCredential = (optIn: ToolOptIn) => async (): Promise<WorkBuddyCredential | undefined> => {
     const live = current()
+    let readOnlyError: unknown
     for (const region of REGION_KEYS) {
       if (!regionEnabled(live, region)) continue
       if (regionStateOf(live, region)[optIn] !== true) continue
@@ -3164,8 +3175,14 @@ export function apply(ctx: Context, config: Config): void {
       // 生图/生视频、从不发聊天的 profile 也会得到池选中的账号，而不是
       // 一直退回桌面 App 当前登录的那个（可能是 0 积分账号）。
       await applyPoolSelection(region).catch(() => undefined)
-      try { return await stacks[region].store.resolve() } catch { continue }
+      try {
+        return await stacks[region].store.resolve()
+      } catch (error: unknown) {
+        if (isReadOnlyCredentialError(error)) readOnlyError = error
+        continue
+      }
     }
+    if (readOnlyError !== undefined) throw readOnlyError
     return undefined
   }
 
@@ -3319,24 +3336,24 @@ export function apply(ctx: Context, config: Config): void {
         const order: readonly WorkBuddyRegion[] = preferred === undefined
           ? REGION_KEYS
           : [preferred, ...REGION_KEYS.filter(region => region !== preferred)]
+        let readOnlyError: unknown
         for (const region of order) {
           if (!regionEnabled(live, region)) continue
-          try { return await stacks[region].store.resolve() } catch { continue }
+          try {
+            return await stacks[region].store.resolve()
+          } catch (error: unknown) {
+            if (isReadOnlyCredentialError(error)) readOnlyError = error
+            continue
+          }
         }
+        if (readOnlyError !== undefined) throw readOnlyError
         throw new Error('dsh-connect-workbuddy: no signed-in WorkBuddy account is available for web search')
       },
       refreshToken: async (credential: WorkBuddyCredential): Promise<WorkBuddyCredential> => {
-        const outcome = await client.refreshToken(credential)
-        const refreshed: WorkBuddyCredential = {
-          ...credential,
-          accessToken: outcome.accessToken,
-          ...outcome.refreshToken === undefined ? {} : { refreshToken: outcome.refreshToken },
-          ...outcome.expiresInSec === undefined ? {} : { expiresAtMs: Date.now() + outcome.expiresInSec * 1000 },
-          ...outcome.domain === undefined ? {} : { domain: outcome.domain },
-          lastRefreshAtMs: Date.now(),
-          source: 'dsh',
-        }
-        return refreshed
+        // Search retries use the same owner gate and guarded vault write as
+        // every other renewal path; a raw client.refreshToken() here would
+        // rotate desktop/import refresh tokens and bypass persistence.
+        return await stacks[regionOf(credential.domain)].store.renewCredentialForUse(credential)
       },
       cnBase: () => {
         const resolved = resolveCnGateway(regionStateOf(current(), 'cn').cnBase)
@@ -4503,7 +4520,22 @@ export function apply(ctx: Context, config: Config): void {
         const target = regionTargetModel(region)
         if (target === undefined) return undefined
         const store = stacks[region].store
-        const credential = await store.credentialForUse(accountId).catch(() => undefined)
+        let credential: WorkBuddyCredential | undefined
+        try {
+          credential = await store.credentialForUse(accountId)
+        } catch (error: unknown) {
+          const accounts = await store.accounts().catch(() => [])
+          return {
+            accountId,
+            accountName: accounts.find(account => account.id === accountId)?.accountName ?? '',
+            result: {
+              modelId: target,
+              outcome: 'failed' as const,
+              status: 0,
+              message: error instanceof Error ? error.message : String(error),
+            },
+          }
+        }
         if (credential === undefined) {
           return {
             accountId,
@@ -4697,17 +4729,6 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
-  function isExpiredReadOnlyMember(
-    member: { account: { credentialOwner?: string }, tokenExpiresAtMs?: number },
-    nowMs = Date.now(),
-  ): boolean {
-    const owner = member.account.credentialOwner
-    if (owner !== 'desktop' && owner !== 'import') return false
-    return member.tokenExpiresAtMs === undefined
-      || member.tokenExpiresAtMs <= 0
-      || nowMs >= member.tokenExpiresAtMs
-  }
-
   /**
    * The next account to try for a request whose current account just failed,
    * or `undefined` when this region's pool has nobody left.
@@ -4728,7 +4749,7 @@ export function apply(ctx: Context, config: Config): void {
    * rotation state stay untouched, so this is per-request borrowing rather
    * than a silent change of who pays. A token the local file says is expired
    * is refreshed first for renewable owners, never sent to the edge as-is;
-   * expired desktop/import credentials are skipped because they are read-only.
+   * expired read-only credentials already carry an exclusion from `rankPool`.
    *
    * Uses `localPoolMembers`, NOT `poolMembersOf`. This runs on the failure path
    * of a request the user is already waiting on, and `poolMembersOf` fetches
@@ -4760,7 +4781,6 @@ export function apply(ctx: Context, config: Config): void {
       // just limited would burn a round trip to learn what we already recorded.
       if (row.excludedBy !== undefined) continue
       if (tried.has(row.account.id)) continue
-      if (isExpiredReadOnlyMember(row)) continue
       const credential = await stacks[region].store.credentialForUse(row.account.id).catch(() => undefined)
       if (credential !== undefined) return credential
     }
@@ -4824,6 +4844,7 @@ export function apply(ctx: Context, config: Config): void {
    */
   function poolExclusionClause(reason: WorkBuddyPoolExclusion): string {
     switch (reason) {
+      case 'credential-expired': return '账号登录已过期'
       case 'rate-limited': return '账号被限流'
       case 'out-of-credit': return '账号积分耗尽'
       case 'model-busy': return '账号撞上模型繁忙'
@@ -5210,14 +5231,13 @@ export function apply(ctx: Context, config: Config): void {
       }
     }
     const prefs = poolPreferencesOf(current(), region)
-    const nowMs = Date.now()
     const winner = rankPool(
       await localPoolMembers(region),
-      nowMs,
+      Date.now(),
       prefs.orderAccountIds,
       incumbent,
       prefs.creditFloor,
-    ).find(row => row.excludedBy === undefined && !isExpiredReadOnlyMember(row, nowMs))
+    ).find(row => row.excludedBy === undefined)
     // Nobody usable is NOT "no account": clearing the override hands the REQUEST
     // to the saved selection, and the failure is then reported honestly instead of
     // being masked by a pool with nothing better to offer. (The card does not
@@ -5249,7 +5269,7 @@ export function apply(ctx: Context, config: Config): void {
       .find(candidate => candidate.account.id === servingId)
     // Not a member at all (unchecked, or the pool is empty) means the pool has no
     // opinion, so it must not assert one.
-    return row !== undefined && (row.excludedBy !== undefined || isExpiredReadOnlyMember(row))
+    return row !== undefined && row.excludedBy !== undefined
   }
 
   /**
@@ -6094,9 +6114,9 @@ export function apply(ctx: Context, config: Config): void {
    * succeed must not stop the rest of the pool, and `refreshNow` already leaves a
    * usable unexpired token in place when it fails.
    *
-   * Members only, and only renewable owners: plugin OAuth and legacy unknown
-   * sessions are renewed, while desktop and imported credentials stay read-only
-   * even when they are checked into the pool.
+   * Members only, and only renewable owners: plugin OAuth sessions are renewed,
+   * while desktop, imported and unknown-source credentials stay read-only even
+   * when they are checked into the pool.
    */
   async function credentialRefreshTick(region: WorkBuddyRegion): Promise<void> {
     if (credentialRunning[region] === true) return

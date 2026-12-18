@@ -9,9 +9,11 @@
  * `plugin`  — added by the plugin's own QR OAuth sign-in; the plugin renews it.
  * `desktop` — read from the WorkBuddy desktop app's auth file; read-only here.
  * `import`  — added by the user from an exported credential file; read-only.
- * `unknown` — legacy vault entry with no recorded owner. It is still eligible
- *             for automatic renewal; a successful refresh promotes it to
- *             `plugin`, because the plugin has then taken over the session.
+ * `unknown` — legacy vault entry with no recorded owner. Old imports and old
+ *             plugin OAuth entries share this shape, so the safe default is
+ *             read-only: the user re-authenticates or re-imports to obtain a
+ *             known owner instead of the plugin risking a source-session
+ *             rotation.
  */
 export type WorkBuddyCredentialOwner = 'plugin' | 'desktop' | 'import' | 'unknown'
 
@@ -22,6 +24,9 @@ export const WORKBUDDY_CREDENTIAL_OWNERS: readonly WorkBuddyCredentialOwner[] = 
   'unknown',
 ]
 
+/** Every owner the plugin must not renew. */
+export type WorkBuddyReadOnlyCredentialOwner = Exclude<WorkBuddyCredentialOwner, 'plugin'>
+
 export function isWorkBuddyCredentialOwner(value: unknown): value is WorkBuddyCredentialOwner {
   return typeof value === 'string'
     && (WORKBUDDY_CREDENTIAL_OWNERS as readonly string[]).includes(value)
@@ -30,13 +35,29 @@ export function isWorkBuddyCredentialOwner(value: unknown): value is WorkBuddyCr
 /**
  * Whether the plugin may renew this owner's session.
  *
- * `desktop` belongs to the WorkBuddy app and `import` to the user's exported
- * snapshot; rotating either refresh token here would invalidate the source
- * session (#439). `unknown` is a legacy vault record that the plugin may renew
- * and then re-label as `plugin`.
+ * Only `plugin` sessions are provably issued to this plugin. Desktop, import
+ * and legacy unknown records may all carry a refresh token owned by another
+ * client; rotating it here can invalidate the source session (#439).
  */
 export function isRenewableCredentialOwner(owner: WorkBuddyCredentialOwner): boolean {
-  return owner === 'plugin' || owner === 'unknown'
+  return owner === 'plugin'
+}
+
+/** Whether the owner is read-only for the plugin. */
+export function isReadOnlyCredentialOwner(
+  owner: WorkBuddyCredentialOwner,
+): owner is WorkBuddyReadOnlyCredentialOwner {
+  return owner !== 'plugin'
+}
+
+/** Whether a read-only credential is actually expired (unknown expiry counts). */
+export function isExpiredReadOnlyOwner(
+  owner: WorkBuddyCredentialOwner,
+  expiresAtMs: number | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!isReadOnlyCredentialOwner(owner)) return false
+  return expiresAtMs === undefined || expiresAtMs <= 0 || nowMs >= expiresAtMs
 }
 
 /**
@@ -46,6 +67,6 @@ export function isRenewableCredentialOwner(owner: WorkBuddyCredentialOwner): boo
  * same account may be newer, but replacing the vault entry would change who
  * owns it and expose the plugin session's refresh token to the shared path.
  */
-export function isStoredCredentialOwner(owner: WorkBuddyCredentialOwner): boolean {
+export function isAuthoritativeVaultOwner(owner: WorkBuddyCredentialOwner): boolean {
   return owner === 'plugin' || owner === 'import'
 }

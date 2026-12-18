@@ -21,7 +21,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { credentialOwnerOf, preferredAccountName } from './auth.ts'
+import { credentialOwnerOf, isReadOnlyCredentialError, preferredAccountName } from './auth.ts'
 import type { WorkBuddyCredential, WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyCredentialOwner } from './credential-owner.ts'
 import { isVaultAccountId } from './auth.ts'
@@ -2324,7 +2324,13 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       }
       // Resolve the credential for THIS account, not the signed-in default: a
       // claim must never be redirected onto whichever account the pool prefers.
-      const credential = await deps.store(region).credentialFor(accountId)
+      let credential: WorkBuddyCredential | undefined
+      try {
+        credential = await deps.store(region).credentialForUse(accountId)
+      } catch (error: unknown) {
+        if (isReadOnlyCredentialError(error)) return json(res, 409, { error: error.message })
+        throw error
+      }
       if (credential === undefined) return json(res, 404, { error: 'no credential for this account' })
       // Upstream READ endpoints advertise campaigns to enterprise members even
       // though every WRITE answers `10001 企业账号不支持该操作`. Refuse here so a

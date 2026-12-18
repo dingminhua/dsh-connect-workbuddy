@@ -3,13 +3,14 @@
  *
  * The card's owner tag is only honest when the Host records where each session
  * came from: a plugin OAuth entry must stay plugin-owned when a desktop login
- * for the same account is scanned, while legacy vault documents with no owner
- * must read back as unknown rather than guessed into a renewable source.
+ * for the same account is scanned. Legacy documents with no owner read back as
+ * read-only unknown; `refreshedFrom` is written only by the plugin's refresh
+ * path, so its presence proves the token pair is plugin-issued.
  */
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   isReadOnlyCredentialError,
   WorkBuddyCredentialStore,
@@ -101,7 +102,7 @@ describe('credential owner metadata', () => {
     expect(account?.credentialOwner).toBe('unknown')
   })
 
-  it('promotes an unknown legacy credential to plugin after a successful refresh', async () => {
+  it('treats an unknown legacy credential as read-only instead of refreshing it', async () => {
     const authDir = join(root, 'auth-empty')
     await mkdir(authDir, { recursive: true })
     const vaultDir = join(root, 'vault')
@@ -124,14 +125,44 @@ describe('credential owner metadata', () => {
     const [before] = await store.accounts()
     expect(before?.credentialOwner).toBe('unknown')
 
-    const refreshed = await store.resolve()
-    expect(refreshed.accessToken).toBe('refreshed-access')
-    expect(refreshed.owner).toBe('plugin')
+    const error = await store.resolve().then(() => undefined, (e: unknown) => e)
+    expect(error).toBeInstanceOf(WorkBuddyReadOnlyCredentialError)
+    expect((error as WorkBuddyReadOnlyCredentialError).owner).toBe('unknown')
     const doc = JSON.parse(await readFile(join(vaultDir, `${id}.json`), 'utf8'))
-    expect(doc.owner).toBe('plugin')
-    expect(doc.auth.accessToken).toBe('refreshed-access')
+    expect(doc.owner).toBeUndefined()
+    expect(doc.auth.accessToken).toBe('oauth-access')
     const [after] = await store.accounts()
-    expect(after?.credentialOwner).toBe('plugin')
+    expect(after?.credentialOwner).toBe('unknown')
+  })
+
+  it('classifies legacy entries with refreshedFrom as plugin-issued for both source suffixes', async () => {
+    const authDir = join(root, 'auth-empty-refreshed-from')
+    await mkdir(authDir, { recursive: true })
+    for (const [index, refreshedFrom] of ['workbuddy-desktop.info', 'legacy.json'].entries()) {
+      const vaultDir = join(root, `vault-refreshed-from-${index}`)
+      await mkdir(vaultDir, { recursive: true })
+      const credential = oauthCredential({
+        uid: `uid-refreshed-${index}`,
+        uin: `10000000000${index + 1}`,
+        accessToken: `refreshed-token-${index}`,
+      })
+      const id = workbuddyAccountId(credential)
+      await writeFile(join(vaultDir, `${id}.json`), JSON.stringify({
+        version: 1,
+        accountId: id,
+        refreshedAtMs: Date.now() - DAY,
+        refreshedFrom,
+        auth: {
+          accessToken: credential.accessToken,
+          refreshToken: credential.refreshToken,
+          expiresAt: Math.floor(credential.expiresAtMs / 1000),
+          domain: credential.domain,
+        },
+        account: { uid: credential.uid, uin: credential.uin, nickname: credential.nickname },
+      }), 'utf8')
+      const [account] = await makeStore(authDir, vaultDir).accounts()
+      expect(account?.credentialOwner, refreshedFrom).toBe('plugin')
+    }
   })
 
   it('classifies a desktop-scanned credential as desktop when it reaches the vault', async () => {
@@ -253,6 +284,8 @@ describe('credential owner refresh gate', () => {
     expect(isReadOnlyCredentialError(error)).toBe(true)
     expect((error as WorkBuddyReadOnlyCredentialError).owner).toBe('desktop')
     await expect(store.credentialForUse(account!.id)).rejects.toBeInstanceOf(WorkBuddyReadOnlyCredentialError)
+    const desktopCredential = await store.credentialFor(account!.id)
+    await expect(store.renewCredentialForUse(desktopCredential!)).rejects.toBeInstanceOf(WorkBuddyReadOnlyCredentialError)
     expect(calls()).toBe(0)
     const doc = JSON.parse(await readFile(join(root, 'vault', `${account!.id}.json`), 'utf8'))
     expect(doc.owner).toBe('desktop')
@@ -292,6 +325,54 @@ describe('credential owner refresh gate', () => {
     const doc = JSON.parse(await readFile(join(root, 'vault', `${id}.json`), 'utf8'))
     expect(doc.owner).toBe('plugin')
     expect(doc.auth.accessToken).toBe('refreshed-access')
+  })
+
+  it('lets an explicit renewal refresh a plugin credential and persist the rotated pair', async () => {
+    const authDir = join(root, 'auth-empty-plugin-renew')
+    await mkdir(authDir, { recursive: true })
+    const { store, calls } = countingStore(authDir)
+    const id = await store.addOAuthAccount(oauthCredential({ expiresAtMs: Date.now() + DAY }))
+    const original = await store.credentialFor(id) as WorkBuddyCredential
+    const refreshed = await store.renewCredentialForUse(original)
+    expect(refreshed.accessToken).toBe('refreshed-access')
+    expect(refreshed.owner).toBe('plugin')
+    expect(calls()).toBe(1)
+    const doc = JSON.parse(await readFile(join(root, 'vault', `${id}.json`), 'utf8'))
+    expect(doc.auth.accessToken).toBe('refreshed-access')
+  })
+
+  it('does not let an in-flight refresh overwrite a newer OAuth login', async () => {
+    const authDir = join(root, 'auth-empty-race')
+    await mkdir(authDir, { recursive: true })
+    let release!: (value: { accessToken: string, refreshToken: string, expiresInSec: number }) => void
+    const refresh = vi.fn(() => new Promise<{ accessToken: string, refreshToken: string, expiresInSec: number }>(resolve => {
+      release = resolve
+    }))
+    const store = new WorkBuddyCredentialStore({
+      region: 'cn',
+      authDirs: [authDir],
+      vaultDir: join(root, 'vault'),
+      refresh,
+    })
+    const id = await store.addOAuthAccount(oauthCredential({
+      accessToken: 'old-access',
+      refreshToken: 'old-refresh',
+      expiresAtMs: Date.now() - 60_000,
+    }))
+    const pending = store.credentialForUse(id)
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    const newId = await store.addOAuthAccount(oauthCredential({
+      accessToken: 'fresh-qr-access',
+      refreshToken: 'fresh-qr-refresh',
+      expiresAtMs: Date.now() + 20 * DAY,
+    }))
+    expect(newId).toBe(id)
+    release({ accessToken: 'legacy-rotated-access', refreshToken: 'legacy-rotated-refresh', expiresInSec: 3600 })
+    await pending
+    const doc = JSON.parse(await readFile(join(root, 'vault', `${id}.json`), 'utf8'))
+    expect(doc.auth.accessToken).toBe('fresh-qr-access')
+    expect(doc.auth.refreshToken).toBe('fresh-qr-refresh')
+    expect((await store.current())?.accessToken).toBe('fresh-qr-access')
   })
 
   it('still updates a desktop-owned vault cache when the live desktop file is newer', async () => {

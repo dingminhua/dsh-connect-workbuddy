@@ -2,9 +2,11 @@
  * WorkBuddy credential resolution.
  *
  * 参考：corrinehu/dsh-workbuddy-connect（MIT，Copyright (c) 2026 Corrine Hu）
- *   — 桌面端 auth 文件只读、刷新结果写入 $DSH_HOME 自有副本、双凭据取
- *     到期更晚者、按需刷新（5 分钟余量）与单飞去重、刷新失败但 token
- *     未过期则继续沿用旧 token。这些机制已在该项目验证，此处沿用。
+ *   — 桌面端 auth 文件只读、刷新结果写入 $DSH_HOME 自有副本、按需刷新与
+ *     单飞去重、刷新失败但 token 未过期则继续沿用旧 token。这些机制已在
+ *     该项目验证，此处沿用。原版「双凭据取到期更晚者」已被 owner 策略
+ *     取代：显式 plugin/import 会话权威，桌面端文件只作为只读来源或可更新
+ *     的 desktop 缓存。
  * 改动：原版只解析单个 `workbuddy-desktop.info`。WorkBuddy 桌面端在
  *   同一 auth 目录留下带时间戳的备份文件（`workbuddy-desktop.<stamp>.info`），
  *   实测这些文件各自持有不同账号的可用凭据（本机 6 个文件 → 2 个账号）。
@@ -21,8 +23,8 @@
  *   WORKBUDDY_APP_EXECUTABLE 指定」这条**可执行**的建议——对已登录的用户说
  *   「请重新登录一次」指向的是唯一无效的动作。判定只在失败路径上跑一次
  *   `diagnose()`，健康路径不付任何代价。
- *   另（issue #439）：凭据按 owner 决定能否续期。插件 OAuth 与 legacy
- *   unknown 可续期（unknown 成功后转为 plugin）；桌面端与导入凭据只读，
+ *   另（issue #439）：凭据按 owner 决定能否续期。只有插件自己扫码持有
+ *   （plugin）的会话可续期；桌面端、导入与来源未知的 legacy 记录都只读，
  *   过期时抛 `WorkBuddyReadOnlyCredentialError`，绝不拿它们的 refresh token
  *   去上游轮换。显式 plugin/import 的 vault 条目也不会被桌面扫描覆盖。
  *
@@ -42,9 +44,11 @@ import { protectCredentialDirectory } from './windows-acl.ts'
 import { resolveHostEnvironment, type HostEnvironment } from './host-environment.ts'
 import { isCredentialRejectedError, regionOf, type WorkBuddyRefreshOutcome, type WorkBuddyRegion } from './upstream.ts'
 import {
-  isStoredCredentialOwner,
+  isAuthoritativeVaultOwner,
+  isReadOnlyCredentialOwner,
   isWorkBuddyCredentialOwner,
   type WorkBuddyCredentialOwner,
+  type WorkBuddyReadOnlyCredentialOwner,
 } from './credential-owner.ts'
 
 /** Normalized WorkBuddy credential, timestamps in epoch milliseconds. */
@@ -192,15 +196,18 @@ export const READ_ONLY_CREDENTIAL_CODE = 'WORKBUDDY_READ_ONLY_CREDENTIAL'
  */
 export class WorkBuddyReadOnlyCredentialError extends Error {
   readonly code = READ_ONLY_CREDENTIAL_CODE
-  readonly owner: 'desktop' | 'import'
+  readonly owner: WorkBuddyReadOnlyCredentialOwner
 
-  constructor(owner: 'desktop' | 'import') {
+  constructor(owner: WorkBuddyReadOnlyCredentialOwner) {
     super(
       owner === 'desktop'
         ? 'workbuddy: this sign-in belongs to the WorkBuddy desktop app and is read-only here;'
           + ' sign in again in the desktop app, then retry'
-        : 'workbuddy: this imported credential is read-only and has expired;'
-          + ' import a fresh credential, then retry',
+        : owner === 'import'
+          ? 'workbuddy: this imported credential is read-only and has expired;'
+            + ' import a fresh credential, then retry'
+          : 'workbuddy: this legacy credential has no recorded owner and is read-only here;'
+            + ' sign in again in the plugin or re-import it, then retry',
     )
     this.name = 'WorkBuddyReadOnlyCredentialError'
     this.owner = owner
@@ -542,16 +549,15 @@ function parseVaultDocumentWithWriteTime(
   const refreshedFrom = typeof document['refreshedFrom'] === 'string' && document['refreshedFrom'] !== ''
     ? document['refreshedFrom']
     : undefined
-  // Legacy entries predate the owner field. `refreshedFrom` still tells us
-  // which copy produced them: a vault file name (<accountId>.json) means the
-  // plugin refreshed its own copy; a desktop auth name (*.info) means the
-  // desktop session. With neither signal the honest answer is unknown.
+  // Legacy entries predate the owner field. `refreshedFrom` is written ONLY by
+  // the plugin's refreshNow(), so its presence proves the plugin issued the
+  // token pair — even when the value names a desktop `.info` source. Entries
+  // without it cannot distinguish old imports from old plugin OAuth, so the
+  // safe default is unknown/read-only rather than guessing a renewable owner.
   const recordedOwner = document['owner']
   const owner: WorkBuddyCredentialOwner = isWorkBuddyCredentialOwner(recordedOwner)
     ? recordedOwner
-    : refreshedFrom === undefined
-      ? 'unknown'
-      : refreshedFrom.endsWith('.json') ? 'plugin' : 'desktop'
+    : refreshedFrom === undefined ? 'unknown' : 'plugin'
   return {
     credential: { ...credential, source: 'dsh', owner },
     ...(refreshedAtMs === undefined ? {} : { refreshedAtMs }),
@@ -735,22 +741,18 @@ interface VaultDocument {
    */
   refreshedAtMs?: number
   /**
-   * The file NAME of the desktop candidate this entry was refreshed FROM, when
-   * the entry was produced by {@link WorkBuddyCredentialStore.refreshNow} on
-   * that very file.
+   * The file NAME of the credential this entry was refreshed FROM, when the
+   * entry was produced by {@link WorkBuddyCredentialStore.refreshNow}.
    *
-   * This is the third state the two-clock comparison could not express. The
-   * serve rule gives the live desktop file absolute priority (see
-   * {@link fileRank}), which is correct while the app keeps writing a healthy
-   * token — but a token the plugin itself refreshed is strictly newer than the
-   * one the app last wrote, and re-reading the live file on every restart
-   * resurrects the stale copy, so each restart refreshes again (a loop the
-   * merged vault was meant to break). Name equality is exact and cheap: it
-   * says "this entry IS a refresh of that file", which no timestamp can.
+   * The field also proves legacy entries were plugin-issued, because only the
+   * plugin's refresh path writes it. For non-authoritative cache entries it
+   * still breaks the restart refresh loop: a token the plugin refreshed is
+   * strictly newer than the copy the app last wrote, so the live desktop file
+   * must not resurrect that stale copy on every restart.
    *
    * Absent for entries written by a scan (the plugin did not refresh them) and
    * for entries written by OAuth sign-in or an import (nothing was refreshed),
-   * so those keep the old precedence untouched.
+   * where precedence is decided by `owner` instead.
    */
   refreshedFrom?: string
   /**
@@ -779,8 +781,8 @@ interface VaultDocument {
 
 /**
  * The session owner of a credential. Missing means a legacy vault entry or a
- * synthetic fixture; both read as `unknown` and are promoted to `plugin` once
- * the plugin successfully refreshes them.
+ * synthetic fixture; both read as `unknown`, which is read-only because old
+ * imports and old plugin OAuth entries cannot be distinguished.
  */
 export function credentialOwnerOf(
   credential: Pick<WorkBuddyCredential, 'owner'>,
@@ -789,9 +791,11 @@ export function credentialOwnerOf(
 }
 
 /** The read-only owner of a credential, when it must not be refreshed here. */
-function readOnlyOwnerOf(credential: Pick<WorkBuddyCredential, 'owner'>): 'desktop' | 'import' | undefined {
+function readOnlyOwnerOf(
+  credential: Pick<WorkBuddyCredential, 'owner'>,
+): WorkBuddyReadOnlyCredentialOwner | undefined {
   const owner = credentialOwnerOf(credential)
-  return owner === 'desktop' || owner === 'import' ? owner : undefined
+  return isReadOnlyCredentialOwner(owner) ? owner : undefined
 }
 
 /** Whether a credential is actually expired (unknown expiry counts as expired). */
@@ -1274,8 +1278,9 @@ function isENOENT(error: unknown): boolean {
  * Whether a freshly scanned credential should REPLACE a vault entry of the
  * same account.
  *
- * The vault is a CACHE of credentials the machine already holds, not a
- * competing source. Two clocks decide, compared like against like:
+ * Explicit `plugin` and `import` sessions are authoritative: this function
+ * refuses to replace them at all. For the remaining cache entries (desktop and
+ * unknown legacy records), two clocks decide, compared like against like:
  *
  * - The scan's clock is the DESKTOP document's `lastRefreshTime` (the
  *   upstream's own issuance time) — and the live file ranks above every
@@ -1302,7 +1307,7 @@ function shouldReplaceVaultEntry(
   // Explicit plugin/import sessions are not a cache of the desktop file. A
   // newer desktop token must not overwrite them: doing so would change the
   // session owner and put the plugin's refresh token back on the shared path.
-  if (isStoredCredentialOwner(credentialOwnerOf(incumbent.credential))) return false
+  if (isAuthoritativeVaultOwner(credentialOwnerOf(incumbent.credential))) return false
   if (fileRank(candidate.filePath) !== 0) return false
   const writeMs = incumbent.refreshedAtMs
   if (writeMs === undefined) return true
@@ -1561,8 +1566,8 @@ async function readAuthFile(
  * refreshed credential in the plugin-owned copy, and never write the desktop
  * app's files. A failed refresh still returns a not-yet-expired token so an
  * unreachable refresh endpoint does not take down a working session.
- * Only `plugin` and legacy `unknown` owners are eligible for renewal; desktop
- * and imported credentials are read-only and throw a
+ * Only `plugin` owners are eligible for renewal; desktop, imported and legacy
+ * unknown credentials are read-only and throw a
  * {@link WorkBuddyReadOnlyCredentialError} once actually expired.
  */
 export class WorkBuddyCredentialStore {
@@ -2032,7 +2037,7 @@ export class WorkBuddyCredentialStore {
       // and current" path keeps its priority.
       if (existing === undefined) {
         scan.set(id, entry.credential)
-      } else if (isStoredCredentialOwner(credentialOwnerOf(entry.credential))) {
+      } else if (isAuthoritativeVaultOwner(credentialOwnerOf(entry.credential))) {
         // A plugin OAuth or imported session is authoritative for this account:
         // never let a desktop scan (live or backup) take it over, even when the
         // desktop file claims a newer issuance time. That takeover is what
@@ -2320,6 +2325,22 @@ export class WorkBuddyCredentialStore {
       // by the plugin. Hand it out unchanged until it actually expires.
       return credential
     }
+    return await this.renewCredentialForUse(credential)
+  }
+
+  /**
+   * Force a refresh for a renewable credential after the upstream rejected its
+   * current token, e.g. a session-dead web-search response. Unlike
+   * {@link credentialForUse}, this does not wait for the expiry margin.
+   *
+   * Read-only owners are rejected here before any network call, and the
+   * refreshed token is persisted through the same guarded vault write as every
+   * other plugin renewal.
+   */
+  async renewCredentialForUse(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+    const readOnly = readOnlyOwnerOf(credential)
+    if (readOnly !== undefined) throw new WorkBuddyReadOnlyCredentialError(readOnly)
+    const accountId = workbuddyAccountId(credential)
     let task = this.refreshByAccount.get(accountId)
     if (task === undefined) {
       task = this.refreshNow(credential).finally(() => {
@@ -2685,17 +2706,15 @@ export class WorkBuddyCredentialStore {
         // never be written by the very path that needs it.
         lastRefreshAtMs: now,
         source: 'dsh',
-        // A legacy entry with no recorded owner becomes plugin-owned once the
-        // plugin has successfully refreshed it: the new token pair was issued
-        // to the plugin, so the next read must treat it as its own session.
-        owner: credentialOwnerOf(credential) === 'unknown' ? 'plugin' : credentialOwnerOf(credential),
+        // Only plugin-owned sessions reach this path; the refreshed pair stays
+        // plugin-owned.
+        owner: credentialOwnerOf(credential),
       }
       // The refreshed token lands in the unified vault (one file per
       // account). The legacy per-region copy files stay READ-ONLY now: they
       // remain migration sources for pre-vault installs.
-      // `refreshedFrom` records the source file for legacy unknown entries that
-      // still carry one (see {@link VaultDocument.refreshedFrom}). Explicit
-      // desktop/import credentials never reach this path; OAuth writes omit it.
+      // `refreshedFrom` records the source file of this plugin-issued token pair
+      // (see {@link VaultDocument.refreshedFrom}); OAuth writes omit it.
       // The refreshed token is now IN the vault, so the shared scan is stale.
       this.invalidateScan()
       await this.writeVaultCredential(
@@ -2703,6 +2722,11 @@ export class WorkBuddyCredentialStore {
         workbuddyAccountId(credential),
         refreshed,
         credential.filePath,
+        true,
+        existing => existing === undefined
+          || (existing.credential.accessToken === credential.accessToken
+            && existing.credential.refreshToken === credential.refreshToken
+            && credentialOwnerOf(existing.credential) === credentialOwnerOf(credential)),
       ).then(() => {
         // A read that joined the scan while the write was in flight may have
         // cached the pre-refresh entry; force the next read to see the replacement.
