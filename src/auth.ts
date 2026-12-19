@@ -40,7 +40,15 @@ import { dirname, join, posix, resolve } from 'node:path'
 // crash in the standalone CLI, because tsdown shares this module with
 // `bin.ts`'s chunk. See `src/host-peers.ts` and issue #47.
 import { resolveDshHome, withFileLock, writeFileAtomic } from './host-peers.ts'
-import { isEncryptedFieldWrapper, openEncryptedField, readAtRestKey, WORKBUDDY_APP_EXECUTABLE_ENV } from './at-rest.ts'
+import {
+  clearAtRestKeyCache,
+  deriveAtRestKeyId,
+  encryptedFieldKeyId,
+  isEncryptedFieldWrapper,
+  openEncryptedField,
+  readAtRestKey,
+  WORKBUDDY_APP_EXECUTABLE_ENV,
+} from './at-rest.ts'
 import { protectCredentialDirectory } from './windows-acl.ts'
 import { resolveHostEnvironment, type HostEnvironment } from './host-environment.ts'
 import { isCredentialRejectedError, regionOf, type WorkBuddyRefreshOutcome, type WorkBuddyRegion } from './upstream.ts'
@@ -1148,6 +1156,25 @@ export function hasEncryptedCredentialFields(text: string): boolean {
     || isEncryptedFieldWrapper(auth['domain'])
 }
 
+/** The key id of the first encrypted token field, when the document has one. */
+function encryptedCredentialKeyId(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    const document = parsed as Record<string, unknown>
+    const auth = typeof document['auth'] === 'object' && document['auth'] !== null
+      ? document['auth'] as Record<string, unknown>
+      : document
+    for (const field of [auth['accessToken'], auth['refreshToken']]) {
+      if (isEncryptedFieldWrapper(field)) return encryptedFieldKeyId(field)
+    }
+  } catch {
+    // The caller already established that this is encrypted JSON; a malformed
+    // envelope simply has no usable key id and must not trigger a key refresh.
+  }
+  return undefined
+}
+
 /**
  * Rank two candidate files for the same account.
  *
@@ -1530,6 +1557,21 @@ async function probeAuthFile(
     }
   }
   const decrypted = parseWorkBuddyAuth(text, path, key)
+  const envelopeKeyId = encryptedCredentialKeyId(text)
+  if (decrypted === undefined && envelopeKeyId !== undefined && envelopeKeyId !== deriveAtRestKeyId(key)) {
+    // The desktop app rotated its build-time key (usually during an upgrade).
+    // The old process-lifetime cache would otherwise make every later scan
+    // skip this file and fall back to the vault's stale token (#472). Retry
+    // once with a fresh key; a same-key corrupt envelope must not pay this
+    // subprocess cost on every scan (#77).
+    clearAtRestKeyCache()
+    let freshKey: Buffer | undefined
+    try { freshKey = await resolveAtRestKey() } catch { freshKey = undefined }
+    if (freshKey !== undefined && !freshKey.equals(key)) {
+      const retried = parseWorkBuddyAuth(text, path, freshKey)
+      if (retried !== undefined) return { credential: retried }
+    }
+  }
   // A key WAS obtained and the document still did not yield a token: the
   // envelope is malformed, the key belongs to another build, or the auth tag
   // failed. That is a genuine format problem, not a missing app.
