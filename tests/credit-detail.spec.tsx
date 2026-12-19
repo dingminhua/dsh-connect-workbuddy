@@ -90,4 +90,43 @@ describe('CreditDetailButton', () => {
     expect(dialog?.querySelector('.dsm-workbuddy-credit-detail-empty')?.textContent).toBe('row.creditDetailEmpty')
     expect(dialog?.querySelectorAll('.dsm-workbuddy-credit-detail-row').length).toBe(0)
   })
+
+  it('uses the singular package count and includes the visible balance in the trigger name', async () => {
+    const m = await openDialog([{ packageName: 'only', remain: 1, size: 1, monthly: false }])
+    const trigger = m.container.querySelector<HTMLButtonElement>('.dsm-workbuddy-pool-credit-btn')
+    expect(trigger?.getAttribute('aria-label')).toContain('row.creditDetailTriggerAria')
+    expect(trigger?.getAttribute('aria-label')).toContain('credit=106')
+    const count = document.body.querySelector('.dsm-workbuddy-credit-detail-count')
+    expect(count?.textContent).toContain('row.creditDetailPackCountOne')
+    expect(count?.textContent).toContain('count=1')
+  })
+
+  it('uses the localized unnamed label when the Host sent an empty package name', async () => {
+    await openDialog([{ packageName: '', remain: 1, size: 1, monthly: false }])
+    expect(document.body.querySelector('.dsm-workbuddy-credit-detail-name')?.textContent)
+      .toBe('row.creditDetailUnnamedPack')
+  })
+
+  it('traps keyboard focus in the dialog and restores it to the trigger on Escape', async () => {
+    const m = await openDialog([{
+      packageName: 'p', remain: 1, size: 1, monthly: false, expiresAtMs: Date.now() + DAY,
+    }])
+    const trigger = m.container.querySelector<HTMLButtonElement>('.dsm-workbuddy-pool-credit-btn')!
+    const dialog = document.body.querySelector<HTMLElement>('.dsm-workbuddy-credit-detail-dialog')!
+    const close = document.body.querySelector<HTMLButtonElement>('.dsm-workbuddy-credit-detail-close')!
+    expect(document.activeElement, 'opening moves focus into the dialog').toBe(close)
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    await act(async () => { window.dispatchEvent(tab) })
+    expect(tab.defaultPrevented, 'Tab at the last focusable is trapped').toBe(true)
+    expect(document.activeElement).toBe(close)
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    const back = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    await act(async () => { window.dispatchEvent(back) })
+    expect(back.defaultPrevented, 'Shift+Tab at the first focusable is trapped').toBe(true)
+    expect(document.activeElement).toBe(close)
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { window.dispatchEvent(esc) })
+    expect(document.body.querySelector('.dsm-workbuddy-credit-detail-dialog'), 'Escape closes the dialog').toBeNull()
+    expect(document.activeElement, 'closing returns focus to the trigger').toBe(trigger)
+  })
 })

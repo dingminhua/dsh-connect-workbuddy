@@ -13,7 +13,7 @@
  * @module dsh-connect-workbuddy/client/CreditDetailButton
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import type { WorkBuddyWebCreditPackage } from '../status-paths.ts'
@@ -39,14 +39,57 @@ function shownTimeMs(pack: WorkBuddyWebCreditPackage): number {
 
 export function CreditDetailButton({ t, accountName, credit, packages, nextExpiry }: CreditDetailButtonProps): ReactElement {
   const [open, setOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     if (!open) return undefined
+    // The portal is mounted before this effect runs, so the close button is a
+    // safe initial focus target. The cleanup returns focus to the row trigger
+    // for every close path (×, Escape, backdrop, or the row disappearing).
+    closeRef.current?.focus()
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setOpen(false)
+        return
+      }
+      if (event.key !== 'Tab') return
+      const dialog = dialogRef.current
+      if (dialog === null) return
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ))
+      if (focusable.length === 0) {
+        event.preventDefault()
+        dialog.focus()
+        return
+      }
+      const first = focusable[0]!
+      const last = focusable[focusable.length - 1]!
+      const active = document.activeElement
+      if (active === null || !dialog.contains(active)) {
+        event.preventDefault()
+        const target = event.shiftKey ? last : first
+        target.focus()
+        return
+      }
+      if (event.shiftKey) {
+        if (active === first) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last) {
+        event.preventDefault()
+        first.focus()
+      }
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      triggerRef.current?.focus()
+    }
   }, [open])
 
   const all = packages === undefined ? [] : packages
@@ -85,16 +128,19 @@ export function CreditDetailButton({ t, accountName, credit, packages, nextExpir
   const packAmount = (pack: WorkBuddyWebCreditPackage): string =>
     formatCredits(pack.remain) + (pack.size > 0 ? ` / ${formatCredits(pack.size)}` : '')
 
+  const valueText = formatCredits(credit)
+
   return (
     <>
       <button
+        ref={triggerRef}
         type="button"
         className="dsm-workbuddy-pool-credit-btn"
         title={title}
-        aria-label={t('row.creditDetailAria', { accountName })}
+        aria-label={t('row.creditDetailTriggerAria', { accountName, credit: valueText })}
         onClick={() => { setOpen(true) }}
       >
-        {formatCredits(credit)}
+        {valueText}
       </button>
       {open
         ? createPortal(
@@ -106,14 +152,17 @@ export function CreditDetailButton({ t, accountName, credit, packages, nextExpir
               }}
             >
               <div
+                ref={dialogRef}
                 className="dsm-workbuddy-device-dialog dsm-workbuddy-credit-detail-dialog"
                 role="dialog"
                 aria-modal="true"
                 aria-label={t('row.creditDetailAria', { accountName })}
+                tabIndex={-1}
               >
                 <div className="dsm-workbuddy-credit-detail-head">
                   <h4 className="dsm-workbuddy-credit-detail-title">{t('row.creditDetailTitle')}</h4>
                   <button
+                    ref={closeRef}
                     type="button"
                     className="dsm-workbuddy-credit-detail-close"
                     title={t('row.creditDetailClose')}
@@ -126,14 +175,14 @@ export function CreditDetailButton({ t, accountName, credit, packages, nextExpir
                 </p>
                 <div className="dsm-workbuddy-credit-detail-total">
                   <span>{t('row.creditDetailBalance')}</span>
-                  <b>{formatCredits(credit)}</b>
+                  <b>{valueText}</b>
                 </div>
                 {sorted.length === 0
                   ? <p className="dsm-workbuddy-credit-detail-empty">{t('row.creditDetailEmpty')}</p>
                   : (
                       <>
                         <p className="dsm-workbuddy-credit-detail-count">
-                          {t('row.creditDetailPackCount', { count: sorted.length })}
+                          {t(sorted.length === 1 ? 'row.creditDetailPackCountOne' : 'row.creditDetailPackCount', { count: sorted.length })}
                         </p>
                         <div className="dsm-workbuddy-credit-detail-list">
                           {sorted.map((pack, index) => (

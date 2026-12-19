@@ -293,6 +293,51 @@ describe('workBuddyWebStatus', () => {
     ])
   })
 
+  it('omits the breakdown when a stored package lacks display fields', async () => {
+    // Ranking-only snapshots can lack packageName/size. The dialog must not
+    // present a partial list with invented labels or totals; the row still
+    // carries the aggregate figures it always had.
+    const pool = {
+      preferences: () => ({ enabled: true, targetModelId: '', memberAccountIds: ['aaa'], orderAccountIds: [] }),
+      members: async () => [{
+        account: { id: 'aaa', accountName: 'Alpha' },
+        credits: {
+          total: 106,
+          expiringSoon: 0,
+          packages: [{ packageName: 'P2', remain: 100, monthly: true }],
+        },
+      }],
+      catalog: () => [],
+    }
+    const status = await workBuddyWebStatus(deps({ pool: pool as never }), 'cn')
+    if (status.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    const row = status.pool?.accounts.find(account => account.accountId === 'aaa')
+    expect(row?.credits).toBe(106)
+    expect(row?.creditPackages).toBeUndefined()
+  })
+
+  it('normalizes the upstream unnamed package sentinel to an empty name', async () => {
+    const expiresAtMs = Date.now() + 5 * 86_400_000
+    const pool = {
+      preferences: () => ({ enabled: true, targetModelId: '', memberAccountIds: ['aaa'], orderAccountIds: [] }),
+      members: async () => [{
+        account: { id: 'aaa', accountName: 'Alpha' },
+        credits: {
+          total: 10,
+          expiringSoon: 0,
+          packages: [{ packageName: '(unnamed)', remain: 10, size: 10, monthly: false, expiresAtMs }],
+        },
+      }],
+      catalog: () => [],
+    }
+    const status = await workBuddyWebStatus(deps({ pool: pool as never }), 'cn')
+    if (status.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    const row = status.pool?.accounts.find(account => account.accountId === 'aaa')
+    expect(row?.creditPackages).toEqual([
+      { packageName: '', remain: 10, size: 10, monthly: false, expiresAtMs },
+    ])
+  })
+
   it('reports signed-out with an empty list when no credential file exists at all', async () => {
     const status = await workBuddyWebStatus(deps({
       store: () => ({

@@ -1976,7 +1976,10 @@ async function workBuddyWebPool(
       || detailedPackages.length !== allPackages.length
       ? undefined
       : detailedPackages.map(pack => ({
-          packageName: pack.packageName,
+          // The upstream's missing-name sentinel is English and would leak
+          // into the localized dialog unchanged. Normalize it to the empty
+          // name so the client can render its translated placeholder.
+          packageName: pack.packageName === '(unnamed)' ? '' : pack.packageName,
           remain: pack.remain,
           size: pack.size,
           monthly: pack.monthly,
