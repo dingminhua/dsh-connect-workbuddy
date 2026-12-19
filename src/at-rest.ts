@@ -175,6 +175,24 @@ export function isEncryptedFieldWrapper(value: unknown): value is WorkBuddyEncry
 }
 
 /**
+ * The key id carried by an encrypted field envelope, when it is readable.
+ * A mismatch with the currently cached key is the signal that the desktop app
+ * rotated its build-time key (usually during an upgrade), not that the file is
+ * corrupt. Keeping this read separate lets the auth probe retry with a fresh
+ * key without spawning the desktop app for every malformed envelope.
+ */
+export function encryptedFieldKeyId(field: WorkBuddyEncryptedField): string | undefined {
+  try {
+    const envelope = JSON.parse(Buffer.from(field.envelope, 'base64').toString('utf8')) as unknown
+    if (typeof envelope !== 'object' || envelope === null || Array.isArray(envelope)) return undefined
+    const keyId = (envelope as Record<string, unknown>)['keyId']
+    return typeof keyId === 'string' ? keyId : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * The at-rest key id for a derived 32-byte key: the first 16 hex characters of
  * its SHA-256. This is what the envelope's `keyId` is checked against, so a
  * mismatched key fails loudly instead of returning garbage.
@@ -840,6 +858,7 @@ export function atRestSpawnEnv(executable: string, host: HostEnvironment): NodeJ
 /** Process-lifetime cache of the derived key; never persisted. */
 let cachedKey: Buffer | undefined
 let inflightKey: Promise<Buffer | undefined> | undefined
+let cacheGeneration = 0
 /**
  * When the last FAILED lookup finished, epoch ms; 0 means "no recent failure".
  *
@@ -905,10 +924,11 @@ function discoverAppExecutable(): string | undefined {
  * (app not installed, an older build without the native module, or a future
  * build that rotates the payload).
  *
- * Both outcomes are cached: a success for the process lifetime (the app is
- * spawned at most once), a failure for {@link AT_REST_KEY_FAILURE_TTL_MS}. The
- * failure TTL is what keeps a machine WITHOUT the app from paying the
- * synchronous registry probe on every credential file — see {@link failedKeyAtMs}.
+ * Both outcomes are cached: a success until an envelope key-id mismatch proves
+ * that the desktop app rotated its build-time key, a failure for
+ * {@link AT_REST_KEY_FAILURE_TTL_MS}. The failure TTL is what keeps a machine
+ * WITHOUT the app from paying the synchronous registry probe on every
+ * credential file — see {@link failedKeyAtMs}.
  */
 export function readAtRestKey(): Promise<Buffer | undefined> {
   if (cachedKey !== undefined) return Promise.resolve(cachedKey)
@@ -916,14 +936,17 @@ export function readAtRestKey(): Promise<Buffer | undefined> {
   if (failedKeyAtMs !== 0 && Date.now() - failedKeyAtMs < AT_REST_KEY_FAILURE_TTL_MS) {
     return Promise.resolve(undefined)
   }
+  const generation = cacheGeneration
   inflightKey = (async (): Promise<Buffer | undefined> => {
     const executable = discoverAppExecutable()
     if (executable === undefined) return undefined
     const payload = await fetchAtRestKeyPayload(executable)
     return deriveAtRestKey(payload)
   })().then(key => {
-    cachedKey = key
-    failedKeyAtMs = key === undefined ? Date.now() : 0
+    if (generation === cacheGeneration) {
+      cachedKey = key
+      failedKeyAtMs = key === undefined ? Date.now() : 0
+    }
     return key
   }, (error: unknown) => {
     // A THROWN failure is cached on the same terms as an empty answer: the app
@@ -932,16 +955,17 @@ export function readAtRestKey(): Promise<Buffer | undefined> {
     // still rethrown, so the caller's `encrypted` diagnosis keeps its message;
     // the next caller inside the window gets `undefined` (the same diagnosis,
     // minus the app's own wording).
-    failedKeyAtMs = Date.now()
+    if (generation === cacheGeneration) failedKeyAtMs = Date.now()
     throw error
   }).finally(() => {
-    inflightKey = undefined
+    if (generation === cacheGeneration) inflightKey = undefined
   })
   return inflightKey
 }
 
-/** Drop the cached key; tests and diagnostics only. */
+/** Drop the cached key after an envelope key-id mismatch, or in tests. */
 export function clearAtRestKeyCache(): void {
+  cacheGeneration += 1
   cachedKey = undefined
   inflightKey = undefined
   failedKeyAtMs = 0
