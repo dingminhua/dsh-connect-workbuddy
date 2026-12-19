@@ -1018,6 +1018,19 @@ export async function writeRegionVideoToolEnabled(
   }, { videoToolEnabled: enabled })
 }
 
+/** Persist one region's credit-ledger opt-in, verifying it landed. */
+export async function writeRegionCreditLedger(
+  scope: WorkBuddyAccountScope,
+  region: WorkBuddyWebRegion,
+  enabled: boolean,
+  slot: Record<string, unknown>,
+): Promise<void> {
+  await writeField(scope, 'regions', region, slot, readBack => {
+    const stored = readBack as Record<string, unknown> | null | undefined
+    return stored !== null && stored !== undefined && stored['creditLedger'] === enabled
+  })
+}
+
 /**
  * Pin (or clear) one region's video model for ONE mode tag, verifying it landed.
  *

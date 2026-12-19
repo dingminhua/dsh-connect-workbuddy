@@ -186,6 +186,9 @@ import {
 } from './auto-checkin.ts'
 import type { AutoCheckinState } from './auto-checkin.ts'
 import { readAutoCheckinState, writeAutoCheckinState } from './auto-checkin-store.ts'
+import { localDay, pruneLedgerFiles, readLedger, writeLedgerDay } from './ledger-store.ts'
+import type { LedgerDay } from './ledger-store.ts'
+import { buildRows, summarize } from './ledger-stats.ts'
 import { doneTodayMap, isDoneToday, markDoneToday } from './daily-done-store.ts'
 import { activateGrowth } from './growth-acp.ts'
 import {
@@ -502,6 +505,15 @@ export interface WorkBuddyRegionState {
    * install the whole roster qualifies and the number means nothing.
    */
   showNewModelsInMainUi?: boolean
+  /**
+   * Whether the local credit ledger records daily snapshots (opt-IN).
+   *
+   * Absent means OFF: writing a ledger is a new local side effect, and a config
+   * that predates this switch must keep behaving exactly as before (no file is
+   * created). Only an explicit `true` starts recording. The statistics tab
+   * stays readable either way — it is a READ of whatever is already on disk.
+   */
+  creditLedger?: boolean
   /**
    * Whether the model may call the image-generation tool here (opt-IN).
    *
@@ -1257,6 +1269,17 @@ const regionStateConfig = z.object({
     'Show the "· N 新模型" segment (and the per-row "新" mark) in the composer. '
     + '"New" means first seen BY THIS MACHINE, not newly listed upstream — on a fresh '
     + 'install that is the whole roster. Off by default.',
+  ),
+  /**
+   * Opt-IN, absent/false writes no ledger file. See `WorkBuddyRegionState.creditLedger`.
+   */
+  creditLedger: z.boolean().default(false).description(
+    'Record a local daily credit snapshot for this region (opt-in, off by default). '
+    + 'Read-only statistics; no nickname, uid, token or upstream response is stored. '
+    + 'A one-way hashed account id (24 hex chars, the same id used for credential files) '
+    + 'is used ONLY in the local file name to keep accounts separate — never in the file. '
+    + 'Kept for at most 60 days in '
+    + '$DSH_HOME/.workbuddy-ledger.<region>.<hashed-account-id>.json.',
   ),
   creditPosition: z.union([z.const('composer'), z.const('stats')]).default('composer').description('Where the credit readout sits: "composer" = the composer tool row (default), "stats" = the ambient row below the composer card, next to the shell\'s own token pills. Choose "stats" if another plugin occupies the composer row.'),
   lastCatalog: z.array(modelConfig).default([]),
@@ -3833,6 +3856,21 @@ export function apply(ctx: Context, config: Config): void {
       }
       return out
     },
+    /**
+     * Local credit ledger, read by the statistics tab. `recordLedger` writes one
+     * snapshot per local day from figures the usage route ALREADY fetched — never
+     * an extra upstream request, and never from this read-only route.
+     */
+    // PR #448: key by the hashed accountId so switching accounts cannot mix
+    // their daily snapshots. The id is a 24-hex hash (never a name/uin/token).
+    readLedger: (region, accountId) => readLedger(region, accountId),
+    // Opt-IN: a config predating `creditLedger` must write no file at all. The
+    // gate lives HERE (the host assembly) rather than in web-status: the card
+    // keeps calling the same dep, and a build without ledger support stays
+    // untouched. The read side is NOT gated — already-recorded days stay visible.
+    recordLedger: (region, accountId, snapshot) => regionStateOf(current(), region).creditLedger === true
+      ? writeLedgerDay(region, accountId, snapshot)
+      : Promise.resolve(),
     displayModels: region => displayModels(current(), region),
     // Issue #320: the running per-turn credit total for this region.
     turnCredits: region => turnCreditsByRegion[region],
@@ -3974,6 +4012,11 @@ export function apply(ctx: Context, config: Config): void {
     imageToolEnabled: region => regionStateOf(current(), region).imageToolEnabled === true,
     /** Whether the model may call the video tool here. Same opt-IN read as above. */
     videoToolEnabled: region => regionStateOf(current(), region).videoToolEnabled === true,
+    /**
+     * Whether the credit ledger is on here, for the statistics tab's switch.
+     * Same opt-IN read: `=== true`, so a config predating the field stays OFF.
+     */
+    creditLedgerEnabled: region => regionStateOf(current(), region).creditLedger === true,
     /**
      * The video model pinned per tag in this region, for the card's per-mode
      * picker. Read from the committed value like the switches above: the picker
@@ -6294,6 +6337,12 @@ export function apply(ctx: Context, config: Config): void {
 
   // Initial wiring: selections, per-region catalogs from the saved state.
   applySelection(config)
+
+  // Sweep stale per-account ledger files once at startup (#448 re-review #4).
+  // `pruneLedgerDays` only runs on write, so an account that was deleted or went
+  // idle left its file on disk forever; this anchors the 60-day retention to
+  // TODAY across all files. Fire-and-forget: never blocks plugin load, never throws.
+  void pruneLedgerFiles()
 
   // Attribute the legacy single-account selection to its own region once the
   // local scan can tell which one that is, then re-apply. Until this resolves
