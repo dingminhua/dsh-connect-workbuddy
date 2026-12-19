@@ -19,6 +19,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { preferredAccountName } from './auth.ts'
@@ -171,7 +172,13 @@ function snapshotOf(
   // PR #448 re-review #3: keep each monthly package with its cycle point and
   // capacity. A single `freeRemain` sum lets one pack's refresh be masked by
   // another's consumption; per-package rows let the reducer tell them apart.
+  // The name is hashed into a stable identity — two packs sharing a cycle and
+  // size but with different names must stay separate rows. Only the hash is
+  // persisted: the raw (mojibaked) upstream name is never written to disk.
   const monthlyRows = monthly.map(p => ({
+    ...p.packageName === undefined || p.packageName === '' ? {} : {
+      id: createHash('sha256').update(p.packageName).digest('hex').slice(0, 12),
+    },
     cycleRefreshMs: typeof p.cycleRefreshMs === 'number' ? p.cycleRefreshMs : 0,
     remain: Number(p.remain.toFixed(2)),
     size: Number(p.size.toFixed(2)),
@@ -1830,6 +1837,10 @@ export async function workBuddyWebStatus(
     imageToolEnabled,
     videoToolEnabled,
     creditLedgerEnabled,
+    // The hashed id of the credential whose credits THIS answer reports — the
+    // one the ledger snapshot is filed under below. Sent back on the ledger GET
+    // so that route can read only this account without a side-effecting lookup.
+    creditLedgerAccountId: workbuddyAccountId(credential),
     preferredVideoModels,
     preferredImageModel,
     cliBridgeEnabled,
@@ -2410,17 +2421,17 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       const detail = fastDetailOf(req.url ?? '') ? 'fast' : 'full'
       json(res, 200, await workBuddyWebStatus(deps, region, { detail }))
     })
-    endpointRegion({ path: WORKBUDDY_LEDGER_PATH, method: 'GET' }, async (_req, res, region) => {
-      // Read-only by construction: this route never calls the upstream and never
-      // writes. The Host writes ONE snapshot per local day from the usage route.
-      // A Host without ledger support answers an empty document rather than 503,
-      // so an older build degrades to "no snapshots yet" in the statistics tab.
-      // PR #448: read the CURRENT account's ledger, not a shared per-region
-      // file — otherwise switching accounts shows the previous account's
-      // balance as if it were the new one's. `currentAccountId` already applies
-      // the same pool selection the request path uses. Without the dep (older
-      // bundle) we degrade to an empty document, same as a Host without ledger.
-      const accountId = await deps.pool?.currentAccountId?.(region)
+    endpointRegion({ path: WORKBUDDY_LEDGER_PATH, method: 'GET' }, async (req, res, region) => {
+      // Read-only by construction: unlike `currentAccountId()` this route never
+      // applies pool selection (which fetches credits and writes pool snapshots)
+      // and never scans or syncs the vault. The usage document carries back the
+      // hashed id of the account whose credits it just filed; the panel sends
+      // that id on this GET. We only FORMAT-CHECK it (which also blocks path
+      // traversal) and read that one account's file. A missing/invalid id or a
+      // Host without ledger support degrades to an empty document — the same
+      // "no snapshots yet" the statistics tab already shows on an older build.
+      const requested = poolAccountIdOf(req.url ?? '')
+      const accountId = isVaultAccountId(requested) ? requested : undefined
       const days = deps.readLedger === undefined || accountId === undefined
         ? []
         : await deps.readLedger(region, accountId)

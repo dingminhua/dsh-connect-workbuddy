@@ -124,6 +124,23 @@ describe('earnedOn', () => {
     expect(earnedOn(curr, prev)).toBe(200)
   })
 
+  it('counts a same-count replacement whose size grew at one expiry (PR #448 re-review #2)', () => {
+    // Reviewer's counterexample: yesterday ONE package of size/remain 100 at
+    // expiry X, today ONE package of size/remain 200 at the SAME expiry. The
+    // old `addedCount = 1 - 1 = 0` guard swallowed the replacement entirely —
+    // earned 0 / spent 0. Identity is (expiry, size), so the 200-pack is new
+    // and worth its full capacity.
+    const prev = day({
+      day: '2026-11-24', total: 100,
+      expiries: [{ remain: 100, expiresAtMs: FUTURE, size: 100 }],
+    })
+    const curr = day({
+      day: '2026-11-25', total: 200,
+      expiries: [{ remain: 200, expiresAtMs: FUTURE, size: 200 }],
+    })
+    expect(earnedOn(curr, prev)).toBe(200)
+  })
+
   it('counts the monthly experience pack refresh as income', () => {
     // 12-01 bug: the monthly pack has no expiresAtMs, so it is not in the
     // expiries list. Its freeRemain jumps 0 -> 500 on the 1st; missing that
@@ -201,6 +218,22 @@ describe('expiredOn', () => {
     expect(expiredOn(curr, prev)).toBe(100)
   })
 
+  it('counts a replaced package whose size changed at the same expiry (PR #448 re-review #2)', () => {
+    // The counterpart of the earned case: the old 200-pack is GONE (replaced by
+    // a 100-pack at the same expiry), its expiry already passed, so it expired
+    // and must be valued at its own remain. The old single-expiry bucket saw
+    // count 1 → 1 and skipped the guard.
+    const prev = day({
+      day: '2026-12-10', total: 200,
+      expiries: [{ remain: 200, expiresAtMs: EXPIRED, size: 200 }],
+    })
+    const curr = day({
+      day: '2026-12-11', total: 100,
+      expiries: [{ remain: 100, expiresAtMs: EXPIRED, size: 100 }],
+    })
+    expect(expiredOn(curr, prev)).toBe(200)
+  })
+
   it('does NOT count an expired bucket that still holds a positive balance as vanished', () => {
     // Consumption after expiry but before the package is cleared still leaves
     // credits on the table; they are spent, not lost wholesale.
@@ -246,6 +279,29 @@ describe('refreshOn', () => {
       monthly: [{ cycleRefreshMs: 1, remain: 500, size: 500 }],
     })
     expect(refreshOn(curr, prev)).toBe(0)
+  })
+
+  it('separates two same-cycle same-size packs by name hash (PR #448 re-review #3)', () => {
+    // Reviewer's counterexample: packs A and B share cycle 1 and size 500.
+    // remain [500,0] → [0,500]: A was consumed to zero, B refreshed to full.
+    // Without the name hash both collapse into one bucket whose sum is 500 in
+    // both days, so refresh was reported as 0. Distinct ids keep B's +500.
+    const prev = day({
+      day: '2026-11-30', total: 500,
+      monthly: [
+        { id: 'aaa111', cycleRefreshMs: 1, remain: 500, size: 500 },
+        { id: 'bbb222', cycleRefreshMs: 1, remain: 0, size: 500 },
+      ],
+    })
+    const curr = day({
+      day: '2026-12-01', total: 500,
+      monthly: [
+        { id: 'aaa111', cycleRefreshMs: 1, remain: 0, size: 500 },
+        { id: 'bbb222', cycleRefreshMs: 1, remain: 500, size: 500 },
+      ],
+    })
+    expect(refreshOn(curr, prev)).toBe(500)
+    expect(earnedOn(curr, prev)).toBe(500)
   })
 
   it('falls back to the freeRemain difference for files without per-package rows', () => {

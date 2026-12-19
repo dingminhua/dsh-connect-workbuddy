@@ -93,27 +93,39 @@ interface LedgerPackage {
  * Packages grouped by expiry instant as a MULTISET.
  *
  * The expiry instant is the package's identity: consuming a package shrinks its
- * `remain` but keeps the expiry, so it stays the SAME package. Two genuinely
- * different packages can share an expiry — keeping them as an ordered list
- * (not overwriting a single Map slot) is what stops one of them from silently
- * disappearing (#448).
+ * `remain`, keeps the expiry AND — when reported — the capacity. A package
+ * whose EXPLICIT size changes is a DIFFERENT package even at the same expiry
+ * (reviewer's #2 counterexample: 100 → 200 at one expiry). The key therefore
+ * pairs expiry with size. Rows WITHOUT a size keep the legacy single-expiry
+ * behavior: `remain` is not a stable identity (consumption changes it), so it
+ * must never split one package into two buckets. An ordered list of `remain`
+ * values per bucket handles two genuine packages sharing the same identity.
  */
 interface PackageBucket {
   expiry: number
+  size: number
   items: LedgerPackage[]
 }
 
-function packageBuckets(expiries: readonly LedgerExpiry[] | undefined): Map<number, PackageBucket> {
-  const map = new Map<number, PackageBucket>()
+function packageBuckets(expiries: readonly LedgerExpiry[] | undefined): Map<string, PackageBucket> {
+  const map = new Map<string, PackageBucket>()
   for (const entry of expiries ?? []) {
-    let bucket = map.get(entry.expiresAtMs)
+    // Stable identity = (expiry, EXPLICIT capacity). `remain` is deliberately
+    // excluded: consumption changes it without changing the package. A row
+    // with no size keeps a single shared bucket per expiry (legacy files).
+    const explicitSize = entry.size === undefined ? undefined : round2(entry.size)
+    const size = explicitSize ?? round2(entry.remain)
+    const key = explicitSize === undefined
+      ? `${entry.expiresAtMs}:no-size`
+      : `${entry.expiresAtMs}:size:${explicitSize}`
+    let bucket = map.get(key)
     if (bucket === undefined) {
-      bucket = { expiry: entry.expiresAtMs, items: [] }
-      map.set(entry.expiresAtMs, bucket)
+      bucket = { expiry: entry.expiresAtMs, size, items: [] }
+      map.set(key, bucket)
     }
     bucket.items.push({
       remain: round2(entry.remain),
-      size: round2(entry.size ?? entry.remain),
+      size,
     })
   }
   return map
@@ -139,7 +151,15 @@ function multisetAdded(base: readonly number[], items: readonly number[]): numbe
   return added
 }
 
-/** Monthly packages grouped by their cycle identity (one pack per cycle). */
+/**
+ * Monthly packages grouped by stable identity: name hash + cycle point + size.
+ *
+ * The name hash is what separates two packs that share BOTH a cycle point and
+ * a capacity (reviewer's #3 counterexample: remain [500,0] → [0,500] at one
+ * cycle with equal size used to collapse into one bucket whose sum never
+ * changed, so refresh was reported as 0). Older files without a hash fall back
+ * to `${cycle}:${size}` — the best available identity, unchanged from before.
+ */
 interface MonthlyCycle {
   sum: number
   size: number
@@ -148,9 +168,10 @@ interface MonthlyCycle {
 function monthlyCycles(rows: readonly LedgerMonthly[] | undefined): Map<string, MonthlyCycle> {
   const map = new Map<string, MonthlyCycle>()
   for (const row of rows ?? []) {
-    // The cycle point is the pack's identity; size breaks ties between packs
-    // that happen to share it (e.g. two packs with no reported refresh point).
-    const key = `${row.cycleRefreshMs}:${row.size}`
+    // Identity = (name hash, cycle point, size). `remain` is excluded: it is a
+    // stock that consumption changes, not an identity. A row with no hash keeps
+    // the legacy cycle+size bucket so old files still reduce identically.
+    const key = `${row.id ?? 'noid'}:${row.cycleRefreshMs}:${row.size}`
     let cycle = map.get(key)
     if (cycle === undefined) {
       cycle = { sum: 0, size: 0 }
@@ -207,9 +228,9 @@ export function refreshOn(day: LedgerDay, prev: LedgerDay | undefined): number {
  * spent, two numbers that were both wrong.
  *
  * New packages are valued at their FULL `size`. A consumed package keeps its
- * expiry, so the count guard makes sure a shrinking balance never counts as a
- * new package; the multiset difference then identifies WHICH packages are new
- * even when several share one expiry.
+ * expiry and capacity, so the (expiry, size) bucket makes sure a shrinking
+ * balance never counts as a new package; the count difference then identifies
+ * HOW MANY packages are new even when several share one identity.
  */
 export function earnedOn(day: LedgerDay, prev: LedgerDay | undefined): number {
   if (prev === undefined) return 0
@@ -219,11 +240,14 @@ export function earnedOn(day: LedgerDay, prev: LedgerDay | undefined): number {
   }
   const prevBuckets = packageBuckets(prev.expiries)
   let earned = refresh
-  for (const bucket of packageBuckets(day.expiries).values()) {
-    const before = prevBuckets.get(bucket.expiry)
+  for (const [key, bucket] of packageBuckets(day.expiries)) {
+    const before = prevBuckets.get(key)
     const addedCount = bucket.items.length - (before?.items.length ?? 0)
     if (addedCount <= 0) continue
     // Which of today's packages are new: match by capacity, not by average.
+    // Within a size-keyed bucket every item has the same capacity; in a legacy
+    // no-size bucket the multiset still tells a genuinely new pack (size=remain
+    // on first sight) from one that merely shrank.
     const addedSizes = multisetAdded(
       before?.items.map(item => item.size) ?? [],
       bucket.items.map(item => item.size),
@@ -241,24 +265,26 @@ export function earnedOn(day: LedgerDay, prev: LedgerDay | undefined): number {
  * list tells them apart — a package that is GONE and whose expiry has passed
  * expired; one that is gone but still has time left was consumed.
  *
- * The vanished packages are picked by a multiset difference on `remain`, so a
- * bucket holding 100+50 that drops to just 50 loses 100 (not the average 75).
- * A package that is still listed with a zero balance and a passed expiry also
- * counts: the upstream keeps exhausted packages around, so "still listed" does
- * not mean "still alive".
+ * Buckets are keyed by (expiry, capacity), so a same-expiry package whose size
+ * changed is a DIFFERENT bucket: the old one vanished and the count guard below
+ * sees a drop. The vanished packages are picked by a multiset difference on
+ * `remain`, so a bucket holding 100+50 that drops to just 50 loses 100 (not the
+ * average 75). A package still listed with a zero balance and a passed expiry
+ * also counts: the upstream keeps exhausted packages around, so "still listed"
+ * does not mean "still alive".
  */
 export function expiredOn(day: LedgerDay, prev: LedgerDay | undefined): number {
   if (prev === undefined || prev.expiries === undefined || day.expiries === undefined) return 0
   const curr = packageBuckets(day.expiries)
   let expired = 0
-  for (const [expiry, before] of packageBuckets(prev.expiries)) {
-    const now = curr.get(expiry)
+  for (const [key, before] of packageBuckets(prev.expiries)) {
+    const now = curr.get(key)
     const beforeRemains = before.items.map(item => item.remain)
     const nowRemains = now?.items.map(item => item.remain) ?? []
     // The packages in `before` that no longer appear in `now`, valued at their
     // own balance. Exact multiset matching keeps a heterogeneous bucket honest.
     const removed = multisetAdded(nowRemains, beforeRemains)
-    if (expiry > day.atMs) continue
+    if (before.expiry > day.atMs) continue
     // Same number of packages with a positive balance left: this is consumption
     // inside the bucket, not an expiry (a partial spend before expiry).
     const countDropped = (now?.items.length ?? 0) < before.items.length

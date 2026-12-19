@@ -307,6 +307,8 @@ export interface WorkBuddyLedgerMonthly {
   cycleRefreshMs: number
   remain: number
   size: number
+  /** Stable hash of the package name; distinguishes same-cycle same-size packs. */
+  id?: string
 }
 
 /** One row the statistics panel renders. */
@@ -1934,6 +1936,14 @@ export type WorkBuddyWebUsage =
     videoToolEnabled?: boolean
     /** Whether the Host records the credit ledger here (opt-in); absent is OFF. */
     creditLedgerEnabled?: boolean
+    /**
+     * Hashed id of the credential whose credits THIS document reports — the very
+     * same `workbuddyAccountId` the Host files the ledger snapshot under. The
+     * statistics panel sends it back on the ledger GET so that route can stay a
+     * pure read (no pool scan, no vault sync, no upstream call). A 24-hex hash,
+     * never a name/uin/token; absent on a Host built before this field.
+     */
+    creditLedgerAccountId?: string
     /**
      * The video model pinned per tag here; see the signed-out variant for why
      * this travels on the Host's answer instead of the browser mirror.

@@ -32,7 +32,7 @@
  * @module dsh-connect-workbuddy/ledger-store
  */
 
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 // Host-first with a local fallback; see `src/host-peers.ts` and issue #47.
 import { resolveDshHome, withFileLock, writeFileAtomic } from './host-peers.ts'
@@ -148,6 +148,13 @@ export interface LedgerMonthly {
   remain: number
   /** The package's full capacity, used to value a freshly refreshed cycle. */
   size: number
+  /**
+   * Stable, irreversible identity of the package (hash of the upstream name).
+   * Distinguishes two packages that share a cycle point AND a capacity —
+   * without it their balances are summed and one package's refresh is hidden
+   * by another's consumption (PR #448 re-review #3). Absent in older files.
+   */
+  id?: string
 }
 
 /** The document actually written to disk. */
@@ -239,6 +246,7 @@ export function normalized(day: LedgerDay): LedgerDay {
           cycleRefreshMs: m.cycleRefreshMs,
           remain: roundCredits(m.remain),
           size: roundCredits(m.size),
+          ...m.id === undefined || typeof m.id !== 'string' ? {} : { id: m.id },
         }))
         .sort((a, b) => a.cycleRefreshMs - b.cycleRefreshMs),
     },
@@ -327,4 +335,65 @@ export async function writeLedgerDay(region: WorkBuddyRegion, accountId: string,
     // Deliberately swallowed; see the module note. A ledger write must never
     // take down a chat request or a card refresh.
   }
+}
+
+/**
+ * Remove ledger files that have gone stale across ALL accounts (#448 re-review #4).
+ *
+ * `pruneLedgerDays` only runs on write, so a file belonging to an account that
+ * was deleted or simply stopped being used is never written again — its days
+ * would sit on disk forever, contradicting PRIVACY.md's "at most 60 days".
+ * This sweep runs at startup (see `index.ts`) over every
+ * `.workbuddy-ledger.<region>.<accountId>.json` file:
+ *   - a file whose newest day is older than the retention window is DELETED;
+ *   - one with a mix of old and current days is rewritten with only the rows
+ *     still inside the window.
+ *
+ * The cutoff is anchored to TODAY (`nowMs`), not to the file's own newest day —
+ * anchoring to the file's newest day is exactly why an idle file never expired.
+ * Only files matching the strict naming pattern are touched; unrelated files in
+ * `$DSH_HOME` are left alone. Never throws. Returns the number of files deleted.
+ */
+export async function pruneLedgerFiles(nowMs: number = Date.now()): Promise<number> {
+  const home = resolveDshHome()
+  // Strict: `.workbuddy-ledger.<region>.<24-hex id>.json`, region ∈ {cn, global}.
+  // The `unknown` bucket is included so a malformed-id file cannot linger.
+  const filePattern = new RegExp(`^\\${LEDGER_PREFIX}\\.(cn|global)\\.([0-9a-f]{24}|unknown)\\.json$`)
+  const cutoff = localDay(nowMs - (LEDGER_MAX_DAYS - 1) * 86_400_000)
+  let deleted = 0
+  let names: string[]
+  try {
+    names = await readdir(home)
+  } catch {
+    return 0
+  }
+  for (const name of names) {
+    if (!filePattern.test(name)) continue
+    const path = join(home, name)
+    try {
+      const raw = await readFile(path, 'utf8')
+      const parsed = JSON.parse(raw) as Partial<LedgerDocument>
+      if (parsed?.version !== STORE_FORMAT_VERSION || !Array.isArray(parsed.days)) continue
+      const days = parsed.days.filter(isDay)
+      const kept = days.filter(entry => entry.day >= cutoff)
+      if (kept.length === 0) {
+        // Entire file is past the window: remove it outright.
+        await unlink(path)
+        deleted += 1
+      } else if (kept.length < days.length) {
+        // Some rows are stale: rewrite without them, under the same lock and
+        // permissions as the write path so a concurrent poll cannot interleave.
+        await withFileLock(path, async () => {
+          const document: LedgerDocument = { version: STORE_FORMAT_VERSION, days: kept }
+          await writeFileAtomic(path, `${JSON.stringify(document, null, 2)}\n`, {
+            mode: 0o600,
+            dirMode: 0o700,
+          })
+        })
+      }
+    } catch {
+      // A single unreadable/malformed file must not abort the whole sweep.
+    }
+  }
+  return deleted
 }

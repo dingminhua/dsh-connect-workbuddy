@@ -8,6 +8,7 @@
  * below pins that boundary.
  */
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -17,6 +18,7 @@ import {
   ledgerStorePath,
   normalized,
   pruneLedgerDays,
+  pruneLedgerFiles,
   readLedger,
   writeLedgerDay,
 } from '../src/ledger-store.ts'
@@ -147,6 +149,58 @@ describe('per-account isolation', () => {
     // It must not address a real account's file, and must not write outside
     // DSH_HOME. Reading a valid account stays empty.
     expect(await readLedger('cn', ACCOUNT)).toEqual([])
+  })
+})
+
+describe('pruneLedgerFiles (cross-file retention, #448 re-review #4)', () => {
+  // A fixed "today" so the test never drifts with the wall clock.
+  const TODAY = Date.UTC(2026, 0, 15, 12)
+  const daysBack = (n: number) => new Date(TODAY - n * 86_400_000).toISOString().slice(0, 10)
+
+  async function writeRawFile(name: string, offsets: number[]): Promise<string> {
+    const path = join(home, name)
+    const days = offsets.map(n => dayOf(daysBack(n)))
+    await writeFile(path, `${JSON.stringify({ version: 1, days })}\n`, 'utf8')
+    return path
+  }
+
+  it('deletes a whole file whose newest day is outside the 60-day window', async () => {
+    // An idle/deleted account is never written again, so pruneLedgerDays never
+    // sees it. Only a startup sweep can remove it — this is the whole point.
+    const stale = await writeRawFile(`.workbuddy-ledger.cn.${ACCOUNT}.json`, [
+      90, 80,
+    ])
+    const deleted = await pruneLedgerFiles(TODAY)
+    expect(deleted).toBe(1)
+    expect(await readFile(stale, 'utf8').catch(() => null)).toBeNull()
+  })
+
+  it('rewrites a file with a mix of stale and current days, keeping only current', async () => {
+    const path = await writeRawFile(`.workbuddy-ledger.global.${OTHER}.json`, [
+      90, 59, 1,
+    ])
+    const deleted = await pruneLedgerFiles(TODAY)
+    expect(deleted).toBe(0)
+    const kept = JSON.parse(await readFile(path, 'utf8')).days as { day: string }[]
+    expect(kept.map(d => d.day)).toEqual([daysBack(59), daysBack(1)])
+  })
+
+  it('leaves a file inside the window untouched and ignores unrelated files', async () => {
+    const name = `.workbuddy-ledger.cn.${ACCOUNT}.json`
+    const path = await writeRawFile(name, [3, 0])
+    const before = await readFile(path, 'utf8')
+    const unrelated = join(home, 'settings.json')
+    await writeFile(unrelated, '{}', 'utf8')
+    const deleted = await pruneLedgerFiles(TODAY)
+    expect(deleted).toBe(0)
+    expect(await readFile(path, 'utf8')).toBe(before)
+    expect(await readFile(unrelated, 'utf8')).toBe('{}')
+  })
+
+  it('does not touch a file with a malformed (non-24-hex) account id in its name', async () => {
+    const path = await writeRawFile('.workbuddy-ledger.cn.short.json', [90])
+    expect(await pruneLedgerFiles(TODAY)).toBe(0)
+    expect(await readFile(path, 'utf8')).toContain(daysBack(90))
   })
 })
 

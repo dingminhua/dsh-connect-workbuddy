@@ -179,7 +179,7 @@ import {
 } from './auto-checkin.ts'
 import type { AutoCheckinState } from './auto-checkin.ts'
 import { readAutoCheckinState, writeAutoCheckinState } from './auto-checkin-store.ts'
-import { localDay, readLedger, writeLedgerDay } from './ledger-store.ts'
+import { localDay, pruneLedgerFiles, readLedger, writeLedgerDay } from './ledger-store.ts'
 import type { LedgerDay } from './ledger-store.ts'
 import { buildRows, summarize } from './ledger-stats.ts'
 import { doneTodayMap, isDoneToday, markDoneToday } from './daily-done-store.ts'
@@ -6279,6 +6279,12 @@ export function apply(ctx: Context, config: Config): void {
 
   // Initial wiring: selections, per-region catalogs from the saved state.
   applySelection(config)
+
+  // Sweep stale per-account ledger files once at startup (#448 re-review #4).
+  // `pruneLedgerDays` only runs on write, so an account that was deleted or went
+  // idle left its file on disk forever; this anchors the 60-day retention to
+  // TODAY across all files. Fire-and-forget: never blocks plugin load, never throws.
+  void pruneLedgerFiles()
 
   // Attribute the legacy single-account selection to its own region once the
   // local scan can tell which one that is, then re-apply. Until this resolves

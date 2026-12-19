@@ -7,6 +7,7 @@ import {
   WORKBUDDY_ACCOUNTS_REFRESH_PATH,
   WORKBUDDY_ACCOUNT_CREDITS_PATH,
   WORKBUDDY_CHECKIN_PATH,
+  WORKBUDDY_LEDGER_PATH,
   WORKBUDDY_MEDIA_MODELS_PATH,
   WORKBUDDY_MODELS_REFRESH_PATH,
   WORKBUDDY_OAUTH_PATH,
@@ -24,6 +25,7 @@ import {
   VIDEO_TAG_TEXT_TO_VIDEO,
 } from '../src/image-gen.ts'
 import type { WorkBuddyCredential } from '../src/auth.ts'
+import { workbuddyAccountId } from '../src/auth.ts'
 import { WorkBuddyCredentialRejectedError } from '../src/upstream.ts'
 import type { WorkBuddyRegion } from '../src/upstream.ts'
 
@@ -212,6 +214,23 @@ describe('workBuddyAccountCredits', () => {
 })
 
 describe('workBuddyWebStatus', () => {
+  it('stamps the signed-in document with the same hashed id the ledger snapshot is filed under (#448 review #1)', async () => {
+    // The statistics panel sends this id back on the ledger GET so that route
+    // can stay a pure read (no pool scan, no vault sync). It MUST equal the id
+    // `recordLedger` files the snapshot under — otherwise the panel reads an
+    // empty ledger — and it MUST be the hash, never a raw uin/uid/nickname.
+    let filed: string | undefined
+    const status = await workBuddyWebStatus(deps({
+      recordLedger: async (_region, accountId) => { filed = accountId },
+    }), 'cn')
+    if (status.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    expect(status.creditLedgerAccountId).toBe(workbuddyAccountId(CREDENTIAL))
+    expect(status.creditLedgerAccountId).toBe(filed)
+    expect(status.creditLedgerAccountId).toMatch(/^[0-9a-f]{24}$/)
+    expect(status.creditLedgerAccountId).not.toContain(CREDENTIAL.uin)
+    expect(status.creditLedgerAccountId).not.toContain(CREDENTIAL.nickname)
+  })
+
   it('reports signed-out with accounts when no credential resolves', async () => {
     const status = await workBuddyWebStatus(deps({
       store: () => ({
@@ -769,6 +788,50 @@ describe('registerWorkBuddyStatusRoute', () => {
     await ctx.fiber.dispose()
     return captured
   }
+
+  it('ledger GET is a pure read: uses the stamped accountId and never calls currentAccountId (#448 review #1)', async () => {
+    // currentAccountId() applies pool selection (which fetches credits and
+    // writes pool snapshots), and a full vault scan may syncVault to disk — a
+    // statistics poll must do neither. The usage answer now stamps the hashed
+    // id; this route only format-checks it and reads that one account's file.
+    const ACCOUNT = 'a'.repeat(24)
+    const currentAccountId = vi.fn(async () => ACCOUNT)
+    const readLedger = vi.fn(async (_region: string, _accountId: string) => [])
+    const captured = await mountRoutes({
+      pool: {
+        preferences: () => ({ enabled: true, targetModelId: '', memberAccountIds: [], orderAccountIds: [] }),
+        members: async () => [],
+        catalog: () => [],
+        currentAccountId,
+      } as never,
+      readLedger: readLedger as never,
+    })
+    const ledger = captured.find(entry => entry.path === WORKBUDDY_LEDGER_PATH)
+    if (ledger === undefined) throw new Error('ledger route was not registered')
+
+    const { res, status, body } = response()
+    await ledger.handler(
+      request('GET', 'http://127.0.0.1', `${WORKBUDDY_LEDGER_PATH}?region=cn&accountId=${ACCOUNT}`),
+      res,
+    )
+    expect(status()).toBe(200)
+    expect(currentAccountId).not.toHaveBeenCalled()
+    expect(readLedger).toHaveBeenCalledWith('cn', ACCOUNT)
+    expect((body() as { days: unknown[] }).days).toEqual([])
+
+    // 缺失 / 非法 / 路径穿越 id 都降级为空文档，既不读账本也不触发有副作用的查找。
+    for (const bad of ['../escape', 'not-hex', '']) {
+      const r2 = response()
+      await ledger.handler(
+        request('GET', 'http://127.0.0.1', `${WORKBUDDY_LEDGER_PATH}?region=cn&accountId=${bad}`),
+        r2.res,
+      )
+      expect(r2.status()).toBe(200)
+      expect((r2.body() as { days: unknown[] }).days).toEqual([])
+    }
+    expect(readLedger).toHaveBeenCalledTimes(1)
+    expect(currentAccountId).not.toHaveBeenCalled()
+  })
 
   it('mounts the usage, account, check-in, benefit, model, probe, speed, pool, save, oauth, and transfer routes', async () => {
     const captured = await mountRoutes()

@@ -27,6 +27,7 @@ import { createElement as h } from 'react'
 import type { ReactElement } from 'react'
 import type { WorkBuddyRegion } from '../upstream.ts'
 import {
+  WORKBUDDY_POOL_ACCOUNT_PARAM,
   WORKBUDDY_LEDGER_PATH,
 } from '../status-paths.ts'
 import type { WorkBuddyLedgerAnswer } from '../status-paths.ts'
@@ -42,6 +43,8 @@ export interface WorkBuddyLedgerPanelProps {
   t: Translate
   /** 全局 fetch 注入进来，便于测试替换。 */
   fetcher: (url: string, init?: RequestInit) => Promise<Response>
+  /** 本次 usage 文档计费账号的 hashed id；Host 据此纯读对应账本，不经有副作用的账号查找。 */
+  accountId?: string
   disabled?: boolean
 }
 
@@ -90,7 +93,7 @@ function SummaryCell(props: { label: string, value: string }): ReactElement {
 }
 
 export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactElement {
-  const { region, t, fetcher } = props
+  const { region, t, fetcher, accountId } = props
   const disabled = props.disabled === true
   /** `undefined` = 还没取回任何数据，和「取回的空账本」严格区分。 */
   const [answer, setAnswer] = useState<WorkBuddyLedgerAnswer | undefined>(undefined)
@@ -104,7 +107,13 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
     setLoading(true)
     setError(undefined)
     try {
-      const url = withWorkBuddyRegion(WORKBUDDY_LEDGER_PATH, region)
+      // PR #448 review #1: send the hashed id the usage answer stamped so the
+      // Host can answer with a pure `readLedger`. Without it (older Host) the
+      // route degrades to an empty document; encoding keeps the query well-formed.
+      const base = withWorkBuddyRegion(WORKBUDDY_LEDGER_PATH, region)
+      const url = accountId === undefined
+        ? base
+        : `${base}&${WORKBUDDY_POOL_ACCOUNT_PARAM}=${encodeURIComponent(accountId)}`
       const response = await fetcher(resolveRequestUrl(url), { signal })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const data: WorkBuddyLedgerAnswer = await response.json() as WorkBuddyLedgerAnswer
@@ -117,7 +126,7 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
     } finally {
       if (mine === generation.current) setLoading(false)
     }
-  }, [fetcher, region])
+  }, [fetcher, region, accountId])
 
   useEffect(() => {
     if (disabled) {
@@ -127,6 +136,9 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
       setAnswer(undefined)
       return undefined
     }
+    // 切区/切账号后先清掉旧答案：usage 文档的 hashed id 变了，在下一份账本回来
+    // 之前旧账号的表格不该继续显示（评审建议项：loading 期间不得短暂显示旧 answer）。
+    setAnswer(undefined)
     const controller = new AbortController()
     void load(controller.signal)
     return () => { controller.abort() }
