@@ -49,6 +49,7 @@ import {
   resolveVersionedWindowsExecutable,
   type HostEnvironment,
 } from './host-environment.ts'
+import { existsSyncNoAsar } from './native-fs.ts'
 
 /**
  * 把一个 Windows 候选路径校正为版本化布局里的真 Electron 本体（issue #355）。
@@ -59,7 +60,7 @@ function correctVersionedExecutable(platform: string, executable: string): strin
   if (platform !== 'win32') return executable
   return resolveVersionedWindowsExecutable(executable, {
     exists: path => {
-      try { return existsSync(path) } catch { return false }
+      try { return existsSyncNoAsar(path) } catch { return false }
     },
     readFile: path => {
       try { return readFileSync(path, 'utf8') } catch { return undefined }
