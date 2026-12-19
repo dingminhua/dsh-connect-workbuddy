@@ -1,6 +1,6 @@
 # Changelog
 
-## 5.41.2 (2026-12-19)
+## Unreleased
 
 ### Fixes
 
