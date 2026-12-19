@@ -135,8 +135,8 @@ describe('issue #429: demoted vault credentials remain recoverable', () => {
     await writeDesktop('same-token', Date.now() + 60_000)
 
     await store.accounts()
-    const rejected = (store as unknown as { edgeRejectedFiles: Set<string> }).edgeRejectedFiles
-    expect(rejected.has(vaultPath)).toBe(true)
+    const rejected = (store as unknown as { edgeRejectedFiles: Map<string, string | null> }).edgeRejectedFiles
+    expect(rejected.get(vaultPath)).toBeNull()
   })
 
   it('does not let a demoted vault fallback override a valid same-account desktop credential', async () => {
@@ -166,14 +166,19 @@ describe('issue #429: chat edge-auth failures notify the demotion observer', () 
       headers: { 'content-type': 'text/html' },
     })))
     const seen: Array<{ filePath?: string, domain?: string, source?: string }> = []
+    const refused: WorkBuddyCredential[] = []
     const client = new WorkBuddyUpstreamClient(undefined, {}, {
-      onGatewayAuth: provenance => seen.push(provenance),
+      onGatewayAuth: (provenance, credential) => {
+        seen.push(provenance)
+        refused.push(credential)
+      },
     })
 
     const result = await client.chatStream(credential, '{}')
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.kind).toBe('gateway_auth')
     expect(seen).toEqual([{ filePath: credential.filePath, domain: credential.domain, source: credential.source, expiresAtMs: credential.expiresAtMs }])
+    expect(refused).toEqual([credential])
   })
 
   it('probeChat reports the same edge-auth provenance once', async () => {
@@ -182,8 +187,12 @@ describe('issue #429: chat edge-auth failures notify the demotion observer', () 
       headers: { 'content-type': 'text/html', 'retry-after': '1' },
     })))
     const seen: Array<{ filePath?: string }> = []
+    const refused: WorkBuddyCredential[] = []
     const client = new WorkBuddyUpstreamClient(undefined, {}, {
-      onGatewayAuth: provenance => seen.push(provenance),
+      onGatewayAuth: (provenance, credential) => {
+        seen.push(provenance)
+        refused.push(credential)
+      },
     })
 
     const result = await client.probeChat(credential, '{}')
@@ -191,6 +200,7 @@ describe('issue #429: chat edge-auth failures notify the demotion observer', () 
     expect(result.status).toBe(401)
     expect(seen).toHaveLength(1)
     expect(seen[0]?.filePath).toBe(credential.filePath)
+    expect(refused).toEqual([credential])
   })
 
   it('probeChat does not demote a business JSON session rejection', async () => {
