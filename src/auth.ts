@@ -1900,7 +1900,7 @@ export class WorkBuddyCredentialStore {
       const credential: WorkBuddyCredential = { ...raw, owner: 'desktop' }
       const id = workbuddyAccountId(credential)
       if (dismissed.has(id)) continue
-      if (this.edgeRejectedFiles.has(file)) {
+      if (this.isEdgeRejected(credential)) {
         // Keep it only as a last resort: the vault may hold a working credential
         // for this same account, and a live file must not permanently shadow it.
         rejectedById.set(id, credential)
@@ -2010,7 +2010,7 @@ export class WorkBuddyCredentialStore {
       // its vault file is gone, but a stale entry can outlive the delete when
       // the write and the delete interleave.
       if (dismissed.has(id)) continue
-      if (this.edgeRejectedFiles.has(entry.credential.filePath)) {
+      if (this.isEdgeRejected(entry.credential)) {
         // A demoted vault-only account used to vanish completely: unlike a
         // desktop candidate, it had no last-resort fallback after this skip.
         // Keep it visible unless the scan already found a working alternative.
@@ -2295,17 +2295,34 @@ export class WorkBuddyCredentialStore {
    */
   private readonly refreshByAccount = new Map<string, Promise<WorkBuddyCredential>>()
   /**
-   * Files rejected by the edge gateway during this process (#404). This is not
-   * a revocation verdict: it only lets another credential for the SAME account
-   * (usually the vault copy) serve instead. If no alternative exists the file
-   * is restored to the scan so the user still sees the informative 401.
+   * Credential CONTENT rejected by the edge gateway during this process (#404),
+   * keyed by the path it was read from. The value is the refused access token
+   * (in memory only, never serialized), or `null` for the legacy path-only
+   * demotion used by callers that have no credential.
+   *
+   * This is not a revocation verdict: it only lets another credential for the
+   * SAME account (usually the vault copy) serve instead. If no alternative
+   * exists the refused credential is restored to the scan so the user still
+   * sees the informative 401. Binding to the token matters because the desktop
+   * app and plugin refreshes rewrite the SAME path: a path-only set kept hiding
+   * the replacement token, so reopening WorkBuddy could not restore service.
    */
-  private readonly edgeRejectedFiles = new Set<string>()
+  private readonly edgeRejectedFiles = new Map<string, string | null>()
 
-  /** Demote one credential file after an edge-auth 401; never revokes the account. */
-  demoteEdgeRejectedFile(filePath: string | undefined): void {
+  /** Whether this exact credential content is still under an edge refusal. */
+  private isEdgeRejected(credential: Pick<WorkBuddyCredential, 'filePath' | 'accessToken'>): boolean {
+    const rejected = this.edgeRejectedFiles.get(credential.filePath)
+    return rejected !== undefined && (rejected === null || rejected === credential.accessToken)
+  }
+
+  /**
+   * Demote one refused credential after an edge-auth 401; never revokes the
+   * account. New content at the same path is not demoted, so an app sign-in or
+   * a successful refresh written there is picked up by the next scan.
+   */
+  demoteEdgeRejectedFile(filePath: string | undefined, rejectedAccessToken?: string): void {
     if (filePath === undefined || filePath === '') return
-    this.edgeRejectedFiles.add(filePath)
+    this.edgeRejectedFiles.set(filePath, rejectedAccessToken ?? null)
     this.invalidateScan()
   }
 

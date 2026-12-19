@@ -2080,10 +2080,14 @@ export function apply(ctx: Context, config: Config): void {
           return ''
         },
         // #404: an edge-auth 401 is not a revocation verdict. Demote only the
-        // rejected file for this process so a same-account vault credential can
-        // serve on the next read; a sole credential remains visible for errors.
-        onGatewayAuth: provenance => {
-          stacks[regionOf(provenance.domain ?? '')]?.store.demoteEdgeRejectedFile(provenance.filePath)
+        // exact credential content that was refused so a same-account vault
+        // copy can serve; once the app or a refresh replaces that file, the new
+        // token must be read instead of being hidden by the old path's 401.
+        onGatewayAuth: (provenance, credential) => {
+          stacks[regionOf(provenance.domain ?? '')]?.store.demoteEdgeRejectedFile(
+            provenance.filePath,
+            credential.accessToken,
+          )
         },
       }
     })(),
