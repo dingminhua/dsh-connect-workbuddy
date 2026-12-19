@@ -2002,8 +2002,9 @@ describe('the credits cell prints the amount, not an expiry date', () => {
     }))
     const row = m.container.querySelectorAll('.dsm-workbuddy-pool-row')[0]
     expect(row?.textContent ?? '').not.toContain('row.poolCreditSoon')
-    const credits = row?.querySelector('.dsm-workbuddy-pool-credits b')
+    const credits = row?.querySelector('.dsm-workbuddy-pool-credits button.dsm-workbuddy-pool-credit-btn')
     expect(credits?.getAttribute('title') ?? '').toContain('row.nextExpiryHint')
+    expect(credits?.getAttribute('title') ?? '').toContain('row.creditDetailHint')
     await m.unmount()
   })
 
@@ -2466,7 +2467,7 @@ describe('the pending check-in hint sits before the credits figure', () => {
     const hint = credits?.querySelector('.dsm-workbuddy-pool-not-checked')
     expect(hint, 'the pending hint must live in the credits cell').not.toBeNull()
     expect(hint?.textContent).toBe('row.poolNotCheckedIn')
-    const figure = credits?.querySelector('b')
+    const figure = credits?.querySelector('button.dsm-workbuddy-pool-credit-btn')
     expect(figure?.textContent, 'the credits figure must still print').toBe('2,573')
     // BEFORE in document order — a CSS `order` or grid placement cannot put a
     // sibling in a different cell ahead of the figure, so this is the real check.

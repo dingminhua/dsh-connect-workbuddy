@@ -428,6 +428,24 @@ export const en = {
   // #352: the hover-only lookup for the next one-off expiry, however far out —
   // a query, not a warning, so it never turns a months-away date into a banner.
   'row.nextExpiryHint': 'Next expiry: {amount} credits on {time}',
+  // Clicking the row's credit figure opens the package breakdown. The copy
+  // names the action, the dialog title and the package rows' own facts; the
+  // packages come from the same balance reading as the figure that was clicked.
+  'row.creditDetailHint': 'View credit packages',
+  'row.creditDetailAria': 'Credit details for {accountName}',
+  'row.creditDetailTriggerAria': 'Credit details for {accountName}, balance {credit}',
+  'row.creditDetailTitle': 'Credit details',
+  'row.creditDetailAccount': 'Account: {accountName}',
+  'row.creditDetailBalance': 'Available credits',
+  'row.creditDetailPackCount': '{count} credit packages',
+  'row.creditDetailPackCountOne': '{count} credit package',
+  'row.creditDetailMonthly': 'Monthly allowance',
+  'row.creditDetailOneOff': 'One-time allowance',
+  'row.creditDetailResets': 'Resets {when}',
+  'row.creditDetailExpires': 'Expires {when}',
+  'row.creditDetailUnnamedPack': 'Credit package',
+  'row.creditDetailEmpty': 'No credit package details are available yet. Refresh and try again.',
+  'row.creditDetailClose': 'Close',
   'row.poolExcludedRateLimited': 'Rate limited',
   'row.poolExcludedExpired': 'Sign-in expired',
   'row.poolExcludedModelBusy': 'Model busy',
@@ -1309,6 +1327,23 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // #352：悬停里查询「最近一笔将要过期的积分有多少、什么时候」，不限 72h；
   // 这是查询、不是警告，所以几个月后的日期也不会变成横幅。
   'row.nextExpiryHint': '最近到期：{amount} 积分 · {time}',
+  // 点行内积分数字打开积分包明细。文案只描述动作、弹窗标题和每个包自己的事实；
+  // 包明细来自与行内合计同一份余额读数，不另发请求。
+  'row.creditDetailHint': '查看积分包明细',
+  'row.creditDetailAria': '{accountName} 的积分详情',
+  'row.creditDetailTriggerAria': '{accountName} 的积分详情，当前积分 {credit}',
+  'row.creditDetailTitle': '积分详情',
+  'row.creditDetailAccount': '账号：{accountName}',
+  'row.creditDetailBalance': '当前积分',
+  'row.creditDetailPackCount': '由 {count} 个积分包组成',
+  'row.creditDetailPackCountOne': '由 {count} 个积分包组成',
+  'row.creditDetailMonthly': '月度额度',
+  'row.creditDetailOneOff': '一次性额度',
+  'row.creditDetailResets': '下次刷新 {when}',
+  'row.creditDetailExpires': '到期 {when}',
+  'row.creditDetailUnnamedPack': '积分包',
+  'row.creditDetailEmpty': '还没有可显示的积分包明细，刷新后再试。',
+  'row.creditDetailClose': '关闭',
   'row.poolExcludedRateLimited': '被限流',
   'row.poolExcludedExpired': '登录已过期',
   'row.poolExcludedModelBusy': '模型繁忙',
