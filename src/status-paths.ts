@@ -258,6 +258,92 @@ export const WORKBUDDY_TRANSFER_PATH = '/plugins/dsh-connect-workbuddy/transfer'
  */
 export const WORKBUDDY_CLI_LIVE_PATH = '/plugins/dsh-connect-workbuddy/cli-live'
 
+/**
+ * Plugin-owned read-only endpoint for the local credit ledger.
+ *
+ * The ledger is written by the Host itself whenever the usage document is read
+ * (one snapshot per local day; see `src/ledger-store.ts`). This route never
+ * touches the upstream and never writes — a panel poll must not cost a request
+ * or grow the ledger.
+ */
+export const WORKBUDDY_LEDGER_PATH = '/plugins/dsh-connect-workbuddy/ledger'
+
+/**
+ * One day's credit snapshot as the browser half renders it.
+ *
+ * Mirrors `LedgerDay` from `src/ledger-store.ts` as a structural type, so this
+ * Node-free module can define the wire shape without importing Node code.
+ */
+export interface WorkBuddyLedgerDay {
+  day: string
+  atMs: number
+  total: number
+  dailyPkgCount: number
+  dailyPkgSum: number
+  mainRemain?: number
+  freeRemain?: number
+  streakDays?: number
+  checkedIn?: boolean
+  benefitsClaimed?: readonly string[]
+  nearestExpiryDays?: number
+  expiries?: readonly WorkBuddyLedgerExpiry[]
+  /** Per-package monthly records; see the host-side `LedgerMonthly`. */
+  monthly?: readonly WorkBuddyLedgerMonthly[]
+}
+
+/** One expiring package: credits still held and its one-off expiry (epoch ms). */
+export interface WorkBuddyLedgerExpiry {
+  remain: number
+  expiresAtMs: number
+  /**
+   * Original capacity, used by the statistics reduction to count a new package
+   * at its FULL value even when part of it was spent before we sampled it.
+   * Absent on rows written before this field existed.
+   */
+  size?: number
+}
+
+/** One monthly/experience package recorded for the statistics panel. */
+export interface WorkBuddyLedgerMonthly {
+  cycleRefreshMs: number
+  remain: number
+  size: number
+  /** Stable hash of the package name; distinguishes same-cycle same-size packs. */
+  id?: string
+}
+
+/** One row the statistics panel renders. */
+export interface WorkBuddyLedgerStatRow {
+  day: string
+  total: number
+  earned: number
+  spent: number
+  expired: number
+  delta: number
+  streakDays?: number
+  checkedIn?: boolean
+  nearestExpiryDays?: number
+}
+
+/** The statistics panel's summary line. */
+export interface WorkBuddyLedgerSummary {
+  days: number
+  firstDay?: string
+  lastDay?: string
+  earnedTotal: number
+  spentTotal: number
+  expiredTotal: number
+  latestTotal: number
+  maxDailySpend: number
+}
+
+/** The ledger endpoint's answer. */
+export interface WorkBuddyLedgerAnswer {
+  days: readonly WorkBuddyLedgerDay[]
+  rows: readonly WorkBuddyLedgerStatRow[]
+  summary: WorkBuddyLedgerSummary
+}
+
 /** The transfer endpoint's steps. */
 export type WorkBuddyTransferAction = 'export' | 'preview' | 'import'
 
@@ -923,6 +1009,16 @@ export function regionVideoToolEnabledOf(value: unknown, region: WorkBuddyWebReg
 }
 
 /**
+ * Whether the Host records the optional credit ledger for one region.
+ *
+ * OPT-IN like `imageToolEnabled`: absent/false reads as OFF, because recording
+ * writes a journal to disk — an older config must not silently start one.
+ */
+export function regionCreditLedgerOf(value: unknown, region: WorkBuddyWebRegion): boolean {
+  return regionSlotOf(value, region)['creditLedger'] === true
+}
+
+/**
  * The video model pinned per tag in one region, or an empty record.
  *
  * A PIN, not an authorisation: reading it grants nothing, and an absent entry
@@ -1170,6 +1266,18 @@ export function nextRegionVideoToolEnabled(
   return nextRegionSlots(regionsMapOf(value), region, {
     ...regionSlotOf(value, region),
     videoToolEnabled: enabled,
+  })
+}
+
+/** Build the next `regions` value for the credit-ledger opt-in (same merge rule). */
+export function nextRegionCreditLedger(
+  value: unknown,
+  region: WorkBuddyWebRegion,
+  enabled: boolean,
+): Record<string, unknown> {
+  return nextRegionSlots(regionsMapOf(value), region, {
+    ...regionSlotOf(value, region),
+    creditLedger: enabled,
   })
 }
 
@@ -1606,6 +1714,12 @@ export type WorkBuddyWebUsage =
      */
     videoToolEnabled?: boolean
     /**
+     * Whether the Host records the credit ledger here (opt-in). Absent is NOT
+     * consent; travels on the Host answer so the statistics switch renders the
+     * committed value, not a stale browser mirror.
+     */
+    creditLedgerEnabled?: boolean
+    /**
      * The video model pinned per tag here (`text-to-video` /
      * `image-to-video`), as a model id from this region's catalog.
      *
@@ -1823,6 +1937,16 @@ export type WorkBuddyWebUsage =
      * Same opt-IN travel semantics as `imageToolEnabled`.
      */
     videoToolEnabled?: boolean
+    /** Whether the Host records the credit ledger here (opt-in); absent is OFF. */
+    creditLedgerEnabled?: boolean
+    /**
+     * Hashed id of the credential whose credits THIS document reports — the very
+     * same `workbuddyAccountId` the Host files the ledger snapshot under. The
+     * statistics panel sends it back on the ledger GET so that route can stay a
+     * pure read (no pool scan, no vault sync, no upstream call). A 24-hex hash,
+     * never a name/uin/token; absent on a Host built before this field.
+     */
+    creditLedgerAccountId?: string
     /**
      * The video model pinned per tag here; see the signed-out variant for why
      * this travels on the Host's answer instead of the browser mirror.

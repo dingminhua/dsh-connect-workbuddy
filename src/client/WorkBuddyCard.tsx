@@ -31,6 +31,7 @@ import { createElement as h } from 'react'
 import type { ErrorInfo, ReactElement, ReactNode } from 'react'
 import {
   nextRegionCnBase,
+  nextRegionCreditLedger,
   nextRegionCreditPosition,
   nextRegionCreditsShown,
   nextRegionNewModelsShown,
@@ -79,7 +80,7 @@ import type {
   WorkBuddyWebSearchPath,
   WorkBuddyWebUsage,
 } from '../status-paths.ts'
-import { channelRejectContinueOf, cliBridgeEffortOf, cliBridgeEnabledOf, cliBridgeModelOf, cliBridgeRegionOrderOf, extraInjectedPrefixesOf, isFileContentionWriteError, sessionTitleOf, sidebarPanelEnabledOf, upstreamSwitchOf, writeAccountSlot, writeCliBridgeEnabled, writeCliBridgeEffort, writeCliBridgeModel, writeCliBridgeRegionOrder, writeRegionCnBase, writeRegionCreditPosition, writeRegionCreditsShown, writeRegionMultiplierRefresh, writeRegionNewModelsShown, writeRegionEnabled, writeRegionImageToolEnabled, writeRegionPreferredImageModel, writeRegionPreferredVideoModels, writeRegionVideoToolEnabled, writeRegionModels, writeSidebarPanelEnabled, webSearchEnabledOf, writeWebSearchEnabled, writePollIntervalMs, pollIntervalMsOf, writeUpstreamSwitch } from './account-selection.ts'
+import { channelRejectContinueOf, cliBridgeEffortOf, cliBridgeEnabledOf, cliBridgeModelOf, cliBridgeRegionOrderOf, extraInjectedPrefixesOf, isFileContentionWriteError, sessionTitleOf, sidebarPanelEnabledOf, upstreamSwitchOf, writeAccountSlot, writeCliBridgeEnabled, writeCliBridgeEffort, writeCliBridgeModel, writeCliBridgeRegionOrder, writeRegionCnBase, writeRegionCreditLedger, writeRegionCreditPosition, writeRegionCreditsShown, writeRegionMultiplierRefresh, writeRegionNewModelsShown, writeRegionEnabled, writeRegionImageToolEnabled, writeRegionPreferredImageModel, writeRegionPreferredVideoModels, writeRegionVideoToolEnabled, writeRegionModels, writeSidebarPanelEnabled, webSearchEnabledOf, writeWebSearchEnabled, writePollIntervalMs, pollIntervalMsOf, writeUpstreamSwitch } from './account-selection.ts'
 import { resolveCnGateway } from '../cn-gateway.ts'
 // The watermark-free model id is shared with the tool on purpose: if the picker
 // and the tool disagreed about which id means "no watermark", the card would
@@ -88,6 +89,7 @@ import { IMAGE_MODEL_NO_WATERMARK } from '../image-gen.ts'
 import { setSidebarPanelWanted } from './panel-switch.ts'
 import { AccountPool } from './AccountPool.tsx'
 import { DeviceSdkPanel } from './DeviceSdkPanel.tsx'
+import { WorkBuddyLedgerPanel } from './WorkBuddyLedgerPanel.tsx'
 import { fetchDeviceSettings, putDeviceMode, putDeviceProfile } from './device-profile.ts'
 import type { WorkBuddyDeviceMode, WorkBuddyDeviceSettings } from './device-profile.ts'
 import { OAuthSignIn } from './OAuthSignIn.tsx'
@@ -113,6 +115,17 @@ import { updateStickyTabs } from './series-layout.ts'
 import { WORKBUDDY_CARD_CSS } from './styles.ts'
 import { searchReasonLabel, searchedView, signedOutNotice, signedOutText } from './searched-paths.ts'
 import type { Translate } from './searched-paths.ts'
+
+/**
+ * #448 第四轮 review #4：统计面板的 fetcher 必须是稳定引用。
+ *
+ * WorkBuddyLedgerPanel 的 `load` useCallback 把 fetcher 列进依赖，effect 又依赖
+ * load。若在 JSX 里写 `fetcher={(url, init) => fetch(url, init)}`，父组件每次
+ * render 都会造一个新函数 → 面板把上一次请求 abort、清空数据、重新 GET。
+ * 模块级单例让引用恒定；`fetch` 仍在调用时才解析全局，测试用 stubGlobal 注入
+ * 的 fetch 依然生效。
+ */
+const ledgerFetcher = (url: string, init?: RequestInit): Promise<Response> => fetch(url, init)
 
 /** Localized copy injected by the browser-plugin registration. */
 export interface WorkBuddyCardInjected {
@@ -766,7 +779,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    * bar, where every added control competes with the account table for the same
    * screen.
    */
-  const [panel, setPanel] = useState<'accounts' | 'models' | 'capabilities' | 'diag' | 'sdk'>('accounts')
+  const [panel, setPanel] = useState<'accounts' | 'models' | 'capabilities' | 'diag' | 'ledger' | 'sdk'>('accounts')
   const [busy, setBusy] = useState(false)
   const [settingsRevision, setSettingsRevision] = useState(0)
   /** Per-region unsaved model edits; a draft on one tab is never dropped by
@@ -1435,6 +1448,19 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
   }
 
   /**
+   * Whether the Host records the credit ledger in this region. Same read
+   * preference as the other opt-ins, but with a stricter absent rule: ONLY an
+   * explicit `true` from the Host turns the ledger on. Unlike switches whose
+   * browser mirror is authoritative on affected deployments, this statistic is
+   * a privacy opt-in — a stale mirror or an older Host that cannot answer must
+   * never briefly show a ledger the user turned off (absent = OFF).
+   */
+  const creditLedgerOn = (item: WorkBuddyWebRegion): boolean => {
+    const usage = statusByRegion[item] as { creditLedgerEnabled?: unknown } | undefined
+    return usage?.creditLedgerEnabled === true
+  }
+
+  /**
    * The video model pinned for one mode tag in this region, or `''` for "no pin".
    *
    * Same read order as {@link videoToolOn} and for the same measured reason: the
@@ -2045,6 +2071,32 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
       // Re-read the Host so the box renders the committed value, for the same
       // measured reason as toggleImageTool: this namespace's browser mirror is
       // written by the Host endpoint and does not come back through scope.set.
+      await refreshUsage(item)
+    } catch (error: unknown) {
+      if (mounted.current) setAccountError(error instanceof Error ? error.message : t('row.requestFailed'))
+    } finally {
+      if (mounted.current) setTogglingCredits(undefined)
+    }
+  }
+
+  /**
+   * Toggle this region's credit-ledger opt-in from the statistics tab. Same
+   * shape as toggleImageTool: merge the one flag, verify the write landed, and
+   * re-read the Host so the checkbox shows the committed value, not the stale
+   * browser mirror.
+   */
+  const toggleCreditLedger = async (item: WorkBuddyWebRegion, enabled: boolean): Promise<void> => {
+    if (settingsScope === undefined) return
+    setTogglingCredits(item)
+    try {
+      const regions = nextRegionCreditLedger(settingsScope.getSnapshot().value, item, enabled) as Record<string, unknown>
+      const slot = regions[item]
+      await writeRegionCreditLedger(
+        settingsScope,
+        item,
+        enabled,
+        typeof slot === 'object' && slot !== null ? slot as Record<string, unknown> : {},
+      )
       await refreshUsage(item)
     } catch (error: unknown) {
       if (mounted.current) setAccountError(error instanceof Error ? error.message : t('row.requestFailed'))
@@ -4016,12 +4068,14 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   tabs — where it read as a caption for 「账号 / 模型 / 能力」,
                   the row that is not what it describes. A description of the
                   region pair belongs against the region pair; and because it
-                  now lives outside every panel it stays readable from all five
+                  now lives outside every panel it stays readable from all six
                   sections instead of disappearing with the first one. */}
               <p className="dsm-workbuddy-models-summary dsm-workbuddy-tab-hint">{t('row.tabHint')}</p>
-              {/* THE CARD'S THREE SECTIONS. Above them, the region pair is the
+              {/* THE CARD'S SECTIONS. Above them, the region pair is the
                   SCOPE (which provider's data this whole panel is about) and
-                  scrolls with the content like any other header row. */}
+                  scrolls with the content like any other header row.
+                  「统计」(ledger) 是新增的第五个分栏（其后还有「SDK」共六个）：它只读 Host
+                  每日写下的积分快照（不访问上游、不写盘），所以和「诊断」一样放在编辑类分栏之后。 */}
               {signedIn
                 ? <div className="dsm-workbuddy-panels" role="tablist" aria-label={t('row.panelAria')}>
                     <button
@@ -4067,6 +4121,19 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       onClick={() => { setPanel('diag') }}
                     >
                       {t('row.panelDiag')}
+                    </button>
+                    {/* 「统计」是只读的积分账本视图，和诊断一样不含任何开关 ——
+                        它只回答「赚了多少、花了多少、余额多少」，不改动任何设置。 */}
+                    <button
+                      type="button"
+                      role="tab"
+                      id="dsm-workbuddy-tab-ledger"
+                      aria-controls="dsm-workbuddy-panel-ledger"
+                      aria-selected={panel === 'ledger'}
+                      className={`dsm-workbuddy-panel-tab${panel === 'ledger' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      onClick={() => { setPanel('ledger') }}
+                    >
+                      {t('row.panelLedger')}
                     </button>
                     {/* 「SDK」 sits with the other sections rather than inside
                         Diagnostics: this is the page a user opens to CONFIRM
@@ -5059,6 +5126,45 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       </div>
                       <p className="dsm-workbuddy-diag-hint">{t('row.diagHint')}</p>
                     </>}
+              </div>
+              {/* STATISTICS — the read-only credit ledger. Mounted only when its
+                  tab is open: unlike the account/diagnostic panels it fetches a
+                  separate endpoint on mount, and a user who never opens it
+                  should not pay for that request. */}
+              <div
+                className="dsm-workbuddy-panel"
+                role="tabpanel"
+                id="dsm-workbuddy-panel-ledger"
+                aria-labelledby="dsm-workbuddy-tab-ledger"
+                hidden={!signedIn || panel !== 'ledger'}
+              >
+                {panel === 'ledger'
+                  ? <>
+                      <label className="dsm-workbuddy-pref" title={t('row.creditLedgerHint')}>
+                        <input
+                          type="checkbox"
+                          className="dsm-workbuddy-credit-ledger-check"
+                          checked={creditLedgerOn(activeRegion)}
+                          disabled={!activeRegionOn || togglingCredits === activeRegion || !canWrite || saving || poolBusy}
+                          onChange={(event: { target: { checked: boolean } }) => {
+                            void toggleCreditLedger(activeRegion, event.target.checked)
+                          }}
+                        />
+                        <span className="dsm-workbuddy-pref-copy">
+                          <span className="dsm-workbuddy-pref-label">{t('row.creditLedgerLabel')}</span>
+                          <span className="dsm-workbuddy-pref-hint">{t('row.creditLedgerHint')}</span>
+                        </span>
+                      </label>
+                      <WorkBuddyLedgerPanel
+                        region={activeRegion}
+                        t={t}
+                        fetcher={ledgerFetcher}
+                        {...status.status === 'signed-in' && status.creditLedgerAccountId !== undefined
+                          ? { accountId: status.creditLedgerAccountId } : {}}
+                        disabled={!signedIn || !creditLedgerOn(activeRegion)}
+                      />
+                    </>
+                  : null}
               </div>
               {/* SDK — the real-device section. Mounted only when its tab is
                   open, unlike the panels above which stay mounted to keep their
