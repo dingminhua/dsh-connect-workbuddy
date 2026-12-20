@@ -210,6 +210,61 @@ describe('advanceTravel state machine (issue #463)', () => {
     expect(state.departs).toEqual([])
   })
 
+  it('an unconfirmed claim (empty data) stops as failed WITHOUT re-reading status or dispatching', async () => {
+    const claimCalls: (number | undefined)[] = []
+    const { ops: impl, state } = ops({
+      claim: async (_credential, recordId) => {
+        claimCalls.push(recordId)
+        return undefined
+      },
+    }, [ARRIVED, status({ dailyLimitReached: false })])
+    const result = await advanceTravel(CRED, impl)
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain('not confirmed')
+    expect(claimCalls).toEqual([7])
+    expect(state.order).toEqual(['status'])
+    expect(state.reads).toBe(1)
+    expect(state.locationReads).toBe(0)
+    expect(state.departs).toEqual([])
+  })
+
+  it('an explicit zero reward is confirmed and may dispatch when the server quota allows it', async () => {
+    const claimCalls: (number | undefined)[] = []
+    const { ops: impl, state } = ops({
+      claim: async (_credential, recordId) => {
+        claimCalls.push(recordId)
+        return { rewardCredit: 0 }
+      },
+    }, [ARRIVED, status({ dailyLimitReached: false })])
+    const result = await advanceTravel(CRED, impl)
+    expect(result).toMatchObject({
+      status: 'claimed',
+      credit: 0,
+      location: '咖啡馆',
+      arriveAtMs: NOW_MS + 3 * 60 * 60_000,
+    })
+    expect(claimCalls).toEqual([7])
+    expect(state.order).toEqual(['status', 'status', 'locations', 'depart'])
+    expect(state.reads).toBe(2)
+    expect(state.departs).toEqual([1])
+  })
+
+  it('already_claimed:true confirms the reward is taken, so the next trip may dispatch with zero new credit', async () => {
+    const claimCalls: (number | undefined)[] = []
+    const { ops: impl, state } = ops({
+      claim: async (_credential, recordId) => {
+        claimCalls.push(recordId)
+        return { rewardCredit: 0, alreadyClaimed: true }
+      },
+    }, [ARRIVED, status({ dailyLimitReached: false })])
+    const result = await advanceTravel(CRED, impl)
+    expect(result).toMatchObject({ status: 'claimed', credit: 0, location: '咖啡馆' })
+    expect(claimCalls).toEqual([7])
+    expect(state.order).toEqual(['status', 'status', 'locations', 'depart'])
+    expect(state.reads).toBe(2)
+    expect(state.departs).toEqual([1])
+  })
+
   it('a claimed reward is still reported when the post-claim status re-read fails, and NO departure is attempted', async () => {
     let reads = 0
     const { ops: impl, state } = ops({

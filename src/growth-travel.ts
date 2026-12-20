@@ -77,7 +77,8 @@ export interface TravelOps {
   readStatus(credential: { accessToken: string }): Promise<WorkBuddyTravelStatus | undefined>
   readLocations(credential: { accessToken: string }): Promise<readonly WorkBuddyTravelLocation[] | undefined>
   depart(credential: { accessToken: string }, locationId: number): Promise<WorkBuddyTravelStatus>
-  claim(credential: { accessToken: string }, recordId?: number): Promise<WorkBuddyTravelClaimResult>
+  /** `undefined` means the response did not confirm the reward was claimed. */
+  claim(credential: { accessToken: string }, recordId?: number): Promise<WorkBuddyTravelClaimResult | undefined>
   /** Whether a thrown error is the upstream's benign `no active buddy` refusal. */
   isNoBuddy?(error: unknown): boolean
 }
@@ -223,12 +224,18 @@ export async function advanceTravel(
   }
 
   if (status.state === 'arrived') {
-    let claim: WorkBuddyTravelClaimResult
+    let claim: WorkBuddyTravelClaimResult | undefined
     try {
       claim = await ops.claim(credential, status.recordId)
     } catch (error: unknown) {
       // Do NOT dispatch on a failed claim: the reward would be overwritten.
       return failure(`claim: ${String(error)}`)
+    }
+    if (claim === undefined) {
+      // An empty 200/code 0 response is NOT proof the reward was claimed. A
+      // real zero reward carries `reward_credit: 0`; without a confirmed claim
+      // stop here rather than reading a status that could allow a dispatch.
+      return failure('claim was not confirmed (response carried no reward); no new trip dispatched')
     }
     // Re-read after the claim so the next-trip decision is based on the
     // server's current state and quota, not on the arrived snapshot from before

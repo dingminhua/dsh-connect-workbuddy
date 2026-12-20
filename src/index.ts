@@ -6153,19 +6153,34 @@ export function apply(ctx: Context, config: Config): void {
         accountName: account.accountName,
       }))
       if (all.length > 0) await runTravelBatch(region, all)
-      scheduleTravel(region, TRAVEL_IDLE_MS)
     } catch (error: unknown) {
       ctx.logger.warn(`dsh-connect-workbuddy: travel tick failed (${region})`, error)
-      scheduleTravel(region, TRAVEL_IDLE_MS)
     } finally {
       travelRunning[region] = false
+      // Re-arm only when the switch is STILL on and no pending timer exists.
+      // A quick off→on can arm a fresh zero-delay timer while this tick is in
+      // flight; that timer fires (clearing its registration below), sees
+      // `travelRunning`, and returns — this line then keeps the heartbeat
+      // alive. When the tick settles while the switch is off, arm NOTHING: a
+      // timer armed during the off window would fire on the disabled early
+      // return and leave a ghost registration that makes the next enable skip
+      // scheduling forever.
+      if (travelEnabled(region) && travelTimers[region] === undefined) {
+        scheduleTravel(region, TRAVEL_IDLE_MS)
+      }
     }
   }
 
   function scheduleTravel(region: WorkBuddyRegion, delayMs: number): void {
     const existing = travelTimers[region]
     if (existing !== undefined) clearTimeout(existing)
-    const timer = setTimeout(() => { void travelTick(region) }, delayMs)
+    const timer = setTimeout(() => {
+      // Clear the registration as soon as the timer fires, BEFORE any running
+      // guard can return: a fired handle is not a pending timer, and leaving it
+      // registered would make `travelTick`'s finally skip re-arming.
+      if (travelTimers[region] === timer) delete travelTimers[region]
+      void travelTick(region)
+    }, delayMs)
     timer.unref?.()
     travelTimers[region] = timer
   }

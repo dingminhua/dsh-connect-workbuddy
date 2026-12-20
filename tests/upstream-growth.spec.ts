@@ -309,7 +309,28 @@ describe('Buddy travel client methods (issue #463)', () => {
     const result = await new WorkBuddyUpstreamClient().claimTravel(credential(), 7)
     // reward_credit is authoritative; the legacy 'credit' fallback is only used
     // when reward_credit is absent, so a real zero is not replaced by 999.
-    expect(result.rewardCredit).toBe(0)
+    expect(result).toEqual({ rewardCredit: 0 })
+  })
+
+  it('treats an empty claim data object as unconfirmed, not as zero reward', async () => {
+    vi.stubGlobal('fetch', async () => envelope({}))
+    // ISSUE #463 review: HTTP 200/code 0 with `data:{}` does not prove the
+    // reward was claimed. Returning undefined makes advanceTravel stop instead
+    // of re-reading status and dispatching a new trip over an unclaimed reward.
+    expect(await new WorkBuddyUpstreamClient().claimTravel(credential(), 7)).toBeUndefined()
+  })
+
+  it('treats already_claimed:true as a confirmed idempotent replay with zero new credit', async () => {
+    vi.stubGlobal('fetch', async () => envelope({ already_claimed: true }))
+    expect(await new WorkBuddyUpstreamClient().claimTravel(credential(), 7)).toEqual({
+      rewardCredit: 0,
+      alreadyClaimed: true,
+    })
+  })
+
+  it('treats an explicit reward_credit:0 as a confirmed zero-credit claim', async () => {
+    vi.stubGlobal('fetch', async () => envelope({ reward_credit: 0 }))
+    expect(await new WorkBuddyUpstreamClient().claimTravel(credential(), 7)).toEqual({ rewardCredit: 0 })
   })
 
   it('surfaces a claim business error as a throw', async () => {

@@ -443,6 +443,9 @@ export interface WorkBuddyGrowthRedeemResult {
  *     → data.locations[] (id/code/name/sort/duration_hours_min/max/...)
  *   POST /v2/activity/growth/buddy/travel/depart   body {"location_id":N}
  *   POST /v2/activity/growth/buddy/travel/claim    body {"record_id":N}
+ *     A confirmed claim carries numeric `reward_credit` (0 is real) or legacy
+ *     `credit`, or `already_claimed: true`; an empty `data: {}` is unconfirmed
+ *     and `claimTravel` returns `undefined` so no next trip is dispatched.
  * The GETs reuse `readGrowthData`, which tries `/v2` then the bare path on a
  * 404. The two writes below do the same fallback, because the reporter saw
  * both prefixes answer 200 on the same gateway while pinning one spelling
@@ -478,7 +481,14 @@ export interface WorkBuddyTravelStatus {
   letterTitle?: string
 }
 
-/** Result of claiming a finished trip. */
+/**
+ * Result of a CONFIRMED claim. A real zero reward has an explicit
+ * `reward_credit: 0` (or legacy `credit: 0`), and an idempotent replay that
+ * found the reward already taken has `already_claimed: true`. A response that
+ * carries neither is NOT a result — `claimTravel` returns `undefined` so the
+ * caller cannot mistake an empty `data: {}` for a zero-credit success and
+ * dispatch a new trip over an unclaimed reward.
+ */
 export interface WorkBuddyTravelClaimResult {
   rewardCredit: number
   energy?: number
@@ -7452,18 +7462,24 @@ export class WorkBuddyUpstreamClient {
    * carried one (the community reference does), and an empty body otherwise so
    * an older gateway that ignores the field still accepts the call.
    */
-  async claimTravel(credential: WorkBuddyCredential, recordId?: number): Promise<WorkBuddyTravelClaimResult> {
+  async claimTravel(credential: WorkBuddyCredential, recordId?: number): Promise<WorkBuddyTravelClaimResult | undefined> {
     const body = recordId !== undefined && Number.isFinite(recordId) && recordId > 0 ? { record_id: recordId } : {}
     const data = await this.writeTravelData(credential, '/activity/growth/buddy/travel/claim', body)
-    const rewardCredit = travelNumber(data['reward_credit']) ?? travelNumber(data['credit']) ?? 0
+    // ISSUE #463 review: an empty data object is NOT a confirmed claim. Only an
+    // explicit reward number (0 is a real value) or the idempotent replay flag
+    // confirms the reward was claimed; anything else must stop the state
+    // machine rather than dispatching the next trip.
+    const reward = travelNumber(data['reward_credit']) ?? travelNumber(data['credit'])
+    const alreadyClaimed = data['already_claimed'] === true
+    if (reward === undefined && !alreadyClaimed) return undefined
     const energy = travelNumber(data['energy_granted']) ?? travelNumber(data['energy'])
     const letter = typeof data['letter'] === 'object' && data['letter'] !== null
       ? data['letter'] as Record<string, unknown>
       : undefined
     return {
-      rewardCredit,
+      rewardCredit: reward ?? 0,
       ...energy === undefined ? {} : { energy },
-      ...data['already_claimed'] === true ? { alreadyClaimed: true } : {},
+      ...alreadyClaimed ? { alreadyClaimed: true } : {},
       ...letter !== undefined && typeof letter['title'] === 'string' && letter['title'] !== ''
         ? { letterTitle: letter['title'] }
         : {},

@@ -277,6 +277,7 @@ describe('poolErrorText (H7/H8: the client branch had no guard at all)', () => {
     expect(poolErrorText(keyT, 'no-live-members')).toBe('row.poolErrNoLiveMembers')
     expect(poolErrorText(keyT, 'no-free-model')).toBe('row.poolErrNoFreeModel')
     expect(poolErrorText(keyT, 'target-model-stale')).toBe('row.poolErrStaleModel')
+    expect(poolErrorText(keyT, 'travel-unsupported')).toBe('row.poolErrTravelUnsupported')
     expect(poolErrorText(keyT, 'pool-unavailable')).toBe('row.poolErrUnavailable')
   })
 
@@ -303,6 +304,7 @@ describe('the locale tables carry every pool error key (H8)', () => {
     'row.poolErrNoLiveMembers',
     'row.poolErrNoFreeModel',
     'row.poolErrStaleModel',
+    'row.poolErrTravelUnsupported',
     'row.poolErrUnavailable',
     'row.poolErrFailed',
     'row.poolErrHttp',
