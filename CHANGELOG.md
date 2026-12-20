@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 5.41.2 (2026-12-20)
 
 ### Fixes
 
 - 修复边缘 401 的凭据降级只记住文件路径、不记住被拒绝的是哪一个 token：客户端会持续跳过同一 `.info` 或 vault 路径上刚写入的新凭据，导致账号只在重启前报网关鉴权失败，重新打开 WorkBuddy 也可能无法恢复。现在降级绑定到被拒绝的 `accessToken`，原路径写入的新 token 会被下一次扫描或同步采用；未传 token 的旧调用仍保持按路径降级。观察者同时拿到 provenance 与被拒绝的凭据，公开的 provenance 字段不变。
+- 修复 Windows 上 WorkBuddy 更新被中止：版本化安装探测不再用 Electron patched `existsSync` 打开 `app.asar`，改为 `original-fs` 优先、stock Node 回退的真实文件系统探测，避免宿主进程持有归档句柄导致安装器无法替换文件（#467 / PR #473）。
+- 修复桌面端升级后长期 host 无法读取新凭据：at-rest 信封 keyId 与缓存密钥失配时清缓存并重取一次密钥，同 key 的损坏信封不会重复 spawn；缓存代次防止旧 inflight 结果覆盖新密钥（#472 / PR #474）。
 
 ## 5.41.1 (2026-12-19)
 
