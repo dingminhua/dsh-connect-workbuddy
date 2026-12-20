@@ -277,6 +277,21 @@ export function pruneLedgerDays(days: readonly LedgerDay[], maxDays = LEDGER_MAX
 }
 
 /**
+ * 保留窗口的截止日（UTC 日历），锚定 `nowMs` 所在的那个 UTC 日。
+ *
+ * 先取当日 UTC 午夜，再减 `maxDays - 1` 个整天，最后用 UTC getter 格式化——
+ * 与 {@link pruneLedgerDays} 完全同构。`day` 是日历标签，减法必须是纯日历减法：
+ * 旧实现的 `localDay(nowMs - 59 * 86400000)` 在东半球时区（nowMs 落在 UTC 晚间）
+ * 会落到次日，DST 切换附近同样偏一天，导致窗口边界那天的样本被提前删除。
+ */
+export function retentionCutoffDay(nowMs: number, maxDays = LEDGER_MAX_DAYS): string {
+  const today = new Date(nowMs)
+  const midnight = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())
+  const cutoff = new Date(midnight - (maxDays - 1) * 86_400_000)
+  return `${cutoff.getUTCFullYear()}-${`${cutoff.getUTCMonth() + 1}`.padStart(2, '0')}-${`${cutoff.getUTCDate()}`.padStart(2, '0')}`
+}
+
+/**
  * Merge snapshots by local day — the sample with the greatest `atMs` wins.
  *
  * ONE rule shared by the write path and CSV import (#448): a late-arriving OLD
@@ -359,7 +374,7 @@ export async function pruneLedgerFiles(nowMs: number = Date.now()): Promise<numb
   // Strict: `.workbuddy-ledger.<region>.<24-hex id>.json`, region ∈ {cn, global}.
   // The `unknown` bucket is included so a malformed-id file cannot linger.
   const filePattern = new RegExp(`^\\${LEDGER_PREFIX}\\.(cn|global)\\.([0-9a-f]{24}|unknown)\\.json$`)
-  const cutoff = localDay(nowMs - (LEDGER_MAX_DAYS - 1) * 86_400_000)
+  const cutoff = retentionCutoffDay(nowMs)
   let deleted = 0
   let names: string[]
   try {
@@ -370,27 +385,51 @@ export async function pruneLedgerFiles(nowMs: number = Date.now()): Promise<numb
   for (const name of names) {
     if (!filePattern.test(name)) continue
     const path = join(home, name)
+    // The ENTIRE read → merge → trim → write/delete runs under the SAME lock
+    // `writeLedgerDay` takes (its path is this exact file, so the sibling
+    // `<path>.lock` is shared). Reading and deciding OUTSIDE the lock, as an
+    // earlier build did, let a concurrent poll commit a fresh sample between
+    // our read and our write: we then wrote back a stale snapshot and silently
+    // dropped that sample. Deleting outside the lock was worse — it could
+    // unlink a file a writer was about to append to.
     try {
-      const raw = await readFile(path, 'utf8')
-      const parsed = JSON.parse(raw) as Partial<LedgerDocument>
-      if (parsed?.version !== STORE_FORMAT_VERSION || !Array.isArray(parsed.days)) continue
-      const days = parsed.days.filter(isDay)
-      const kept = days.filter(entry => entry.day >= cutoff)
-      if (kept.length === 0) {
-        // Entire file is past the window: remove it outright.
-        await unlink(path)
-        deleted += 1
-      } else if (kept.length < days.length) {
-        // Some rows are stale: rewrite without them, under the same lock and
-        // permissions as the write path so a concurrent poll cannot interleave.
-        await withFileLock(path, async () => {
+      const removed = await withFileLock(path, async () => {
+        // Re-read INSIDE the lock: this is the authoritative content after any
+        // writer that won the lock before us. A file that vanished between
+        // readdir and lock acquisition is simply skipped.
+        let raw: string
+        try {
+          raw = await readFile(path, 'utf8')
+        } catch {
+          return false
+        }
+        let parsed: Partial<LedgerDocument>
+        try {
+          parsed = JSON.parse(raw) as Partial<LedgerDocument>
+        } catch {
+          return false
+        }
+        if (parsed?.version !== STORE_FORMAT_VERSION || !Array.isArray(parsed.days)) return false
+        const days = parsed.days.filter(isDay)
+        // atMs-wins de-dup, identical to the write path, so a same-day sample a
+        // concurrent writer committed is never overwritten by an older one.
+        const merged = mergeLedgerDays([], days)
+        const kept = merged.filter(entry => entry.day >= cutoff)
+        if (kept.length === 0) {
+          // Whole file is past the window: delete UNDER the same lock.
+          await unlink(path)
+          return true
+        }
+        if (kept.length < merged.length) {
           const document: LedgerDocument = { version: STORE_FORMAT_VERSION, days: kept }
           await writeFileAtomic(path, `${JSON.stringify(document, null, 2)}\n`, {
             mode: 0o600,
             dirMode: 0o700,
           })
-        })
-      }
+        }
+        return false
+      })
+      if (removed) deleted += 1
     } catch {
       // A single unreadable/malformed file must not abort the whole sweep.
     }

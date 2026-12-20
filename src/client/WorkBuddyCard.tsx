@@ -116,6 +116,17 @@ import { WORKBUDDY_CARD_CSS } from './styles.ts'
 import { searchReasonLabel, searchedView, signedOutNotice, signedOutText } from './searched-paths.ts'
 import type { Translate } from './searched-paths.ts'
 
+/**
+ * #448 第四轮 review #4：统计面板的 fetcher 必须是稳定引用。
+ *
+ * WorkBuddyLedgerPanel 的 `load` useCallback 把 fetcher 列进依赖，effect 又依赖
+ * load。若在 JSX 里写 `fetcher={(url, init) => fetch(url, init)}`，父组件每次
+ * render 都会造一个新函数 → 面板把上一次请求 abort、清空数据、重新 GET。
+ * 模块级单例让引用恒定；`fetch` 仍在调用时才解析全局，测试用 stubGlobal 注入
+ * 的 fetch 依然生效。
+ */
+const ledgerFetcher = (url: string, init?: RequestInit): Promise<Response> => fetch(url, init)
+
 /** Localized copy injected by the browser-plugin registration. */
 export interface WorkBuddyCardInjected {
   t: Translate
@@ -5147,7 +5158,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       <WorkBuddyLedgerPanel
                         region={activeRegion}
                         t={t}
-                        fetcher={(url, init) => fetch(url, init)}
+                        fetcher={ledgerFetcher}
                         {...status.status === 'signed-in' && status.creditLedgerAccountId !== undefined
                           ? { accountId: status.creditLedgerAccountId } : {}}
                         disabled={!signedIn || !creditLedgerOn(activeRegion)}
