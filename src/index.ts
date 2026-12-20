@@ -6121,7 +6121,7 @@ export function apply(ctx: Context, config: Config): void {
     // profile, or the user unchecked everyone), and the settings-change hook
     // re-syncs the moment it stops being empty.
     const prefs = poolPreferencesOf(current(), region)
-    return prefs.enabled && prefs.refreshCredentials && prefs.memberAccountIds.length > 0
+    return prefs.refreshCredentials && prefs.memberAccountIds.length > 0
   }
 
   /**

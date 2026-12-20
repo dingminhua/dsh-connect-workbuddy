@@ -3,10 +3,9 @@
  *
  * The card's owner tag is only honest when the Host records where each session
  * came from: a plugin OAuth entry must stay plugin-owned when a desktop login
- * for the same account is scanned. Legacy documents with no owner read back as
- * unknown and become plugin-owned after a successful refresh; `refreshedFrom`
- * is written only by the plugin's refresh path, so its presence proves the
- * token pair is plugin-issued.
+ * for the same account is scanned. Legacy documents with no owner are treated
+ * as desktop-owned and read-only; `refreshedFrom` is written only by the
+ * plugin's refresh path, so its presence proves the token pair is plugin-issued.
  */
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -19,6 +18,7 @@ import {
   workbuddyAccountId,
 } from '../src/auth.ts'
 import type { WorkBuddyCredential } from '../src/auth.ts'
+import { isRenewableCredentialOwner } from '../src/credential-owner.ts'
 
 let root: string
 beforeEach(async () => {
@@ -86,6 +86,13 @@ async function writeLegacyUnknownVault(
 }
 
 describe('credential owner metadata', () => {
+  it('allows only explicit plugin ownership to renew', () => {
+    expect(isRenewableCredentialOwner('plugin')).toBe(true)
+    expect(isRenewableCredentialOwner('desktop')).toBe(false)
+    expect(isRenewableCredentialOwner('import')).toBe(false)
+    expect(isRenewableCredentialOwner('unknown')).toBe(false)
+  })
+
   it('records a QR OAuth add as plugin and an import as import', async () => {
     const authDir = join(root, 'auth-empty')
     await mkdir(authDir, { recursive: true })
@@ -107,7 +114,7 @@ describe('credential owner metadata', () => {
     expect(accounts.find(account => account.id === importId)?.credentialOwner).toBe('import')
   })
 
-  it('reads a legacy vault document with no owner as unknown', async () => {
+  it('reads a legacy vault document with no owner as read-only desktop', async () => {
     const authDir = join(root, 'auth-empty')
     await mkdir(authDir, { recursive: true })
     const vaultDir = join(root, 'vault')
@@ -128,10 +135,10 @@ describe('credential owner metadata', () => {
     }), 'utf8')
     const store = makeStore(authDir, vaultDir)
     const [account] = await store.accounts()
-    expect(account?.credentialOwner).toBe('unknown')
+    expect(account?.credentialOwner).toBe('desktop')
   })
 
-  it('promotes an unknown legacy credential to plugin after a successful refresh', async () => {
+  it('never refreshes an expired legacy credential with no proof of plugin ownership', async () => {
     const authDir = join(root, 'auth-empty')
     await mkdir(authDir, { recursive: true })
     const vaultDir = join(root, 'vault')
@@ -150,18 +157,18 @@ describe('credential owner metadata', () => {
       },
       account: { uid: credential.uid, uin: credential.uin, nickname: credential.nickname },
     }), 'utf8')
-    const store = makeStore(authDir, vaultDir)
+    const refresh = vi.fn(async () => ({ accessToken: 'refreshed-access', refreshToken: 'refreshed-refresh', expiresInSec: 28 * 24 * 60 * 60 }))
+    const store = new WorkBuddyCredentialStore({
+      region: 'cn', authDirs: [authDir], vaultDir, earlyRefreshEnabled: () => false, refresh,
+    })
     const [before] = await store.accounts()
-    expect(before?.credentialOwner).toBe('unknown')
+    expect(before?.credentialOwner).toBe('desktop')
 
-    const refreshed = await store.resolve()
-    expect(refreshed.accessToken).toBe('refreshed-access')
-    expect(refreshed.owner).toBe('plugin')
+    await expect(store.resolve()).rejects.toBeInstanceOf(WorkBuddyReadOnlyCredentialError)
+    expect(refresh).not.toHaveBeenCalled()
     const doc = JSON.parse(await readFile(join(vaultDir, `${id}.json`), 'utf8'))
-    expect(doc.owner).toBe('plugin')
-    expect(doc.auth.accessToken).toBe('refreshed-access')
-    const [after] = await store.accounts()
-    expect(after?.credentialOwner).toBe('plugin')
+    expect(doc.owner).toBeUndefined()
+    expect(doc.auth.accessToken).toBe(credential.accessToken)
   })
 
   it('classifies legacy entries with refreshedFrom as plugin-issued for both source suffixes', async () => {
