@@ -4068,14 +4068,14 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   tabs — where it read as a caption for 「账号 / 模型 / 能力」,
                   the row that is not what it describes. A description of the
                   region pair belongs against the region pair; and because it
-                  now lives outside every panel it stays readable from all five
+                  now lives outside every panel it stays readable from all six
                   sections instead of disappearing with the first one. */}
               <p className="dsm-workbuddy-models-summary dsm-workbuddy-tab-hint">{t('row.tabHint')}</p>
               {/* THE CARD'S SECTIONS. Above them, the region pair is the
                   SCOPE (which provider's data this whole panel is about) and
                   scrolls with the content like any other header row.
-                  「统计」(ledger) 是新增的第五个分栏：它只读 Host 每日写下的积分
-                  快照（不访问上游、不写盘），所以和「诊断」一样放在编辑类分栏之后。 */}
+                  「统计」(ledger) 是新增的第五个分栏（其后还有「SDK」共六个）：它只读 Host
+                  每日写下的积分快照（不访问上游、不写盘），所以和「诊断」一样放在编辑类分栏之后。 */}
               {signedIn
                 ? <div className="dsm-workbuddy-panels" role="tablist" aria-label={t('row.panelAria')}>
                     <button

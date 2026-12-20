@@ -277,16 +277,20 @@ export function pruneLedgerDays(days: readonly LedgerDay[], maxDays = LEDGER_MAX
 }
 
 /**
- * 保留窗口的截止日（UTC 日历），锚定 `nowMs` 所在的那个 UTC 日。
+ * 保留窗口的截止日，锚定 `nowMs` 所在的那个**本地**日历日。
  *
- * 先取当日 UTC 午夜，再减 `maxDays - 1` 个整天，最后用 UTC getter 格式化——
- * 与 {@link pruneLedgerDays} 完全同构。`day` 是日历标签，减法必须是纯日历减法：
- * 旧实现的 `localDay(nowMs - 59 * 86400000)` 在东半球时区（nowMs 落在 UTC 晚间）
- * 会落到次日，DST 切换附近同样偏一天，导致窗口边界那天的样本被提前删除。
+ * 账本里的 `day` 标签由 {@link localDay} 生成，是本地日历日；cutoff 必须和它
+ * 用同一个日历体系，否则东半球时区（nowMs 落在 UTC 晚间、本地已是次日）会
+ * 把 cutoff 算早一天，窗口多留一天、实际保留 61 个本地日。
+ *
+ * 做法：先用 `localDay(nowMs)` 取本地日历日标签，再把它当作 UTC 日历标签解析
+ * 成 UTC 午夜，减 `maxDays - 1` 个整天后用 UTC getter 格式化。这样既对齐了
+ * `day` 的本地日历体系，又保持了纯日历减法（不受 DST 的小时偏移影响）。
  */
 export function retentionCutoffDay(nowMs: number, maxDays = LEDGER_MAX_DAYS): string {
-  const today = new Date(nowMs)
-  const midnight = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())
+  // 锚点取本地日历日，与账本 day 标签同一体系；再当 UTC 标签做纯日历减法。
+  const parts = localDay(nowMs).split('-').map(Number)
+  const midnight = Date.UTC(parts[0]!, parts[1]! - 1, parts[2]!)
   const cutoff = new Date(midnight - (maxDays - 1) * 86_400_000)
   return `${cutoff.getUTCFullYear()}-${`${cutoff.getUTCMonth() + 1}`.padStart(2, '0')}-${`${cutoff.getUTCDate()}`.padStart(2, '0')}`
 }

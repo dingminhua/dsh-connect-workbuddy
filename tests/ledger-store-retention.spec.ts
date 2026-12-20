@@ -207,13 +207,15 @@ describe('pruneLedgerFiles (cross-file retention, #448 re-review #4)', () => {
 })
 
 /**
- * #448 第四轮 review #3：cutoff 必须是 UTC 日历减法，不能是
- * `localDay(nowMs - 59*86400000)`。后者在东半球时区（nowMs 落在 UTC 晚间）
- * 会偏移到次日，把窗口边界那天的样本提前删掉。
+ * #448 第五轮 review #5：cutoff 的锚点必须取**本地**日历日（`localDay(nowMs)`），
+ * 再当 UTC 标签做纯日历减法。账本 day 标签由 localDay() 生成，是本地日历日；
+ * 若锚点用 UTC 日，东半球时区（nowMs 落在 UTC 晚间、本地已次日）会把 cutoff
+ * 算早一天，窗口多留一天、实际保留 61 个本地日。减法仍走 UTC 日历而非
+ * `localDay(nowMs - 59d)`，以避开 DST 的小时偏移。
  */
-describe('retentionCutoffDay (UTC 日历减法, #448 review #3)', () => {
+describe('retentionCutoffDay (本地日锚点 + UTC 日历减法, #448 review #5)', () => {
   // vitest.config 把进程钉在 TZ=UTC（保证多数测试时区无关）；这里必须临时切到
-  // 东八区才能暴露旧实现 localDay(nowMs - 59d) 的偏移缺陷。用完恢复。
+  // 东八区才能暴露「UTC 日锚点」与「本地日 day 标签」错配一天的缺陷。用完恢复。
   let savedTZ: string | undefined
   beforeEach(() => { savedTZ = process.env.TZ; process.env.TZ = 'Asia/Shanghai' })
   afterEach(() => {
@@ -221,20 +223,19 @@ describe('retentionCutoffDay (UTC 日历减法, #448 review #3)', () => {
     else process.env.TZ = savedTZ
   })
 
-  it('在 UTC 晚间的锚点仍取 UTC 日历日，不偏移到次日', () => {
-    // 20:00Z 在东八区是次日 04:00；localDay(锚点-59d) 会得到 11-18，
-    // 而 UTC 日历减法得到 11-17。Mutation test: 换回 localDay 写法即变红。
+  it('在 UTC 晚间的锚点取本地日历日，与账本 day 标签同一体系', () => {
+    // 20:00Z 在东八区是次日 04:00：本地日锚点=01-16，减 59 天=11-18。
+    // 若把锚点错用 UTC 日（01-15），会得到 11-17，比契约早一天。
+    // Mutation test: 把锚点换回 UTC 日 getter 即变红。
     const eveningUtc = Date.UTC(2026, 0, 15, 20)
-    expect(retentionCutoffDay(eveningUtc, LEDGER_MAX_DAYS)).toBe('2025-11-17')
-    // 佐证旧实现在同一时刻确实算成 11-18（缺陷真实存在，不是纸面推演）。
-    expect(localDay(eveningUtc - (LEDGER_MAX_DAYS - 1) * 86_400_000)).toBe('2025-11-18')
+    expect(retentionCutoffDay(eveningUtc, LEDGER_MAX_DAYS)).toBe('2025-11-18')
   })
 
   it('窗口边界那天被保留，斜面日不能被提前删掉', async () => {
     const path = join(home, `.workbuddy-ledger.cn.${ACCOUNT}.json`)
-    // 边界日 2025-11-17 = 锚点 2026-01-15 往前 59 个 UTC 日历日。
-    await writeFile(path, `${JSON.stringify({ version: 1, days: [dayOf('2025-11-17')] })}\n`, 'utf8')
-    // 在东八区下跑 sweep：旧实现 cutoff 会算成 11-18，从而误删 11-17 这天。
+    // 边界日 2025-11-18 = 本地日锚点 2026-01-16 往前 59 个日历日。
+    await writeFile(path, `${JSON.stringify({ version: 1, days: [dayOf('2025-11-18')] })}\n`, 'utf8')
+    // 东八区下跑 sweep：若锚点错用 UTC 日，cutoff 算成 11-17，会误删 11-18 这天。
     const deleted = await pruneLedgerFiles(Date.UTC(2026, 0, 15, 20))
     expect(deleted).toBe(0)
     expect(JSON.parse(await readFile(path, 'utf8')).days).toHaveLength(1)
