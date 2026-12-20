@@ -86,8 +86,9 @@ const ALLOWED_CN_DOMAINS = [
  * Same closed set as the allowlist above, spelled out because the registrable
  * domains admit ANY subdomain while a probe needs the concrete hosts the CN
  * product was measured to answer on (module header, measured 2026-11-06). The
- * shipping default comes first, then the desktop app's failover host, then the
- * two brand hosts.
+ * chat default comes first, then the desktop app's failover host, then the two
+ * brand hosts; the billing default is last and is excluded first on a default
+ * status failure.
  */
 export const CN_GATEWAY_HOSTS = [
   'copilot.tencent.com',

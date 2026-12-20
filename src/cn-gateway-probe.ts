@@ -40,6 +40,7 @@
 import type { WorkBuddyCredential } from './auth.ts'
 import { CN_GATEWAY_HOSTS, WORKBUDDY_CN_BASE_ENV } from './cn-gateway.ts'
 import { isGatewayAuthRejection, WorkBuddyUpstreamClient } from './upstream.ts'
+import { redactUpstreamText } from './probe.ts'
 
 /** How one CN host answered the billing read. */
 export type CnGatewayProbeOutcome = 'ok' | 'gateway-auth' | 'other' | 'network'
@@ -113,8 +114,9 @@ function describeProbeFailure(host: string, error: unknown): CnGatewayProbeEntry
  */
 function shortDetail(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error)
-  return raw
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[redacted]')
+  return redactUpstreamText(
+    raw.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[redacted]'),
+  )
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 160)
@@ -146,12 +148,12 @@ export function cnGatewayProbeHint(entries: readonly CnGatewayProbeEntry[]): str
   if (entries.length === 0) return undefined
   const working = entries.find(entry => entry.outcome === 'ok')
   if (working !== undefined) {
-    return `${working.host} answered this credential: set ${WORKBUDDY_CN_BASE_ENV}=https://${working.host} `
-      + '(or the CN gateway field in the card) to use it.'
+    return `${working.host} answered the billing read for this credential. It is a billing candidate only; `
+      + `verify chat/check-in before setting the global ${WORKBUDDY_CN_BASE_ENV}=https://${working.host} override.`
   }
   if (entries.every(entry => entry.outcome === 'gateway-auth')) {
-    return 'every probed CN host refused at the edge the same way — the host is not the difference, the credential is. '
-      + 'Sign in again or switch account.'
+    return 'every probed CN host refused at the edge the same way — the host is not the difference. '
+      + 'An edge response cannot distinguish a credential refusal from route/policy; sign in again or switch account as the next diagnostic, not as proof of revocation.'
   }
   return 'no probed CN host answered ok; see the per-host lines above.'
 }

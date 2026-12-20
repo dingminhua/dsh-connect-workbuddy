@@ -78,6 +78,18 @@ describe('probeCnGateways', () => {
     expect(entries[0]?.detail).not.toContain('token-fixture-value')
     expect(entries[0]?.detail).toContain('[redacted]')
   })
+
+  it('redacts JWTs and token query parameters with the shared upstream rule', async () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1aWQtMSJ9.signature'
+    const entries = await probeCnGateways({
+      credential,
+      exclude: 'www.codebuddy.cn',
+      probe: async () => { throw new Error(`token=${jwt}?access_token=secret-value`) },
+    })
+    expect(entries[0]?.detail).not.toContain(jwt)
+    expect(entries[0]?.detail).not.toContain('secret-value')
+    expect(entries[0]?.detail).toContain('[redacted')
+  })
 })
 
 describe('cnGatewayProbeHint', () => {
@@ -89,6 +101,8 @@ describe('cnGatewayProbeHint', () => {
       entry('copilot.tencent.com', 'gateway-auth', 401),
       entry('wb.tencentbuddy.com', 'ok'),
     ])
+    expect(hint).toContain('billing candidate only')
+    expect(hint).toContain('verify chat/check-in')
     expect(hint).toContain('WORKBUDDY_CN_BASE=https://wb.tencentbuddy.com')
   })
 
@@ -98,6 +112,7 @@ describe('cnGatewayProbeHint', () => {
       entry('wb.tencentbuddy.com', 'gateway-auth', 401),
     ])
     expect(hint).toContain('the host is not the difference')
+    expect(hint).toContain('cannot distinguish a credential refusal from route/policy')
     expect(hint).not.toContain('WORKBUDDY_CN_BASE')
   })
 
