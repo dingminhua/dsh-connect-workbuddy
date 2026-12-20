@@ -767,8 +767,8 @@ export interface WorkBuddyPoolPreferences {
    * is about keeping an account usable, which is orthogonal to claiming a reward:
    * the background pass covers every renewable pool member — consumer AND
    * enterprise — and the on-use gate covers every renewable account in the
-   * region. Desktop and imported credentials stay read-only; legacy unknown
-   * records are renewable and become plugin-owned after a successful refresh.
+   * region. Desktop, imported, and unclassified legacy credentials stay
+   * read-only.
    * It has its own clock so it keeps running on days when every reward was
    * already settled.
    *
@@ -1178,7 +1178,7 @@ const poolConfig = z.object({
    * margin is a local read, sends no upstream request, never spends credit, and
    * never changes which account serves a request.
    */
-  refreshCredentials: z.boolean().default(true).description('Refresh renewable logins early while they are close to expiry — within 5 days or a quarter of their lifetime, whichever comes first — whenever they are used; the background pass checks renewable pool members (opt-out). Desktop and imported credentials are read-only and never refreshed; legacy unknown records are promoted to plugin-owned on success. When off, no early refresh happens; an expired renewable login is refreshed on demand the next time it is needed.'),
+  refreshCredentials: z.boolean().default(true).description('Refresh plugin-owned logins early while they are close to expiry — within 5 days or a quarter of their lifetime, whichever comes first — whenever they are used; the background pass checks renewable pool members (opt-out). Desktop, imported, and unclassified legacy credentials are read-only and never refreshed. When off, no early refresh happens; an expired plugin-owned login is refreshed on demand the next time it is needed.'),
   orderAccountIds: z.array(z.string()).default([]).description('The user\'s hand-ordered pool order, as account ids. Independent of membership: an id need not be checked in (it only takes effect once the account is a member), and ids not listed sort last. Separate from memberAccountIds so reordering never conflicts with, or is destroyed by, a membership edit.'),
 })
 
@@ -6121,7 +6121,7 @@ export function apply(ctx: Context, config: Config): void {
     // profile, or the user unchecked everyone), and the settings-change hook
     // re-syncs the moment it stops being empty.
     const prefs = poolPreferencesOf(current(), region)
-    return prefs.refreshCredentials && prefs.memberAccountIds.length > 0
+    return prefs.enabled && prefs.refreshCredentials && prefs.memberAccountIds.length > 0
   }
 
   /**
@@ -6133,9 +6133,9 @@ export function apply(ctx: Context, config: Config): void {
    * succeed must not stop the rest of the pool, and `refreshNow` already leaves a
    * usable unexpired token in place when it fails.
    *
-   * Members only, and only renewable owners: plugin OAuth and legacy unknown
-   * sessions are renewed, while desktop and imported credentials stay read-only
-   * even when they are checked into the pool.
+   * Members only, and only plugin-owned sessions are renewed. Desktop, imported,
+   * and unclassified legacy credentials stay read-only even when checked into
+   * the pool.
    */
   async function credentialRefreshTick(region: WorkBuddyRegion): Promise<void> {
     if (credentialRunning[region] === true) return
@@ -6145,7 +6145,7 @@ export function apply(ctx: Context, config: Config): void {
       // must stop the work, and the settings object is live.
       if (!credentialRefreshEnabled(region)) return
       for (const member of await poolMemberAccounts(region)) {
-        if (!isRenewableCredentialOwner(member.credentialOwner ?? 'unknown')) continue
+        if (!isRenewableCredentialOwner(member.credentialOwner ?? 'desktop')) continue
         await stacks[region].store.credentialForUse(member.id).catch(() => undefined)
       }
       scheduleCredentialRefresh(region, CREDENTIAL_IDLE_MS)

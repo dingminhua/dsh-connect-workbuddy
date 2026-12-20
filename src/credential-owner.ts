@@ -9,11 +9,10 @@
  * `plugin`  — added by the plugin's own QR OAuth sign-in; the plugin renews it.
  * `desktop` — read from the WorkBuddy desktop app's auth file; read-only here.
  * `import`  — added by the user from an exported credential file; read-only.
- * `unknown` — legacy vault entry with no recorded owner. It is renewable; a
- *             successful refresh promotes it to `plugin`. Old imports and old
- *             plugin OAuth entries share this shape, so the aggressive policy
- *             accepts the old-import rotation risk in exchange for not forcing
- *             old plugin OAuth users to sign in again.
+ * `unknown` — legacy type kept for compatibility with old fixtures and old
+ *             status data. It is treated as untrusted and is not renewable.
+ *             Vault readers migrate an unannotated entry to `desktop`, unless
+ *             `refreshedFrom` proves the plugin issued the token pair.
  */
 export type WorkBuddyCredentialOwner = 'plugin' | 'desktop' | 'import' | 'unknown'
 
@@ -35,12 +34,12 @@ export function isWorkBuddyCredentialOwner(value: unknown): value is WorkBuddyCr
 /**
  * Whether the plugin may renew this owner's session.
  *
- * `plugin` sessions and legacy `unknown` records may be renewed. Desktop and
- * imported credentials are read-only: rotating their refresh token can
- * invalidate the source session (#439).
+ * Only `plugin` sessions may be renewed. Desktop, imported, and legacy
+ * unclassified credentials are read-only because rotating their refresh token
+ * can invalidate the source session (#439).
  */
 export function isRenewableCredentialOwner(owner: WorkBuddyCredentialOwner): boolean {
-  return owner === 'plugin' || owner === 'unknown'
+  return owner === 'plugin'
 }
 
 /** Whether the owner is read-only for the plugin. */
