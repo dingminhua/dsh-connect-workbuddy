@@ -374,4 +374,15 @@ describe('an elapsed cooldown says nothing instead of contradicting the dot', ()
         `${outcome} live tone`).toBe('warn')
     }
   })
+
+  it('does not keep a stale self-healing exclusion yellow after its cooldown', () => {
+    for (const excludedBy of ['rate-limited', 'model-busy', 'unavailable', 'failed'] as const) {
+      expect(stateTone({ probe: { outcome: excludedBy, retryAtMs: RETRY_PAST }, excludedBy }, NOW))
+        .toBe('unknown')
+    }
+    // A different hard exclusion still owns the row even if an old transport
+    // cooldown elapsed; only the matching self-healing reason goes grey.
+    expect(stateTone({ probe: { outcome: 'unavailable', retryAtMs: RETRY_PAST }, excludedBy: 'below-credit-floor' }, NOW))
+      .toBe('error')
+  })
 })

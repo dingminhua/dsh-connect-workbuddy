@@ -1130,6 +1130,22 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
    * each of them triggers (the same reason the batch is serialized).
    */
   const autoRetested = useRef(new Set<string>())
+  const [retryClock, setRetryClock] = useState(0)
+  useEffect(() => {
+    if (!mounted.current || pool === undefined || !active.enabled) return
+    const now = Date.now()
+    const nextRetryAtMs = pool.accounts.reduce((nearest, account) => {
+      if (!active.memberAccountIds.includes(account.accountId) || autoRetested.current.has(account.accountId)) return nearest
+      const probe = account.probe
+      if (probe === undefined || probe.retryAtMs === undefined || probe.retryAtMs <= now) return nearest
+      if (probe.outcome !== 'rate-limited' && probe.outcome !== 'model-busy'
+        && probe.outcome !== 'unavailable' && probe.outcome !== 'failed') return nearest
+      return Math.min(nearest, probe.retryAtMs)
+    }, Number.POSITIVE_INFINITY)
+    if (!Number.isFinite(nextRetryAtMs)) return
+    const timer = setTimeout(() => { setRetryClock(value => value + 1) }, Math.max(0, nextRetryAtMs - now) + 25)
+    return () => { clearTimeout(timer) }
+  }, [active.enabled, active.memberAccountIds, pool, retryClock])
   useEffect(() => {
     if (!mounted.current || pool === undefined || !active.enabled) return
     if (rowBusyAccountId !== undefined || busy !== undefined) return
@@ -1150,7 +1166,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       // an exhausted quota or a rejected credential is not cleared by waiting —
       // Credit recovery is confirmed by a balance read after check-in, top-up
       // or package refresh, rather than a paid model probe on a timer.
-      if (probe.outcome !== 'rate-limited' && probe.outcome !== 'model-busy') continue
+      if (probe.outcome !== 'rate-limited' && probe.outcome !== 'model-busy'
+        && probe.outcome !== 'unavailable' && probe.outcome !== 'failed') continue
       // A cooldown that still RUNS is not this state: the row already states its
       // countdown (「… 之后可再用」), and the number it states is the upstream's own
       // answer. Re-testing it now would spend a request to learn what the row is
@@ -1164,7 +1181,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       void runRowTest(account.accountId)
       return
     }
-  }, [active.enabled, active.memberAccountIds, busy, pool, rowBusyAccountId, runRowTest])
+  }, [active.enabled, active.memberAccountIds, busy, pool, retryClock, rowBusyAccountId, runRowTest])
 
   /**
    * Claim ONE benefit on ONE account, from its row (issue #79).

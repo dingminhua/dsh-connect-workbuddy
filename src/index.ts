@@ -4866,7 +4866,7 @@ export function apply(ctx: Context, config: Config): void {
    * without one. That is a real state, not a failure: the plugin supports
    * running with no pool at all.
    */
-  const explainPoolShortfall = async (region: WorkBuddyRegion): Promise<string | undefined> => {
+  const explainPoolShortfall = async (region: WorkBuddyRegion): Promise<{ message: string, transient: boolean } | undefined> => {
     if (!poolPreferencesOf(current(), region).enabled) return undefined
     const members = await localPoolMembers(region)
     if (members.length === 0) return undefined
@@ -4885,14 +4885,16 @@ export function apply(ctx: Context, config: Config): void {
       // Nothing is excluded, yet failover found no candidate: every member was
       // either already tried this request or has no resolvable credential. The
       // first is the common case and the honest one to report.
-      return '池中其余账号本次请求都已尝试过'
+      return { message: '池中其余账号本次请求都已尝试过', transient: false }
     }
     // One clause per DISTINCT reason, with a count, so "三个账号都在冷却" reads
     // as one fact rather than three repetitions of the same sentence.
     const counts = new Map<WorkBuddyPoolExclusion, number>()
     for (const entry of excluded) counts.set(entry.excludedBy, (counts.get(entry.excludedBy) ?? 0) + 1)
     const parts = [...counts.entries()].map(([reason, count]) => `${String(count)} 个${poolExclusionClause(reason)}`)
-    return `池中已无可用账号（${parts.join('、')}）`
+    const transient = [...counts.keys()].some(reason =>
+      reason === 'rate-limited' || reason === 'model-busy' || reason === 'unavailable' || reason === 'failed')
+    return { message: `池中已无可用账号（${parts.join('、')}）`, transient }
   }
 
   /**
@@ -4914,6 +4916,8 @@ export function apply(ctx: Context, config: Config): void {
       case 'account-restricted': return '账号被上游限制使用'
       case 'not-found': return '账号已不存在'
       case 'below-credit-floor': return '账号积分低于安全线'
+      case 'unavailable': return '账号暂时无法连接'
+      case 'failed': return '账号请求失败'
       case 'unusable': return '账号不可用'
       default: return '账号不可用'
     }
