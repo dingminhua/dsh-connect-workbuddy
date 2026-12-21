@@ -32,6 +32,7 @@ import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { DsmlStreamBuffer } from './dsml-recovery.ts'
 import type { BufferOutcome, RecoveredToolCall, RecoveryGate } from './dsml-recovery.ts'
 import { parseQueueAnswer, queueNoticeText } from './queue.ts'
+import { parseUpstreamResetAt } from './probe.ts'
 import {
   declaredTools,
   prepareChatBody,
@@ -367,20 +368,16 @@ const KIND_STATUS: Readonly<Record<UpstreamErrorKind, number>> = {
  * `TIMEOUT`, `TRANSPORT` and `EMPTY_RESPONSE` are in its retry set, so the
  * spelling decides which of two very different things happens next.
  *
- * `soft_rate` is the one kind that spelling got wrong. The upstream's 429 says
- * "usage exceeds the frequency limit, and it resets at 13:37" — hours away, not
- * two seconds. Sent as `soft_rate` it reads as an ordinary rate limit, enters
- * the in-place retry set, and spends the whole retry budget on an endpoint that
- * cannot recover within it; by the time cross-provider failover is offered, the
- * turn has already failed. The upstream's own words are Chinese, so the
- * phrase-based classifier cannot see the distinction either — the label is the
- * only channel left to carry it.
- *
- * `quota_exceeded` is the minimal honest translation: it is the WORDS the host
- * recognises, and it matches what the upstream is actually saying. The HTTP
- * status stays 429 (that is what the upstream returned — relabelling it 402
- * would misreport the upstream), and the upstream's own message is still passed
- * through verbatim for a human to read.
+ * `soft_rate` is NO LONGER translated to `quota_exceeded`. The host reads
+ * `quota_exceeded` as `QUOTA` and its chat client then replaces this plugin's
+ * message with the hard-coded 「当前请求的额度已用尽」 copy, discarding the
+ * upstream's reset time. Kept as `soft_rate`, the 429 classifies as `RATE_LIMIT`
+ * and the plugin's own wording reaches the reader. To still keep a long reset
+ * out of the host's in-place retry set, the 6004 response carries a `Retry-After`
+ * derived from the reset sentence in its body (a delay above the host's 10 s
+ * retry cap makes `dsh-llm-retry` skip the retry) and `x-should-retry: false`
+ * to stop pi-ai's own retry loop. The HTTP status stays 429, matching the
+ * upstream response.
  *
  * Every other kind already lands outside the retry set by its status alone
  * (`hard_credit` 402 → quota, `session_dead` 401 → auth, 502/400 → other), so
@@ -417,10 +414,10 @@ const KIND_STATUS: Readonly<Record<UpstreamErrorKind, number>> = {
  * exactly what a 14003 is: measured against the same credential and second,
  * five consecutive sends gave 200/200/200/200/429.
  *
- * `soft_rate` keeps the translation, and the contrast is the whole point: its
- * reset is hours away, so the retry budget cannot produce an answer and must
- * not be spent. One word, two opposite temporal claims — so the spelling
- * follows the clock, not the status code both share.
+ * The old `soft_rate` translation is gone for the same reason as `model_busy`:
+ * a spelling that changes the host's user-visible copy is not a harmless label.
+ * Its long reset is still respected, but through `Retry-After` rather than a
+ * misleading `QUOTA` classification (see `tests/shim.spec.ts`).
  *
  * `channel_reject` is not listed, and the reason is the same rule applied to a
  * third clock: the gate's verdict is DETERMINISTIC for a given prompt, so an
@@ -428,10 +425,11 @@ const KIND_STATUS: Readonly<Record<UpstreamErrorKind, number>> = {
  * cross-provider failover cannot help either (every account sends that same
  * prompt). Its 400 already places it outside the host's retry set, so `type`
  * alone, untranslated, is the honest spelling.
+ *
+ * No upstream kind is translated today. Both entries this map once held were
+ * removed because a translated code changed the host's user-visible copy.
  */
-const KIND_HOST_CODE: Partial<Readonly<Record<UpstreamErrorKind, string>>> = {
-  soft_rate: 'quota_exceeded',
-}
+const KIND_HOST_CODE: Partial<Readonly<Record<UpstreamErrorKind, string>>> = {}
 
 /**
  * The `code` to write for an upstream failure, given its classified kind.
@@ -442,6 +440,25 @@ const KIND_HOST_CODE: Partial<Readonly<Record<UpstreamErrorKind, string>>> = {
  */
 function hostErrorCode(kind: UpstreamErrorKind): string {
   return KIND_HOST_CODE[kind] ?? kind
+}
+
+/**
+ * Headers for a `soft_rate` 429 (business code 6004).
+ *
+ * `x-should-retry: false` stops pi-ai's own retry loop. `Retry-After` comes
+ * from the reset sentence the upstream puts in its 429 body (the gateway sends
+ * no header of its own); when that reset is beyond the host's retry delay cap
+ * (`dsh-llm-retry` normal policy: 10 s), the host skips its in-place retry
+ * instead of spending five requests on a wall that will not move. No time is
+ * invented: an unparsable message sends no Retry-After.
+ */
+function softRateErrorHeaders(message: string, nowMs = Date.now()): Readonly<Record<string, string>> {
+  const headers: Record<string, string> = { 'x-should-retry': 'false' }
+  const resetAtMs = parseUpstreamResetAt(message)
+  if (resetAtMs !== undefined && resetAtMs > nowMs) {
+    headers['retry-after'] = String(Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000)))
+  }
+  return headers
 }
 
 function writeJson(
@@ -2697,6 +2714,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         result.kind,
         `workbuddy 上游失败：${failoverReasonText(result)}（http ${result.status}）${note}${why}${stamp}。${body}${provenance}`,
         hostErrorCode(result.kind),
+        result.kind === 'soft_rate' ? softRateErrorHeaders(result.message) : undefined,
       )
       return
     }

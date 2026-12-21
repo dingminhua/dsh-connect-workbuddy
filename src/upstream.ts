@@ -5756,7 +5756,7 @@ export type WorkBuddyCatalogSource = 'app' | 'cli' | 'legacy'
  * `gpt-5.4` / `glm-5.2`, the app one carries `max-model` / `hy4free` /
  * `hy4std` (measured on a real account 2026-11-06).
  *
- * So when one read fails — a rate limit (`soft_rate` / `quota_exceeded`), a
+ * So when one read fails — a rate limit (`soft_rate`), a
  * transport error — the fallback to the OTHER document is a downgrade, not a
  * convenience: every row the refused document published is missing from the
  * answer. The fallback used to be reported only in the log, and the roster it
