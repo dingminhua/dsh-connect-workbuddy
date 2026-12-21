@@ -99,13 +99,13 @@ async function rawRequest(
 async function request(
   shim: WorkBuddyShim,
   init: { method?: string; path?: string; headers?: Record<string, string>; body?: string },
-): Promise<{ status: number; body: string }> {
+): Promise<{ status: number; body: string; headers: Headers }> {
   const response = await fetch(`${shim.baseUrl()}${init.path ?? '/healthz'}`, {
     method: init.method ?? 'GET',
     headers: init.headers ?? {},
     ...init.body === undefined ? {} : { body: init.body },
   })
-  return { status: response.status, body: await response.text() }
+  return { status: response.status, body: await response.text(), headers: response.headers }
 }
 
 async function authed(shim: WorkBuddyShim, extra: Record<string, string> = {}): Promise<Record<string, string>> {
@@ -326,7 +326,7 @@ describe('shim inbound hardening', () => {
    * over the exact string this shim produces. Retyping the regex here would
    * prove only that two copies of it agree today.
    */
-  it('writes a quota code the host classifies as terminal, not as a rate limit', async () => {
+  it('writes a soft_rate code the host classifies as RATE_LIMIT, not quota', async () => {
     shim = makeShim({ chatStream: async () => ({ ok: false, status: 429, kind: 'soft_rate', message: '用量超限' }) })
     await shim.ready
     const response = await request(shim, {
@@ -340,27 +340,63 @@ describe('shim inbound hardening', () => {
     const body = JSON.parse(response.body) as { error: { type: string, code: string, message: string } }
     // `type` stays the plugin's own kind — it is what a human reads in a log.
     expect(body.error.type).toBe('soft_rate')
-    expect(body.error.code).toBe('quota_exceeded')
+    expect(body.error.code).toBe('soft_rate')
     // The upstream's own words still reach the reader.
     expect(body.error.message).toContain('用量超限')
+    expect(response.headers.get('x-should-retry')).toBe('false')
+    // No reset sentence in this body: do not invent a Retry-After.
+    expect(response.headers.get('retry-after')).toBeNull()
 
     // The claim, checked against the host's real rule rather than a copy of it.
     const { isQuotaExceededError } = await import('@deepseek-ai/dsh-llm')
-    expect(isQuotaExceededError(`${body.error.type} ${body.error.code}`)).toBe(true)
-    // …and the spelling it replaced would NOT have been, which is the whole bug.
-    expect(isQuotaExceededError('soft_rate soft_rate')).toBe(false)
+    expect(isQuotaExceededError(`${body.error.type} ${body.error.code}`)).toBe(false)
+    expect(isQuotaExceededError(`${body.error.type} ${body.error.code} ${body.error.message}`)).toBe(false)
+    // The old spelling is what made the host swap the message for its quota copy.
+    expect(isQuotaExceededError('soft_rate quota_exceeded')).toBe(true)
   })
 
-  it('leaves every other upstream kind spelled as its own kind', async () => {
-    // Only `soft_rate` moves: `hard_credit` is 402 (quota by status anyway) and
-    // the rest already land outside the host's retry set. A translation nobody
-    // needs is a lie waiting to drift.
+  it('turns the 6004 reset sentence into Retry-After without becoming quota', async () => {
+    const resetAtMs = Date.UTC(2099, 0, 1, 0, 0, 0)
+    const message = JSON.stringify({
+      code: 6004,
+      msg: '您的使用量已超出频率限制，将在 2099-01-01 00:00:00 UTC+0 重置，您也可以切换其他模型继续使用。',
+    })
+    shim = makeShim({ chatStream: async () => ({ ok: false, status: 429, kind: 'soft_rate', message }) })
+    await shim.ready
+    const response = await request(shim, {
+      method: 'POST',
+      path: '/v1/chat/completions',
+      headers: await authed(shim, { 'content-type': 'application/json' }),
+      body: '{}',
+    })
+
+    expect(response.status).toBe(429)
+    const body = JSON.parse(response.body) as { error: { type: string, code: string, message: string } }
+    expect(body.error.type).toBe('soft_rate')
+    expect(body.error.code).toBe('soft_rate')
+    // The reset sentence is turned into a delay the host can compare with its
+    // retry cap; a small tolerance covers the clock moving between the request
+    // and this assertion.
+    const retryAfter = Number(response.headers.get('retry-after'))
+    expect(Number.isFinite(retryAfter)).toBe(true)
+    const expected = Math.ceil((resetAtMs - Date.now()) / 1000)
+    expect(Math.abs(retryAfter - expected)).toBeLessThanOrEqual(2)
+    expect(response.headers.get('x-should-retry')).toBe('false')
+
+    const { isQuotaExceededError } = await import('@deepseek-ai/dsh-llm')
+    expect(isQuotaExceededError(`${body.error.type} ${body.error.code} ${body.error.message}`)).toBe(false)
+  })
+
+  it('leaves every upstream kind spelled as its own kind', async () => {
+    // No kind is translated to a host-specific spelling now: `quota_exceeded`
+    // was the only entry and it made the host replace the plugin's message with
+    // its own fixed quota sentence. This list pins the code field for every kind.
     //
     // `model_busy` is in this list precisely BECAUSE issue #84: it used to be
     // translated onto `quota_exceeded`, which the host reads as an exhausted
     // balance and answers by replacing the message with 「当前请求的额度已用尽」.
     // See the test below for the classification that matters.
-    for (const kind of ['hard_credit', 'model_busy', 'session_dead', 'server', 'not_found', 'client'] as const) {
+    for (const kind of ['hard_credit', 'soft_rate', 'model_busy', 'session_dead', 'server', 'not_found', 'client'] as const) {
       shim = makeShim({ chatStream: async () => ({ ok: false, status: 500, kind, message: 'x' }) })
       await shim.ready
       const response = await request(shim, {
@@ -377,7 +413,8 @@ describe('shim inbound hardening', () => {
   })
 
   it('does not disguise the shim\'s own errors as upstream quota failures', async () => {
-    // `writeOpenAIError` serves both paths; only the upstream one translates.
+    // `writeOpenAIError` serves both the shim's own errors and upstream failures;
+    // neither path should disguise the shim's own errors as an upstream quota.
     // A 401 with no credential, or a 404 route, must stay themselves — telling
     // the host "quota exceeded" about our own bug would send it to failover
     // over an error no other provider can fix.
