@@ -4,6 +4,7 @@ import {
   isFileContentionWriteError,
   WorkBuddySettingsWriteError,
   writeAccountSlot,
+  writeRegionCreditLedger,
   writeRegionEnabled,
   writeRegionMultiplierRefresh,
   writeRegionModels,
@@ -721,6 +722,80 @@ describe('writeRegionMultiplierRefresh', () => {
       )
       expect(document()['regions']).toEqual({
         cn: { enabled: true, lastCatalog: [{ id: 'glm-5.3' }], multiplierRefreshHours: 3 },
+      })
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+})
+
+/**
+ * The credit-ledger toggle posts ONLY its own key (PR #448 fourth review #1).
+ *
+ * THE BUG THIS PINS. The region slot handed to this writer is built from the
+ * browser's settings mirror, which is stale for this namespace — in particular
+ * the `pool` picks can have been rewritten by a concurrent probe (#455). Posting
+ * the whole slot would send that stale `pool` back as if the user had typed it,
+ * undoing the Host's authoritative picks. As with the price-refresh test above,
+ * what is asserted is the REQUEST BODY, not the resulting document: on a host
+ * with no concurrent writes both shapes store the same slot, so a document-only
+ * check could not tell them apart.
+ */
+describe('writeRegionCreditLedger', () => {
+  function hostEndpoint(stored: Record<string, unknown>): {
+    posts: { field: string, value: Record<string, unknown> }[]
+    restore: () => void
+  } {
+    const posts: { field: string, value: Record<string, unknown> }[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (_url: never, init: { body?: string }) => {
+      const body = JSON.parse(init.body ?? '{}') as { field: string, value: Record<string, unknown> }
+      posts.push(body)
+      const merged: Record<string, unknown> = { ...stored }
+      for (const [region, slot] of Object.entries(body.value)) {
+        const prior = merged[region]
+        merged[region] = typeof prior === 'object' && prior !== null && typeof slot === 'object' && slot !== null
+          ? { ...(prior as Record<string, unknown>), ...(slot as Record<string, unknown>) }
+          : slot
+      }
+      return new Response(JSON.stringify({ ok: true, value: merged }), { status: 200 })
+    }) as typeof fetch
+    return { posts, restore: () => { globalThis.fetch = realFetch } }
+  }
+
+  it('posts only creditLedger, never the stale pool from the browser slot', async () => {
+    // Host's authoritative slot: a probe rewrote `pool` after the page loaded.
+    const host = hostEndpoint({
+      regions: { cn: { enabled: true, pool: ['fresh-account'], creditLedger: false } },
+    })
+    try {
+      const { scope } = scopeWith({
+        regions: { cn: { enabled: true, pool: ['stale-account'], creditLedger: false } },
+      })
+      await writeRegionCreditLedger(
+        scope,
+        'cn',
+        true,
+        { enabled: true, pool: ['stale-account'], creditLedger: true },
+      )
+      expect(host.posts).toHaveLength(1)
+      expect(host.posts[0]?.value).toEqual({ cn: { creditLedger: true } })
+      // The stale `pool` must not ride along.
+      expect('pool' in ((host.posts[0]?.value['cn'] ?? {}) as object)).toBe(false)
+      expect('enabled' in ((host.posts[0]?.value['cn'] ?? {}) as object)).toBe(false)
+    } finally {
+      host.restore()
+    }
+  })
+
+  it('still falls back to the complete slot when the Host endpoint is gone', async () => {
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (() => Promise.reject(new Error('no host endpoint'))) as typeof fetch
+    try {
+      const { scope, document } = scopeWith({ regions: { cn: { enabled: true, pool: ['a'] } } })
+      await writeRegionCreditLedger(scope, 'cn', true, { enabled: true, pool: ['a'], creditLedger: true })
+      expect(document()['regions']).toEqual({
+        cn: { enabled: true, pool: ['a'], creditLedger: true },
       })
     } finally {
       globalThis.fetch = realFetch

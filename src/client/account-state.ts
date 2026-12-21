@@ -156,6 +156,10 @@ export function availabilityLine(
 ): string | undefined {
   const creditLine = creditRecoveryLine(t, account)
   if (creditLine !== undefined) return creditLine
+  // A read-only credential can expire after an earlier successful probe. That
+  // dynamic exclusion outranks the stale `ok` measurement so the row cannot
+  // say "available" beside a red "sign-in expired" state.
+  if (account.excludedBy === 'credential-expired') return exclusionLabel(t, account.excludedBy)
   const probe = account.probe
   if (probe !== undefined) {
     // A SUCCESS is never waiting, whatever time came with it.
@@ -274,6 +278,7 @@ export function availabilityMark(
 ): string | undefined {
   const creditLine = creditRecoveryLine(t, account)
   if (creditLine !== undefined) return creditLine
+  if (account.excludedBy === 'credential-expired') return exclusionLabel(t, account.excludedBy)
   const probe = account.probe
   if (probe !== undefined) {
     // Same rule as {@link availabilityLine}: a success has no wait to state, so
@@ -340,6 +345,7 @@ export function availabilityMark(
  */
 function exclusionLabel(t: Translate, excludedBy: WorkBuddyWebPoolExclusion): string {
   switch (excludedBy) {
+    case 'credential-expired': return t('row.poolExcludedExpired')
     case 'rate-limited': return t('row.poolExcludedRateLimited')
     case 'model-busy': return t('row.poolExcludedModelBusy')
     case 'out-of-credit': return t('row.poolExcludedOutOfCredit')
@@ -536,7 +542,9 @@ export function withTestRow(
     ...(row.result.retryAtMs === undefined ? {} : { retryAtMs: row.result.retryAtMs }),
     ...(row.result.message === undefined ? {} : { message: row.result.message }),
   }
-  const excludedBy = exclusionOf(probe, nowMs)
+  const excludedBy = measured.excludedBy === 'credential-expired'
+    ? 'credential-expired'
+    : exclusionOf(probe, nowMs)
   const folded: WorkBuddyWebPoolAccount = {
     ...account,
     probe,

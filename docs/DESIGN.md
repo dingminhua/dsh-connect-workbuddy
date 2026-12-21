@@ -139,8 +139,8 @@ README「Known Limitations and Deferred Work」逐字写着——
    - 平台默认路径：`~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info`
    - 两种文档形态都支持：嵌套 `{"auth":{...},"account":{...}}` 与扁平 panel 形态
    - `expiryToMs()` 同时接受秒与毫秒
-   - **双凭据择新**：桌面端文件（只读）+ `$DSH_HOME/.workbuddy-auth.json`（持有刷新结果），取 `expiresAtMs` 较大者；桌面端文件永不写入
-   - 按需刷新：仅在 5 分钟余量内刷新，单飞去重；刷新失败但 token 未过期则继续用旧 token
+   - **按 owner 隔离**：插件扫码持有的 `plugin` 会话与来源未知的旧记录可续期（unknown 成功后转为 plugin）；桌面端与导入凭据只读，绝不拿它们的 refresh token 去上游轮换。桌面端文件永不写入
+   - **显式会话优先**：`plugin`/`import` 的 vault 条目优先于同一账号的桌面扫描；桌面端扫描只能更新 `desktop` 缓存。按需刷新使用 `min(5 天, 寿命 × 25%)` 余量并单飞去重；刷新失败但 token 未过期则继续用旧 token
 
 2. **上游协议**（`upstream.ts`）
    - chat：`POST {base}/v2/chat/completions`，base 由 `domain` 决定（`workbuddy.ai` → global，否则 cn → `copilot.tencent.com`）

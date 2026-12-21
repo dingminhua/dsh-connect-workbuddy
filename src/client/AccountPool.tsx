@@ -47,7 +47,7 @@ import { exclusionText } from './exclusion-text.ts'
 import { availabilityLine, formatShortClock, outcomeOk, outcomeText, stateColor } from './account-state.ts'
 import { formatCredits } from './credit-format.ts'
 import { lapsingOf } from './credit-lapse.ts'
-import { credentialValidity, credentialValidityText } from './credential-validity.ts'
+import { credentialOwnerText, credentialValidity, credentialValidityText } from './credential-validity.ts'
 import { BusyOverlay } from './BusyOverlay.tsx'
 import { CreditDetailButton } from './CreditDetailButton.tsx'
 import { DeviceModeBlockedDialog, DeviceProfileDialog } from './DeviceProfileDialog.tsx'
@@ -131,11 +131,12 @@ export interface PoolPreferences {
    * Refresh this region's logins EARLY while they are close to expiring. Draft, opt-OUT.
    *
    * A peer of the three reward switches, not a sub-option of check-in: it covers
-   * every pool member (consumer and enterprise alike) in its background pass and
-   * runs on its own clock, so it keeps working on days when the rewards were
-   * already settled. The on-use gate is region-wide, including manually selected
-   * non-pool accounts. Off stops early renewal on every path in this region; an
-   * already-expired login is still refreshed on demand the next time it is used.
+   * every renewable pool member (consumer and enterprise alike) in its
+   * background pass and runs on its own clock, so it keeps working on days when
+   * the rewards were already settled. Desktop and imported credentials are
+   * read-only; legacy unknown records are renewable. The on-use gate is region-wide, including
+   * manually selected non-pool accounts. Off stops early renewal on every path
+   * in this region; an expired plugin login is still refreshed on demand.
    */
   refreshCredentials: boolean
   /**
@@ -1641,10 +1642,11 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       // any of them. The reward jobs all target consumer accounts (an enterprise
       // account has no check-in — that is exactly what `enterprise` in the auth
       // store means), while renewal is about keeping a credential sendable, which
-      // every pool member needs. Its own clock, so it also keeps running on days
-      // when every reward was already settled. Off disables EARLY refresh on
-      // every path of this region (the background pass and use-driven hand-outs
-      // alike); a truly expired login still refreshes on demand when next used.
+      // every renewable pool member needs; desktop/import credentials stay
+      // read-only while unknown legacy records are renewable. Its own clock, so it also keeps running on days when
+      // every reward was already settled. Off disables EARLY refresh on every
+      // path of this region (the background pass and use-driven hand-outs
+      // alike); an expired plugin login still refreshes on demand when next used.
       // Same DOM shape and the same "draft until Save" rule keep the four
       // switches one visual family.
       h('div', { className: 'dsm-workbuddy-pool-auto-checkin' },
@@ -2315,6 +2317,9 @@ function renderAccountRow(input: {
   // whose issuance time is missing says so instead of drawing an invented bar.
   const validity = credentialValidity(account.credentialExpiresAtMs, account.credentialIssuedAtMs, Date.now())
   const validityText = validity === undefined ? undefined : credentialValidityText(t, validity)
+  const owner = account.credentialOwner ?? 'unknown'
+  const ownerText = credentialOwnerText(t, owner)
+  const hasOwner = account.credentialOwner !== undefined
 
   return h('div', {
     className: `dsm-workbuddy-pool-row${account.current ? ' dsm-workbuddy-pool-row-current' : ''}`,
@@ -2410,13 +2415,15 @@ function renderAccountRow(input: {
     // THE VALIDITY BLOCK, in the row's own middle column so it never competes
     // with the identity line or the credits for horizontal space. Line one is
     // the count, the date and the bar; line two is when it was last issued.
-    validity === undefined || validityText === undefined
+    validity === undefined && !hasOwner
       ? null
       : h('span', {
-          className: 'dsm-workbuddy-pool-validity'
-            + (validity.expired ? ' dsm-workbuddy-pool-validity-expired' : validity.urgent ? ' dsm-workbuddy-pool-validity-urgent' : ''),
-        },
-          h('span', { className: 'dsm-workbuddy-pool-validity-line' },
+      className: 'dsm-workbuddy-pool-validity'
+        + (validity?.expired === true ? ' dsm-workbuddy-pool-validity-expired' : validity?.urgent === true ? ' dsm-workbuddy-pool-validity-urgent' : ''),
+    },
+      validity === undefined || validityText === undefined
+        ? null
+        : h('span', { className: 'dsm-workbuddy-pool-validity-line' },
             h('span', { className: 'dsm-workbuddy-pool-validity-head' }, validityText.head),
             h('span', { className: 'dsm-workbuddy-pool-validity-date' }, validity.expiresLabel),
             // The bar is drawn ONLY when the proportion is known. An empty
@@ -2433,8 +2440,17 @@ function renderAccountRow(input: {
                   style: { width: `${Math.round(validity.remaining * 100)}%` },
                 })),
           ),
-          h('span', { className: 'dsm-workbuddy-pool-validity-issued' }, validityText.issued),
-        ),
+      h('span', { className: 'dsm-workbuddy-pool-validity-meta' },
+        validityText === undefined
+          ? null
+          : h('span', { className: 'dsm-workbuddy-pool-validity-issued' }, validityText.issued),
+        h('span', {
+          className: `dsm-workbuddy-pool-validity-owner dsm-workbuddy-pool-validity-owner-${owner}`,
+          title: ownerText.hint,
+          'data-credential-owner': owner,
+        }, ownerText.label),
+      ),
+    ),
     h('span', { className: 'dsm-workbuddy-pool-credits' },
       // The NOT-checked-in hint belongs with the credits, BEFORE the figure:
       // the success stamps live here too (issue #286), and the check-in cell is

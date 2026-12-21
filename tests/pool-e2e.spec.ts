@@ -1403,10 +1403,32 @@ describe('the credential renewal switch is projected from the real Host', () => 
   })
 
   it('reads the region switch live through real apply wiring: OFF skips early refresh, ON triggers it', async () => {
-    const authFile = await writeAuthFixture(root)
-    const accountId = await discoverAccountId(authFile)
-    // writeAuthFixture has one day left on its token, i.e. inside the default
-    // 5-day early-refresh window. The next hand-out must respect the switch.
+    const previousDshHome = process.env['DSH_HOME']
+    const isolatedHome = await mkdtemp(join(tmpdir(), 'wb-refresh-switch-e2e-'))
+    process.env['DSH_HOME'] = isolatedHome
+    const account = { uid: 'uid-switch', uin: '100000000009', nickname: 'Switch' }
+    const accountId = WorkBuddy.workbuddyAccountId(account)
+    const vaultDir = join(isolatedHome, 'workbuddy-vault', 'cn')
+    await mkdir(vaultDir, { recursive: true })
+    const now = Date.now()
+    await writeFile(join(vaultDir, `${accountId}.json`), JSON.stringify({
+      version: 1,
+      accountId,
+      refreshedAtMs: now - 1000,
+      owner: 'plugin',
+      auth: {
+        accessToken: 'token-plugin',
+        refreshToken: 'refresh-plugin',
+        domain: 'www.codebuddy.cn',
+        expiresAt: Math.floor((now + 86_400_000) / 1000),
+        refreshExpiresAt: Math.floor((now + 7 * 86_400_000) / 1000),
+        lastRefreshTime: Math.floor((now - 25 * 86_400_000) / 1000),
+      },
+      account,
+    }), 'utf8')
+    const authFile = join(root, 'missing-auth.info')
+    // One day left on a plugin-owned token, i.e. inside the default 5-day
+    // early-refresh window. The next hand-out must respect the switch.
     let refreshCalls = 0
     const realFetch = globalThis.fetch
     globalThis.fetch = (async (url: unknown) => {
@@ -1448,6 +1470,70 @@ describe('the credential renewal switch is projected from the real Host', () => 
       expect(refreshCalls, 'with the region switch ON a use-driven in-window hand-out refreshes').toBeGreaterThan(0)
     } finally {
       globalThis.fetch = realFetch
+      if (previousDshHome === undefined) delete process.env['DSH_HOME']
+      else process.env['DSH_HOME'] = previousDshHome
+    }
+  })
+
+  it('skips an expired read-only desktop member and serves from a renewable plugin member', async () => {
+    const previousDshHome = process.env['DSH_HOME']
+    const isolatedHome = await mkdtemp(join(tmpdir(), 'wb-owner-routing-'))
+    process.env['DSH_HOME'] = isolatedHome
+    const now = Date.now()
+    const desktopAccount = { uid: 'uid-desktop-expired', uin: '100000000002', nickname: 'DesktopExpired' }
+    const desktopId = WorkBuddy.workbuddyAccountId(desktopAccount)
+    const pluginAccount = { uid: 'uid-plugin-valid', uin: '100000000003', nickname: 'PluginValid' }
+    const pluginId = WorkBuddy.workbuddyAccountId(pluginAccount)
+    const authDir = join(root, 'owner-routing-auth')
+    await mkdir(authDir, { recursive: true })
+    const authFile = join(authDir, 'workbuddy-desktop.info')
+    await writeFile(authFile, JSON.stringify({
+      account: desktopAccount,
+      auth: {
+        accessToken: 'desktop-expired',
+        refreshToken: 'desktop-refresh',
+        domain: 'www.codebuddy.cn',
+        expiresAt: now - 60_000,
+        lastRefreshTime: now - 29 * 86_400_000,
+      },
+    }), 'utf8')
+    const vaultDir = join(isolatedHome, 'workbuddy-vault', 'cn')
+    await mkdir(vaultDir, { recursive: true })
+    await writeFile(join(vaultDir, `${pluginId}.json`), JSON.stringify({
+      version: 1,
+      accountId: pluginId,
+      refreshedAtMs: now - 1000,
+      owner: 'plugin',
+      auth: {
+        accessToken: 'plugin-valid',
+        refreshToken: 'plugin-refresh',
+        domain: 'www.codebuddy.cn',
+        expiresAt: Math.floor((now + 10 * 86_400_000) / 1000),
+        refreshExpiresAt: Math.floor((now + 20 * 86_400_000) / 1000),
+        lastRefreshTime: Math.floor((now - 86_400_000) / 1000),
+      },
+      account: pluginAccount,
+    }), 'utf8')
+    const shim = vi.spyOn(Shim, 'createWorkBuddyShim')
+    try {
+      await mount({
+        authFile,
+        regions: {
+          cn: {
+            enabled: true,
+            pool: { enabled: true, memberAccountIds: [desktopId, pluginId], refreshCredentials: false },
+          },
+        },
+      })
+      const options = shim.mock.calls[0]![0]
+      await options.prepareAccount!()
+      expect(WorkBuddy.workbuddyAccountId((await options.store.current())!)).toBe(pluginId)
+      expect(WorkBuddy.workbuddyAccountId((await options.failoverAccount!([]))!)).toBe(pluginId)
+      expect(await options.failoverAccount!([pluginId]), 'expired desktop member must not be used as failover').toBeUndefined()
+    } finally {
+      shim.mockRestore()
+      if (previousDshHome === undefined) delete process.env['DSH_HOME']
+      else process.env['DSH_HOME'] = previousDshHome
     }
   })
 })
@@ -1885,7 +1971,7 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     // second definition of "excluded" would let the reply blame a reason the
     // ranking never used — the card and the traffic disagreeing, but in prose.
     expect(explainer, 'the explanation re-derives the verdict instead of asking the pool')
-      .toContain('exclusionOf(')
+      .toContain('poolExclusionOf(')
     expect(explainer, 'the explanation duplicates the cooldown rule')
       .not.toContain('retryAtMs')
     // No network on the failure path: the user is waiting on a request that just

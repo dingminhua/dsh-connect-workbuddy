@@ -5368,6 +5368,19 @@ export interface WorkBuddyCredentialProvenance {
 }
 
 /**
+ * Observer for an edge-auth refusal.
+ *
+ * The provenance is the PUBLIC, log-safe description of where the credential
+ * came from. The credential itself is passed separately, never folded into
+ * that object: #404's demotion has to describe the refused CONTENT, or a new
+ * sign-in written to the same path stays hidden behind the old token's 401.
+ */
+export type WorkBuddyGatewayAuthObserver = (
+  provenance: WorkBuddyCredentialProvenance,
+  credential: WorkBuddyCredential,
+) => void
+
+/**
  * Build the provenance of a credential for an error message.
  *
  * One line, no token, no refresh token, no uid in full: a `uid`/`uin` is a
@@ -6025,7 +6038,7 @@ export class WorkBuddyUpstreamClient {
    */
   private readonly cnBaseOf: () => string
   /** Edge-auth failure observer; the host uses it to demote one file (#404). */
-  private readonly onGatewayAuth: ((provenance: WorkBuddyCredentialProvenance) => void) | undefined
+  private readonly onGatewayAuth: WorkBuddyGatewayAuthObserver | undefined
 
   constructor(
     private readonly onFallback?: (message: string) => void,
@@ -6049,7 +6062,7 @@ export class WorkBuddyUpstreamClient {
        */
       cnBase?: () => string
       /** Observe an edge-auth 401 for one credential file (#404). */
-      onGatewayAuth?: (provenance: WorkBuddyCredentialProvenance) => void
+      onGatewayAuth?: WorkBuddyGatewayAuthObserver
     } = {},
   ) {
     this.onGatewayAuth = options.onGatewayAuth
@@ -6069,7 +6082,11 @@ export class WorkBuddyUpstreamClient {
 
   /** Read one envelope and report edge-auth failures without calling them revocations. */
   private async readEnvelopeFor(response: Response, credential: WorkBuddyCredential): Promise<Envelope> {
-    return readEnvelope(response, provenanceOf(credential), provenance => this.onGatewayAuth?.(provenance))
+    return readEnvelope(
+      response,
+      provenanceOf(credential),
+      provenance => this.onGatewayAuth?.(provenance, credential),
+    )
   }
 
   /**
@@ -6207,7 +6224,7 @@ export class WorkBuddyUpstreamClient {
       // JSON routes report this through readEnvelopeFor; the chat route used to
       // return the same provenance without notifying the host, so #404's
       // demote-and-fallback never ran for the most common failure path (#429).
-      this.onGatewayAuth?.(provenanceOf(credential))
+      this.onGatewayAuth?.(provenanceOf(credential), credential)
     }
     return {
       ok: false,
@@ -6288,7 +6305,7 @@ export class WorkBuddyUpstreamClient {
     if (response.ok) return { ok: true, status: response.status, retryAfter, response }
     const body = (await response.text()).slice(0, ERROR_BODY_LIMIT)
     if (classifyUpstreamError(response.status, body) === 'gateway_auth') {
-      this.onGatewayAuth?.(provenanceOf(credential))
+      this.onGatewayAuth?.(provenanceOf(credential), credential)
     }
     return { ok: false, status: response.status, retryAfter, body }
   }

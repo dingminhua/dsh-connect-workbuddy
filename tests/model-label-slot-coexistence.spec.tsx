@@ -510,4 +510,10 @@ describe('no inter-plugin coordination (project invariant)', () => {
     expect(source).not.toMatch(/slots\.entries\s*\(/)
     expect(source).not.toMatch(/entriesOfSlot\s*\(/)
   })
+
+  it('truncates the name before a foreign badge can be clipped in a narrow row', () => {
+    const css = readFileSync(join(process.cwd(), 'src/client/styles.ts'), 'utf8')
+    expect(css).toMatch(/\.dsm-workbuddy-model-label\{[^}]*max-width:100%/)
+    expect(css).toMatch(/\.dsm-workbuddy-model-label>span:first-child\{[^}]*min-width:0[^}]*overflow:hidden[^}]*text-overflow:ellipsis/)
+  })
 })

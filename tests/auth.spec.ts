@@ -62,6 +62,29 @@ function accountDoc(overrides: Record<string, unknown>): Record<string, unknown>
   }
 }
 
+/**
+ * Seed a plugin-owned vault credential. Desktop files are now read-only (#439),
+ * so tests that exercise renewal must start from a renewable owner rather than
+ * from a desktop scan.
+ */
+async function addPluginAccount(
+  store: WorkBuddyCredentialStore,
+  overrides: Partial<Omit<WorkBuddyCredential, 'source' | 'filePath'>> = {},
+): Promise<string> {
+  const now = Date.now()
+  return store.addOAuthAccount({
+    accessToken: 'token-old',
+    refreshToken: 'r',
+    expiresAtMs: now + 60_000,
+    lastRefreshAtMs: now - 30 * 86_400_000,
+    domain: 'www.codebuddy.cn',
+    uid: 'uid-1',
+    uin: '100000000001',
+    nickname: 'Alpha',
+    ...overrides,
+  })
+}
+
 describe('parseWorkBuddyAuth', () => {
   it('reads the nested desktop document shape', () => {
     const credential = parseWorkBuddyAuth(JSON.stringify(accountDoc({})), '/tmp/a.info')
@@ -668,18 +691,20 @@ describe('WorkBuddyCredentialStore multi-account discovery', () => {
 
 describe('WorkBuddyCredentialStore refresh', () => {
   it('keeps a still-valid token when refresh fails', async () => {
-    await writeAuth(LIVE, accountDoc({
-      auth: { accessToken: 'token-live', refreshToken: 'r', expiresAt: Date.now() + 60_000 },
-    }))
+    const vaultDir = join(root, 'vault')
+    let calls = 0
     const store = new WorkBuddyCredentialStore({
-      authDirs: [join(root, AUTH_DIR)],
-      refresh: async () => { throw new Error('refresh endpoint down') },
+      authDirs: [join(root, 'missing')],
+      vaultDir,
+      refresh: async () => { calls += 1; throw new Error('refresh endpoint down') },
     })
+    await addPluginAccount(store, { accessToken: 'token-live', expiresAtMs: Date.now() + 60_000 })
     const credential = await store.resolve()
     expect(credential.accessToken).toBe('token-live')
+    expect(calls, 'the renewable credential must actually attempt refresh').toBe(1)
   })
 
-  it('persists a refresh to the unified vault and never writes the desktop file', async () => {
+  it('persists a plugin refresh to the unified vault and never writes the desktop file', async () => {
     const desktopPath = await writeAuth(LIVE, accountDoc({
       auth: { accessToken: 'token-old', refreshToken: 'r', expiresAt: Date.now() + 60_000 },
     }))
@@ -690,6 +715,7 @@ describe('WorkBuddyCredentialStore refresh', () => {
       vaultDir,
       refresh: async () => ({ accessToken: 'token-refreshed', expiresInSec: 3600 }),
     })
+    await addPluginAccount(store, { expiresAtMs: Date.now() + 60_000 })
     const credential = await store.resolve()
     expect(credential.accessToken).toBe('token-refreshed')
     expect(credential.source).toBe('dsh')
@@ -704,10 +730,8 @@ describe('WorkBuddyCredentialStore refresh', () => {
     }
     expect(saved.auth.accessToken).toBe('token-refreshed')
     expect(saved.auth.expiresAt).toBeGreaterThan(Date.now() / 1000)
-    // The live desktop sign-in still outranks the vault's refreshed copy
-    // (documented contract: the app keeps it current and the upstream always
-    // accepts it). The vault copy matters when the desktop file is gone —
-    // the OAuth case — where a store scanning ONLY the vault resolves it.
+    // The plugin-owned session outranks the same account's desktop file, and a
+    // store scanning ONLY the vault still resolves the refreshed copy.
     const reread = await new WorkBuddyCredentialStore({
       authDirs: [join(root, 'missing')],
       vaultDir,
@@ -730,13 +754,14 @@ describe('WorkBuddyCredentialStore refresh', () => {
       auth: { accessToken: 'token-old', refreshToken: 'r', expiresAt: Date.now() + 60_000 },
     }))
     const vaultDir = join(root, 'vault')
-    const before = Date.now()
     const store = new WorkBuddyCredentialStore({
       desktopPath,
       authDirs: [dirname(desktopPath)],
       vaultDir,
       refresh: async () => ({ accessToken: 'token-refreshed', expiresInSec: 2_419_200 }),
     })
+    await addPluginAccount(store, { expiresAtMs: Date.now() + 60_000 })
+    const before = Date.now()
     const credential = await store.resolve()
     expect(credential.accessToken).toBe('token-refreshed')
     // In memory as well as on disk: `refreshMarginMsFor` reads the runtime field.
@@ -761,38 +786,28 @@ describe('WorkBuddyCredentialStore refresh', () => {
   })
 
   it('serves the refreshed token after a restart instead of re-refreshing every time', async () => {
-    // The regression this guards: a token the plugin refreshed is strictly
-    // newer than the copy the app last wrote, but the live file still wins on
-    // the two-clock comparison. Without the `refreshedFrom` marker the store
-    // resurrected the desktop copy on every restart and refreshed again each
-    // time — the loop the merged vault exists to break.
-    const desktopPath = await writeAuth(LIVE, accountDoc({
-      auth: {
-        accessToken: 'token-desktop',
-        refreshToken: 'refresh-alpha',
-        domain: 'www.codebuddy.cn',
-        // Two minutes out, issued just under an hour ago: 25% of that lifetime
-        // is ~15 minutes, so "two minutes left" is inside the margin and the
-        // first resolve() refreshes. The LIFETIME matters here — a token issued
-        // moments ago has a margin of seconds under the ratio rule, and the test
-        // would be asserting against a state real credentials never reach.
-        expiresAt: Date.now() + 120_000,
-        lastRefreshTime: Date.now() - 3_400_000,
-      },
-    }))
-    const authDirs = [dirname(desktopPath)]
+    // The plugin-owned session is authoritative after a refresh, so restarts
+    // serve the refreshed copy instead of resurrecting a desktop file or
+    // refreshing again.
+    const vaultDir = join(root, 'vault')
+    const authDirs = [join(root, 'missing')]
     let refreshCalls = 0
     const refresh = async (): Promise<{ accessToken: string, expiresInSec: number }> => {
       refreshCalls += 1
       return { accessToken: `token-refreshed-${refreshCalls}`, expiresInSec: 7_200 }
     }
-    const first = await new WorkBuddyCredentialStore({ authDirs, region: 'cn', refresh }).resolve()
+    const seed = new WorkBuddyCredentialStore({ authDirs, region: 'cn', vaultDir, refresh })
+    await addPluginAccount(seed, {
+      expiresAtMs: Date.now() + 120_000,
+      lastRefreshAtMs: Date.now() - 3_400_000,
+    })
+    const first = await seed.resolve()
     expect(first.accessToken).toBe('token-refreshed-1')
     expect(refreshCalls).toBe(1)
 
     // Four more "restarts": each builds a fresh store over the SAME files.
     for (let restart = 0; restart < 4; restart++) {
-      const served = await new WorkBuddyCredentialStore({ authDirs, region: 'cn', refresh }).current()
+      const served = await new WorkBuddyCredentialStore({ authDirs, region: 'cn', vaultDir, refresh }).current()
       expect(served?.accessToken).toBe('token-refreshed-1')
     }
     // The whole point: the refresh happened once, not once per restart.
@@ -821,15 +836,16 @@ describe('WorkBuddyCredentialStore refresh', () => {
   })
 
   it('throws when the token is expired and refresh fails', async () => {
-    await writeAuth(LIVE, accountDoc({
-      auth: { accessToken: 'token-dead', refreshToken: 'r', expiresAt: Date.now() - 1000 },
-    }))
+    const vaultDir = join(root, 'vault')
+    let calls = 0
     const store = new WorkBuddyCredentialStore({
-      authDirs: [join(root, AUTH_DIR)],
-      ownPath: join(root, 'own-auth.json'),
-      refresh: async () => { throw new Error('nope') },
+      authDirs: [join(root, 'missing')],
+      vaultDir,
+      refresh: async () => { calls += 1; throw new Error('nope') },
     })
+    await addPluginAccount(store, { accessToken: 'token-dead', expiresAtMs: Date.now() - 1000 })
     await expect(store.resolve()).rejects.toThrow(/sign in again/)
+    expect(calls, 'the renewable credential must actually attempt refresh').toBe(1)
   })
 
   it('keeps the credential-rejected marker when an expired refresh is refused (issue #285)', async () => {
@@ -838,15 +854,14 @@ describe('WorkBuddyCredentialStore refresh', () => {
     // The cause: refresh()'s 401 was a WorkBuddyCredentialRejectedError, but the
     // expiry wrapper replaced it with a plain Error, so the card's classifier
     // could not see the refusal. The marker must survive resolve().
-    await writeAuth(LIVE, accountDoc({
-      auth: { accessToken: 'token-dead', refreshToken: 'r', expiresAt: Date.now() - 1000 },
-    }))
+    const vaultDir = join(root, 'vault')
     const rejected = new WorkBuddyCredentialRejectedError(401)
     const store = new WorkBuddyCredentialStore({
-      authDirs: [join(root, AUTH_DIR)],
-      ownPath: join(root, 'own-auth.json'),
+      authDirs: [join(root, 'missing')],
+      vaultDir,
       refresh: async () => { throw rejected },
     })
+    await addPluginAccount(store, { expiresAtMs: Date.now() - 1000 })
     const error = await store.resolve().then(() => undefined, (e: unknown) => e)
     expect(error).toBe(rejected)
     expect(isCredentialRejectedError(error)).toBe(true)
@@ -948,10 +963,6 @@ describe('WorkBuddyCredentialStore region scoping', () => {
   it('a region refresh persists into the region vault, leaving the legacy copy alone', async () => {
     const legacyPath = join(root, 'legacy.json')
     const vaultDir = join(root, 'vault-global')
-    await writeAuth(LIVE, {
-      account: { uid: 'uid-global', uin: '100000000009', nickname: 'Gamma-Global' },
-      auth: { accessToken: 'token-global-old', refreshToken: 'r', expiresAt: Date.now() + 60_000, domain: 'www.workbuddy.ai' },
-    })
     await writeFile(legacyPath, `${JSON.stringify({
       version: 1,
       credential: {
@@ -964,10 +975,18 @@ describe('WorkBuddyCredentialStore region scoping', () => {
 
     const store = new WorkBuddyCredentialStore({
       region: 'global',
-      authDirs: [join(root, AUTH_DIR)],
+      authDirs: [join(root, 'missing')],
       vaultDir,
       legacyOwnPath: legacyPath,
       refresh: async () => ({ accessToken: 'token-global-new', expiresInSec: 3600 }),
+    })
+    await addPluginAccount(store, {
+      accessToken: 'token-global-old',
+      expiresAtMs: Date.now() + 60_000,
+      domain: 'www.workbuddy.ai',
+      uid: 'uid-global',
+      uin: '100000000009',
+      nickname: 'Gamma-Global',
     })
     const credential = await store.resolve()
     expect(credential.accessToken).toBe('token-global-new')

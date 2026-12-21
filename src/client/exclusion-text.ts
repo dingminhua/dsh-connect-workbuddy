@@ -17,6 +17,7 @@ export function exclusionText(
   excludedBy: WorkBuddyWebPoolExclusion | undefined,
 ): string | undefined {
   switch (excludedBy) {
+    case 'credential-expired': return t('row.poolExcludedExpired')
     case 'rate-limited': return t('row.poolExcludedRateLimited')
     // Its own label, NOT `rate-limited`: the account is fine and the model is
     // loaded, and calling that "被限流" next to the account's name is what sent

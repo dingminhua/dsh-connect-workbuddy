@@ -92,31 +92,33 @@ describe('issue #429: demoted vault credentials remain recoverable', () => {
     expect((await store.current())?.accessToken).toBe('new-oauth-token')
   })
 
-  it('still serves the live file when its issuance is newer than the vault copy', async () => {
+  it('keeps a plugin OAuth session when the live file claims a newer issuance', async () => {
     await writeDesktop('newer-live-token', Date.now() + 60_000)
     const store = storeOf()
     await store.addOAuthAccount(oauthCredential('older-oauth-token'))
 
-    expect((await store.current())?.accessToken).toBe('newer-live-token')
+    expect((await store.current())?.accessToken).toBe('older-oauth-token')
   })
 
-  it('preserves an imported credential\'s original issuance time', async () => {
+  it('keeps an imported credential ahead of a newer desktop file and preserves its issuance time', async () => {
     await writeDesktop('newer-live-token', Date.now() - 86_400_000)
     const store = storeOf()
+    const issuedAtMs = Date.now() - 10 * 86_400_000
     await store.addOAuthAccount({
       ...oauthCredential('imported-old-token'),
-      lastRefreshAtMs: Date.now() - 10 * 86_400_000,
-    })
+      lastRefreshAtMs: issuedAtMs,
+    }, 'import')
 
-    expect((await store.current())?.accessToken).toBe('newer-live-token')
+    expect((await store.current())?.accessToken).toBe('imported-old-token')
   })
 
   it('a successful refresh replaces the rejected vault content and clears its demotion', async () => {
-    const desktopPath = await writeDesktop('expired-live-token', Date.now() - 10 * 86_400_000, Date.now() + 60_000)
     const store = storeOf(async () => ({ accessToken: 'refreshed-token', expiresInSec: 3600 }))
-    const id = (await store.accounts())[0]!.id
+    const id = await store.addOAuthAccount({
+      ...oauthCredential('expired-oauth-token'),
+      expiresAtMs: Date.now() - 60_000,
+    })
     store.demoteEdgeRejectedFile(join(vaultDir, `${id}.json`))
-    await rm(desktopPath)
 
     expect((await store.credentialForUse(id))?.accessToken).toBe('refreshed-token')
     // A second, stale desktop candidate must not win merely because the vault
@@ -133,8 +135,8 @@ describe('issue #429: demoted vault credentials remain recoverable', () => {
     await writeDesktop('same-token', Date.now() + 60_000)
 
     await store.accounts()
-    const rejected = (store as unknown as { edgeRejectedFiles: Set<string> }).edgeRejectedFiles
-    expect(rejected.has(vaultPath)).toBe(true)
+    const rejected = (store as unknown as { edgeRejectedFiles: Map<string, string | null> }).edgeRejectedFiles
+    expect(rejected.get(vaultPath)).toBeNull()
   })
 
   it('does not let a demoted vault fallback override a valid same-account desktop credential', async () => {
@@ -164,14 +166,19 @@ describe('issue #429: chat edge-auth failures notify the demotion observer', () 
       headers: { 'content-type': 'text/html' },
     })))
     const seen: Array<{ filePath?: string, domain?: string, source?: string }> = []
+    const refused: WorkBuddyCredential[] = []
     const client = new WorkBuddyUpstreamClient(undefined, {}, {
-      onGatewayAuth: provenance => seen.push(provenance),
+      onGatewayAuth: (provenance, credential) => {
+        seen.push(provenance)
+        refused.push(credential)
+      },
     })
 
     const result = await client.chatStream(credential, '{}')
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.kind).toBe('gateway_auth')
     expect(seen).toEqual([{ filePath: credential.filePath, domain: credential.domain, source: credential.source, expiresAtMs: credential.expiresAtMs }])
+    expect(refused).toEqual([credential])
   })
 
   it('probeChat reports the same edge-auth provenance once', async () => {
@@ -180,8 +187,12 @@ describe('issue #429: chat edge-auth failures notify the demotion observer', () 
       headers: { 'content-type': 'text/html', 'retry-after': '1' },
     })))
     const seen: Array<{ filePath?: string }> = []
+    const refused: WorkBuddyCredential[] = []
     const client = new WorkBuddyUpstreamClient(undefined, {}, {
-      onGatewayAuth: provenance => seen.push(provenance),
+      onGatewayAuth: (provenance, credential) => {
+        seen.push(provenance)
+        refused.push(credential)
+      },
     })
 
     const result = await client.probeChat(credential, '{}')
@@ -189,6 +200,7 @@ describe('issue #429: chat edge-auth failures notify the demotion observer', () 
     expect(result.status).toBe(401)
     expect(seen).toHaveLength(1)
     expect(seen[0]?.filePath).toBe(credential.filePath)
+    expect(refused).toEqual([credential])
   })
 
   it('probeChat does not demote a business JSON session rejection', async () => {

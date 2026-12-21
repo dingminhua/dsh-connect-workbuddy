@@ -38,8 +38,10 @@ import { ensureDeviceSalt, readDeviceSalt } from './device-salt.ts'
 import { readDeviceTokenFile, WORKBUDDY_DEVICE_TOKEN_FILE_ENV } from './device-token.ts'
 import { readDeviceSettings } from './device-profile.ts'
 import { createTuringSdk } from './turing-sdk.ts'
-import { WorkBuddyUpstreamClient, APP_VERSION, DEFAULT_WIRE_PROFILE, describeRequestHeaderNames } from './upstream.ts'
+import { WorkBuddyUpstreamClient, APP_VERSION, DEFAULT_WIRE_PROFILE, describeRequestHeaderNames, isGatewayAuthRejection } from './upstream.ts'
 import { resolveCnGateway, WORKBUDDY_CN_BASE_ENV } from './cn-gateway.ts'
+import { cnGatewayProbeLines, probeCnGateways } from './cn-gateway-probe.ts'
+import type { CnGatewayProbeEntry } from './cn-gateway-probe.ts'
 import type { WorkBuddyRegion, WorkBuddyWireIdentity } from './upstream.ts'
 import { FALLBACK_WORKBUDDY_MODELS, FALLBACK_WORKBUDDY_MODELS_GLOBAL } from './catalog.ts'
 import { WORKBUDDY_CONNECT_VERSION } from './version.ts'
@@ -115,8 +117,13 @@ type Action = 'doctor' | 'logout' | 'status'
  * only when they diverge, so a consumer that only knows version 9 keeps working
  * for every machine that never turned the switch on, and a machine that did
  * becomes legible instead of self-contradictory.
+ *
+ * 10 → 11: added `regions.cn.cnGatewayProbe` (see `cn-gateway-probe.ts`). Present
+ * only when the CN billing read was refused at the gateway EDGE, because only
+ * then is "which host refused" a question worth answering; a healthy status must
+ * not grow a block that says nothing.
  */
-const JSON_SCHEMA_VERSION = 10
+const JSON_SCHEMA_VERSION = 11
 
 /** Both regions, in reporting order. */
 const REGIONS: readonly WorkBuddyRegion[] = ['cn', 'global']
@@ -703,6 +710,8 @@ async function regionStatus(region: WorkBuddyRegion): Promise<{
   accountCount: number
   credits?: number
   creditsError?: string
+  /** Present only when the CN billing read was refused at the gateway edge; see `cn-gateway-probe.ts`. */
+  cnGatewayProbe?: CnGatewayProbeEntry[]
 }> {
   const store = makeStore(region)
   const client = new WorkBuddyUpstreamClient(undefined, {}, { cnBase: cliCnBase })
@@ -719,12 +728,49 @@ async function regionStatus(region: WorkBuddyRegion): Promise<{
     accountCount: accounts.length,
   }
   if (authStatus.state !== 'signed-in') return base
+  let credential: WorkBuddyCredential
   try {
-    const credential = await store.resolve()
-    return { ...base, credits: (await client.fetchCredits(credential)).total }
+    credential = await store.resolve()
   } catch (error: unknown) {
     return { ...base, credits: 0, creditsError: safeMessage(error) }
   }
+  try {
+    return { ...base, credits: (await client.fetchCredits(credential)).total }
+  } catch (error: unknown) {
+    return { ...base, credits: 0, creditsError: safeMessage(error), ...await cnGatewayProbe(region, error, credential) }
+  }
+}
+
+/**
+ * On a CN edge-auth rejection, ask every other allowlisted CN host whether the
+ * refusal follows the host or the credential (see `cn-gateway-probe.ts`).
+ *
+ * Only an EDGE refusal is probed: a JSON 401/403 is a verdict on the credential
+ * itself (`WorkBuddyCredentialRejectedError`), and re-asking three more hosts
+ * with a credential the business API already rejected would only add noise to
+ * the report. Duck-typed (`status` + `body`) rather than `instanceof`, for the
+ * same reason `isCredentialRejectedError` checks a marker: the caller and the
+ * thrower must agree even across module instances.
+ *
+ * The host that already answered is excluded — and WITHOUT an override that host
+ * is the billing base (`www.codebuddy.cn`), not the chat default
+ * (`copilot.tencent.com`): the billing call is the one that just failed, and the
+ * probe must not re-ask it.
+ */
+async function cnGatewayProbe(
+  region: WorkBuddyRegion,
+  error: unknown,
+  credential: WorkBuddyCredential,
+): Promise<{ cnGatewayProbe?: CnGatewayProbeEntry[] }> {
+  if (region !== 'cn') return {}
+  if (typeof error !== 'object' || error === null) return {}
+  const status = (error as { status?: unknown }).status
+  const body = (error as { body?: unknown }).body
+  if (typeof status !== 'number' || typeof body !== 'string') return {}
+  if (!isGatewayAuthRejection(status, body)) return {}
+  const resolved = resolveCnGateway(cliCnBase())
+  const inUse = resolved.ok && resolved.overridden ? resolved.host : 'www.codebuddy.cn'
+  return { cnGatewayProbe: await probeCnGateways({ credential, exclude: inUse }) }
 }
 
 async function status(jsonOutput: boolean): Promise<number> {
@@ -764,6 +810,7 @@ async function status(jsonOutput: boolean): Promise<number> {
         : fragment.credits !== undefined
           ? [`  Remaining credit: ${fragment.credits}`]
           : [],
+      ...cnGatewayProbeLines(fragment.cnGatewayProbe),
     ]),
     `Host bundle: ${hostAlive ? `running (pid ${heartbeat!.pid})` : hostState === 'stale' ? 'stale heartbeat (DSH process exited)' : 'not started in this profile'}`,
     'Client card: load failures are logged to the browser console only; the host providers are unaffected.',

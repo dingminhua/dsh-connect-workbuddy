@@ -2,9 +2,11 @@
  * WorkBuddy credential resolution.
  *
  * 参考：corrinehu/dsh-workbuddy-connect（MIT，Copyright (c) 2026 Corrine Hu）
- *   — 桌面端 auth 文件只读、刷新结果写入 $DSH_HOME 自有副本、双凭据取
- *     到期更晚者、按需刷新（5 分钟余量）与单飞去重、刷新失败但 token
- *     未过期则继续沿用旧 token。这些机制已在该项目验证，此处沿用。
+ *   — 桌面端 auth 文件只读、刷新结果写入 $DSH_HOME 自有副本、按需刷新与
+ *     单飞去重、刷新失败但 token 未过期则继续沿用旧 token。这些机制已在
+ *     该项目验证，此处沿用。原版「双凭据取到期更晚者」已被 owner 策略
+ *     取代：显式 plugin/import 会话权威，桌面端文件只作为只读来源或可更新
+ *     的 desktop 缓存。
  * 改动：原版只解析单个 `workbuddy-desktop.info`。WorkBuddy 桌面端在
  *   同一 auth 目录留下带时间戳的备份文件（`workbuddy-desktop.<stamp>.info`），
  *   实测这些文件各自持有不同账号的可用凭据（本机 6 个文件 → 2 个账号）。
@@ -21,6 +23,10 @@
  *   WORKBUDDY_APP_EXECUTABLE 指定」这条**可执行**的建议——对已登录的用户说
  *   「请重新登录一次」指向的是唯一无效的动作。判定只在失败路径上跑一次
  *   `diagnose()`，健康路径不付任何代价。
+ *   另（issue #439）：凭据按 owner 决定能否续期。插件自己扫码持有（plugin）
+ *   的会话可续期；桌面端、导入凭据，以及无法证明由插件签发的旧 vault 记录都只读。
+ *   只有带 refreshedFrom 的旧记录才证明插件曾经签发过这对 token。显式 plugin/import
+ *   的 vault 条目也不会被桌面扫描覆盖。
  *
  * @module dsh-connect-workbuddy/auth
  */
@@ -33,10 +39,26 @@ import { dirname, join, posix, resolve } from 'node:path'
 // crash in the standalone CLI, because tsdown shares this module with
 // `bin.ts`'s chunk. See `src/host-peers.ts` and issue #47.
 import { resolveDshHome, withFileLock, writeFileAtomic } from './host-peers.ts'
-import { isEncryptedFieldWrapper, openEncryptedField, readAtRestKey, WORKBUDDY_APP_EXECUTABLE_ENV } from './at-rest.ts'
+import {
+  clearAtRestKeyCache,
+  deriveAtRestKeyId,
+  encryptedFieldKeyId,
+  isEncryptedFieldWrapper,
+  openEncryptedField,
+  readAtRestKey,
+  WORKBUDDY_APP_EXECUTABLE_ENV,
+} from './at-rest.ts'
 import { protectCredentialDirectory } from './windows-acl.ts'
 import { resolveHostEnvironment, type HostEnvironment } from './host-environment.ts'
 import { isCredentialRejectedError, regionOf, type WorkBuddyRefreshOutcome, type WorkBuddyRegion } from './upstream.ts'
+import {
+  isAuthoritativeVaultOwner,
+  isReadOnlyCredentialOwner,
+  isRenewableCredentialOwner,
+  isWorkBuddyCredentialOwner,
+  type WorkBuddyCredentialOwner,
+  type WorkBuddyReadOnlyCredentialOwner,
+} from './credential-owner.ts'
 
 /** Normalized WorkBuddy credential, timestamps in epoch milliseconds. */
 export interface WorkBuddyCredential {
@@ -66,6 +88,11 @@ export interface WorkBuddyCredential {
   uin?: string
   /** Which auth file this came from; refreshes are always `dsh`. */
   source: 'desktop' | 'dsh'
+  /**
+   * Which session owns this credential. ABSENT on legacy vault entries and
+   * on credentials built by tests; read it through {@link credentialOwnerOf}.
+   */
+  owner?: WorkBuddyCredentialOwner
   /** Absolute path of the auth file this credential was read from. */
   filePath: string
   /**
@@ -165,6 +192,41 @@ export function isEncryptedCredentialError(value: unknown): value is WorkBuddyEn
     && (value as { code?: unknown }).code === ENCRYPTED_CREDENTIAL_CODE
 }
 
+/** Marker carried by {@link WorkBuddyReadOnlyCredentialError}; survives bundling. */
+export const READ_ONLY_CREDENTIAL_CODE = 'WORKBUDDY_READ_ONLY_CREDENTIAL'
+
+/**
+ * A read-only credential has expired and the plugin must not renew it.
+ *
+ * Desktop and imported sessions belong to their source: refreshing them here
+ * would rotate the source's refresh token and sign the other client out
+ * (#439). The error names the owner so the card and batch rows can tell the
+ * user where to renew instead of suggesting a plugin-side refresh.
+ */
+export class WorkBuddyReadOnlyCredentialError extends Error {
+  readonly code = READ_ONLY_CREDENTIAL_CODE
+  readonly owner: WorkBuddyReadOnlyCredentialOwner
+
+  constructor(owner: WorkBuddyReadOnlyCredentialOwner) {
+    super(
+      owner === 'desktop'
+        ? 'workbuddy: this sign-in belongs to the WorkBuddy desktop app and is read-only here;'
+          + ' sign in again in the desktop app, then retry'
+        : 'workbuddy: this imported credential is read-only and cannot be refreshed;'
+          + ' import a fresh credential, then retry',
+    )
+    this.name = 'WorkBuddyReadOnlyCredentialError'
+    this.owner = owner
+  }
+}
+
+/** Whether an error reports an expired credential the plugin may not refresh. */
+export function isReadOnlyCredentialError(value: unknown): value is WorkBuddyReadOnlyCredentialError {
+  return typeof value === 'object'
+    && value !== null
+    && (value as { code?: unknown }).code === READ_ONLY_CREDENTIAL_CODE
+}
+
 /** Constructor options; only {@link refresh} is required. */
 export interface WorkBuddyStoreOptions {
   /** Explicit desktop auth-file path, overriding env and platform defaults. */
@@ -217,6 +279,9 @@ export interface WorkBuddyStoreOptions {
    * schema. With the switch off, a credential inside the margin is returned
    * as-is and only an ALREADY EXPIRED one is refreshed on demand: the switch
    * turns off early renewal, not the recovery of an expired login.
+   *
+   * This switch only applies to renewable owners. Desktop and imported
+   * credentials are never refreshed regardless of this value.
    */
   earlyRefreshEnabled?: () => boolean
   /**
@@ -297,6 +362,12 @@ export interface WorkBuddyAccountChoice {
   accountName: string
   domain: string
   source: 'desktop' | 'dsh'
+  /**
+   * Session owner used by the card's source tag. Optional in the type so old
+   * test fixtures that only carry `source` keep compiling; the store always
+   * fills it from {@link credentialOwnerOf}.
+   */
+  credentialOwner?: WorkBuddyCredentialOwner
   tokenExpiresAtMs: number
   /**
    * Epoch ms the upstream issued the stored token (`auth.lastRefreshTime`).
@@ -425,6 +496,7 @@ function vaultDocument(credential: WorkBuddyCredential, accountId: string, refre
     version: VAULT_FORMAT_VERSION,
     accountId,
     refreshedAtMs: Date.now(),
+    owner: credentialOwnerOf(credential),
     ...refreshedFrom === undefined ? {} : { refreshedFrom: authFileName(refreshedFrom) },
     auth: {
       accessToken: credential.accessToken,
@@ -483,8 +555,23 @@ function parseVaultDocumentWithWriteTime(
   const refreshedFrom = typeof document['refreshedFrom'] === 'string' && document['refreshedFrom'] !== ''
     ? document['refreshedFrom']
     : undefined
+  // Legacy entries predate the owner field. refreshedFrom is written ONLY by
+  // the plugin refresh path, so its presence proves the plugin issued the
+  // token pair, even when the value names a desktop .info source. An old
+  // entry without that proof is treated as desktop-owned and read-only. Before
+  // owner tracking existed, a vault entry could be a copy of the desktop
+  // session, and rotating it during the first scan after login invalidated the
+  // desktop app refresh token.
+  const recordedOwner = document['owner']
+  // `unknown` was renewable in older builds. Treat it like a missing owner
+  // during migration, unless refreshedFrom proves that the plugin issued the
+  // current token pair. This prevents an old pool record from rotating the
+  // refresh token that the desktop app still owns.
+  const owner: WorkBuddyCredentialOwner = recordedOwner === 'plugin' || recordedOwner === 'import' || recordedOwner === 'desktop'
+    ? recordedOwner
+    : refreshedFrom === undefined ? 'desktop' : 'plugin'
   return {
-    credential: { ...credential, source: 'dsh' },
+    credential: { ...credential, source: 'dsh', owner },
     ...(refreshedAtMs === undefined ? {} : { refreshedAtMs }),
     ...(refreshedFrom === undefined ? {} : { refreshedFrom }),
   }
@@ -655,6 +742,8 @@ const CREDENTIAL_REFRESH_MARGIN_RATIO = 0.25
 interface VaultDocument {
   version: typeof VAULT_FORMAT_VERSION
   accountId: string
+  /** Session owner; absent on documents written before ownership was recorded. */
+  owner?: WorkBuddyCredentialOwner
   /**
    * Local epoch ms of the write that last produced this entry — the FRESHNESS
    * signal the merge rule compares against a desktop document's
@@ -664,22 +753,18 @@ interface VaultDocument {
    */
   refreshedAtMs?: number
   /**
-   * The file NAME of the desktop candidate this entry was refreshed FROM, when
-   * the entry was produced by {@link WorkBuddyCredentialStore.refreshNow} on
-   * that very file.
+   * The file NAME of the credential this entry was refreshed FROM, when the
+   * entry was produced by {@link WorkBuddyCredentialStore.refreshNow}.
    *
-   * This is the third state the two-clock comparison could not express. The
-   * serve rule gives the live desktop file absolute priority (see
-   * {@link fileRank}), which is correct while the app keeps writing a healthy
-   * token — but a token the plugin itself refreshed is strictly newer than the
-   * one the app last wrote, and re-reading the live file on every restart
-   * resurrects the stale copy, so each restart refreshes again (a loop the
-   * merged vault was meant to break). Name equality is exact and cheap: it
-   * says "this entry IS a refresh of that file", which no timestamp can.
+   * The field also proves legacy entries were plugin-issued, because only the
+   * plugin's refresh path writes it. For non-authoritative cache entries it
+   * still breaks the restart refresh loop: a token the plugin refreshed is
+   * strictly newer than the copy the app last wrote, so the live desktop file
+   * must not resurrect that stale copy on every restart.
    *
    * Absent for entries written by a scan (the plugin did not refresh them) and
    * for entries written by OAuth sign-in or an import (nothing was refreshed),
-   * so those keep the old precedence untouched.
+   * where precedence is decided by `owner` instead.
    */
   refreshedFrom?: string
   /**
@@ -704,6 +789,33 @@ interface VaultDocument {
     nickname?: string
     uin?: string
   }
+}
+
+/**
+ * The session owner of a credential. Missing or legacy `unknown` means the
+ * session has no proof of plugin ownership, so it is treated as desktop-owned.
+ * Vault readers preserve `plugin` only when the stored document proves that
+ * the plugin issued the token pair.
+ */
+export function credentialOwnerOf(
+  credential: Pick<WorkBuddyCredential, 'owner'>,
+): WorkBuddyCredentialOwner {
+  return credential.owner === undefined || credential.owner === 'unknown'
+    ? 'desktop'
+    : credential.owner
+}
+
+/** The read-only owner of a credential, when it must not be refreshed here. */
+function readOnlyOwnerOf(
+  credential: Pick<WorkBuddyCredential, 'owner'>,
+): WorkBuddyReadOnlyCredentialOwner | undefined {
+  const owner = credentialOwnerOf(credential)
+  return isReadOnlyCredentialOwner(owner) ? owner : undefined
+}
+
+/** Whether a credential is actually expired (unknown expiry counts as expired). */
+function isCredentialExpired(credential: Pick<WorkBuddyCredential, 'expiresAtMs'>, nowMs = Date.now()): boolean {
+  return credential.expiresAtMs <= 0 || nowMs >= credential.expiresAtMs
 }
 
 /**
@@ -1052,6 +1164,25 @@ export function hasEncryptedCredentialFields(text: string): boolean {
     || isEncryptedFieldWrapper(auth['domain'])
 }
 
+/** The key id of the first encrypted token field, when the document has one. */
+function encryptedCredentialKeyId(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    const document = parsed as Record<string, unknown>
+    const auth = typeof document['auth'] === 'object' && document['auth'] !== null
+      ? document['auth'] as Record<string, unknown>
+      : document
+    for (const field of [auth['accessToken'], auth['refreshToken']]) {
+      if (isEncryptedFieldWrapper(field)) return encryptedFieldKeyId(field)
+    }
+  } catch {
+    // The caller already established that this is encrypted JSON; a malformed
+    // envelope simply has no usable key id and must not trigger a key refresh.
+  }
+  return undefined
+}
+
 /**
  * Rank two candidate files for the same account.
  *
@@ -1168,6 +1299,7 @@ function parseOwnDocument(text: string, filePath: string): WorkBuddyCredential |
     ...credential,
     ...credential.expiresAtMs === 0 && legacyExpiry > 0 ? { expiresAtMs: legacyExpiry } : {},
     source: 'dsh',
+    owner: 'plugin',
   }
 }
 
@@ -1180,8 +1312,9 @@ function isENOENT(error: unknown): boolean {
  * Whether a freshly scanned credential should REPLACE a vault entry of the
  * same account.
  *
- * The vault is a CACHE of credentials the machine already holds, not a
- * competing source. Two clocks decide, compared like against like:
+ * Explicit `plugin` and `import` sessions are authoritative: this function
+ * refuses to replace them at all. For the remaining cache entries (desktop and
+ * unknown legacy records), two clocks decide, compared like against like:
  *
  * - The scan's clock is the DESKTOP document's `lastRefreshTime` (the
  *   upstream's own issuance time) — and the live file ranks above every
@@ -1205,7 +1338,16 @@ function shouldReplaceVaultEntry(
   candidate: WorkBuddyCredential,
   incumbent: VaultEntry,
 ): boolean {
+  // Explicit plugin/import sessions are not a cache of the desktop file. A
+  // newer desktop token must not overwrite them: doing so would change the
+  // session owner and put the plugin's refresh token back on the shared path.
+  const incumbentOwner = credentialOwnerOf(incumbent.credential)
+  if (isAuthoritativeVaultOwner(incumbentOwner)) return false
   if (fileRank(candidate.filePath) !== 0) return false
+  // A desktop-owned vault entry is only a cache of the desktop file. When the
+  // live file is available, refresh the cache from that source and keep the
+  // desktop session read-only.
+  if (incumbentOwner === 'desktop') return true
   const writeMs = incumbent.refreshedAtMs
   if (writeMs === undefined) return true
   const issuanceMs = candidate.lastRefreshAtMs
@@ -1287,15 +1429,29 @@ async function writeVaultEntry(
   accountId: string,
   credential: WorkBuddyCredential,
   refreshedFrom?: string,
-): Promise<void> {
+  guard?: (existing: VaultEntry | undefined) => boolean,
+): Promise<boolean> {
   const path = join(dir, `${accountId}.json`)
   await protectCredentialDirectory(vaultRootToHarden(dir))
+  let wrote = false
   await withFileLock(path, async () => {
+    if (guard !== undefined) {
+      let existing: VaultEntry | undefined
+      try {
+        existing = parseVaultDocumentWithWriteTime(await readFile(path, 'utf8'), path)
+      } catch (error: unknown) {
+        // An unreadable entry must not be overwritten by a background scan.
+        if (!isENOENT(error)) return
+      }
+      if (!guard(existing)) return
+    }
     await writeFileAtomic(path, `${JSON.stringify(vaultDocument(credential, accountId, refreshedFrom), null, 2)}\n`, {
       mode: 0o600,
       dirMode: 0o700,
     })
+    wrote = true
   })
+  return wrote
 }
 
 /**
@@ -1408,6 +1564,21 @@ async function probeAuthFile(
     }
   }
   const decrypted = parseWorkBuddyAuth(text, path, key)
+  const envelopeKeyId = encryptedCredentialKeyId(text)
+  if (decrypted === undefined && envelopeKeyId !== undefined && envelopeKeyId !== deriveAtRestKeyId(key)) {
+    // The desktop app rotated its build-time key (usually during an upgrade).
+    // The old process-lifetime cache would otherwise make every later scan
+    // skip this file and fall back to the vault's stale token (#472). Retry
+    // once with a fresh key; a same-key corrupt envelope must not pay this
+    // subprocess cost on every scan (#77).
+    clearAtRestKeyCache()
+    let freshKey: Buffer | undefined
+    try { freshKey = await resolveAtRestKey() } catch { freshKey = undefined }
+    if (freshKey !== undefined && !freshKey.equals(key)) {
+      const retried = parseWorkBuddyAuth(text, path, freshKey)
+      if (retried !== undefined) return { credential: retried }
+    }
+  }
   // A key WAS obtained and the document still did not yield a token: the
   // envelope is malformed, the key belongs to another build, or the auth tag
   // failed. That is a genuine format problem, not a missing app.
@@ -1449,6 +1620,9 @@ async function readAuthFile(
  * refreshed credential in the plugin-owned copy, and never write the desktop
  * app's files. A failed refresh still returns a not-yet-expired token so an
  * unreachable refresh endpoint does not take down a working session.
+ * Only `plugin` owners are eligible for renewal. Desktop, imported, and
+ * unclassified legacy credentials are read-only and throw a
+ * {@link WorkBuddyReadOnlyCredentialError} once actually expired.
  */
 export class WorkBuddyCredentialStore {
   private readonly refresh: WorkBuddyStoreOptions['refresh']
@@ -1768,11 +1942,14 @@ export class WorkBuddyCredentialStore {
     const byId = new Map<string, WorkBuddyCredential>()
     const rejectedById = new Map<string, WorkBuddyCredential>()
     for (const file of files) {
-      const credential = await readAuthFile(file, this.resolveAtRestKey)
-      if (credential === undefined || !this.matchesRegion(credential.domain)) continue
+      const raw = await readAuthFile(file, this.resolveAtRestKey)
+      if (raw === undefined || !this.matchesRegion(raw.domain)) continue
+      // Every credential read from the desktop auth directory belongs to the
+      // desktop session, whatever its on-disk shape (plaintext or envelope).
+      const credential: WorkBuddyCredential = { ...raw, owner: 'desktop' }
       const id = workbuddyAccountId(credential)
       if (dismissed.has(id)) continue
-      if (this.edgeRejectedFiles.has(file)) {
+      if (this.isEdgeRejected(credential)) {
         // Keep it only as a last resort: the vault may hold a working credential
         // for this same account, and a live file must not permanently shadow it.
         rejectedById.set(id, credential)
@@ -1864,13 +2041,15 @@ export class WorkBuddyCredentialStore {
           return
         }
       }
-      await this.writeVaultCredential(
+      const wrote = await this.writeVaultCredential(
         dir,
         id,
         credential,
         undefined,
         incumbent === undefined || incumbent.credential.accessToken !== credential.accessToken,
+        existing => existing === undefined || shouldReplaceVaultEntry(credential, existing),
       )
+      if (!wrote) continue
       entries.set(id, { credential: { ...credential, source: 'dsh' }, refreshedAtMs: Date.now() })
     }
     for (const [id, entry] of entries) {
@@ -1880,7 +2059,7 @@ export class WorkBuddyCredentialStore {
       // its vault file is gone, but a stale entry can outlive the delete when
       // the write and the delete interleave.
       if (dismissed.has(id)) continue
-      if (this.edgeRejectedFiles.has(entry.credential.filePath)) {
+      if (this.isEdgeRejected(entry.credential)) {
         // A demoted vault-only account used to vanish completely: unlike a
         // desktop candidate, it had no last-resort fallback after this skip.
         // Keep it visible unless the scan already found a working alternative.
@@ -1890,15 +2069,14 @@ export class WorkBuddyCredentialStore {
       // A vault entry the scan did not re-find is exactly the OAuth case (no
       // desktop file backs it), so it joins unconditionally.
       //
-      // When the scan DID re-find the account the live sign-in keeps priority,
-      // per {@link fileRank}: the app holds a current token and the upstream
-      // rejects the ones in its timestamped backups. There is exactly one
-      // exception — the entry records, in `refreshedFrom`, that the plugin
-      // itself refreshed THAT file. The plugin's token was issued in answer to
-      // it and is strictly newer than the copy the app last wrote, so serving
-      // the app's older token here would resurrect it on every restart and
-      // refresh again each time. This is the case that closes that loop; a
-      // merely "longer-lived" vault copy still does not displace a live read.
+      // Explicit plugin/import sessions are authoritative and win before any
+      // freshness comparison. For other vault entries the live desktop sign-in
+      // keeps priority per {@link fileRank}, with one exception — the entry
+      // records, in `refreshedFrom`, that the plugin itself refreshed THAT
+      // file. The plugin's token was issued in answer to it and is strictly
+      // newer than the copy the app last wrote, so serving the app's older
+      // token here would resurrect it on every restart and refresh again each
+      // time.
       //
       // ISSUE #316 (2026-11-27): a NON-live desktop file is a timestamped
       // BACKUP, and the upstream has revoked those tokens even though their
@@ -1913,6 +2091,16 @@ export class WorkBuddyCredentialStore {
       // and current" path keeps its priority.
       if (existing === undefined) {
         scan.set(id, entry.credential)
+      } else if (isAuthoritativeVaultOwner(credentialOwnerOf(entry.credential))) {
+        // A plugin OAuth or imported session is authoritative for this account:
+        // never let a desktop scan (live or backup) take it over, even when the
+        // desktop file claims a newer issuance time. That takeover is what
+        // re-enabled the shared refresh-token path in #439.
+        scan.set(id, entry.credential)
+      } else if (credentialOwnerOf(entry.credential) === 'desktop' && fileRank(existing.filePath) === 0) {
+        // A desktop cache must never override the live desktop file. The live
+        // file remains the source of truth and is read-only in this plugin.
+        scan.set(id, existing)
       } else if (entry.refreshedFrom !== undefined && entry.refreshedFrom === authFileName(existing.filePath)) {
         scan.set(id, entry.credential)
       } else if (entry.credential.lastRefreshAtMs !== undefined
@@ -1943,7 +2131,14 @@ export class WorkBuddyCredentialStore {
    */
   private preferred(credentials: readonly WorkBuddyCredential[]): WorkBuddyCredential | undefined {
     if (credentials.length === 0) return undefined
-    return credentials.reduce((best, credential) => isFresher(credential, best) ? credential : best)
+    // An expired read-only credential cannot be refreshed, so it must not win
+    // the default-selection race over a still-usable credential in the same
+    // region. If every candidate is expired, keep the old freshest-first
+    // fallback so resolve() still surfaces the read-only error.
+    const usable = credentials.filter(credential =>
+      readOnlyOwnerOf(credential) === undefined || !isCredentialExpired(credential))
+    const candidates = usable.length > 0 ? usable : credentials
+    return candidates.reduce((best, credential) => isFresher(credential, best) ? credential : best)
   }
 
   /**
@@ -2006,6 +2201,7 @@ export class WorkBuddyCredentialStore {
           ? {}
           : { enterprise: true },
         source: credential.source,
+        credentialOwner: credentialOwnerOf(credential),
         tokenExpiresAtMs: credential.expiresAtMs,
         ...credential.lastRefreshAtMs === undefined ? {} : { credentialIssuedAtMs: credential.lastRefreshAtMs },
         filePath: credential.filePath,
@@ -2136,6 +2332,10 @@ export class WorkBuddyCredentialStore {
    * seam adds "refreshed on demand" without the selection side effect: a
    * refresh writes the vault entry for THAT account, never `accounts.<region>`.
    *
+   * Read-only owners (desktop/import) are never refreshed here: inside the
+   * early window the still-valid token is returned unchanged, and once expired
+   * this rejects with {@link WorkBuddyReadOnlyCredentialError}.
+   *
    * Per-account inflight de-dupes concurrent refreshes of the same account; it
    * is a MAP, not `resolve()`'s single slot, because a batch can refresh many
    * accounts at once. A refresh failure rejects here — callers already wrap the
@@ -2143,17 +2343,34 @@ export class WorkBuddyCredentialStore {
    */
   private readonly refreshByAccount = new Map<string, Promise<WorkBuddyCredential>>()
   /**
-   * Files rejected by the edge gateway during this process (#404). This is not
-   * a revocation verdict: it only lets another credential for the SAME account
-   * (usually the vault copy) serve instead. If no alternative exists the file
-   * is restored to the scan so the user still sees the informative 401.
+   * Credential CONTENT rejected by the edge gateway during this process (#404),
+   * keyed by the path it was read from. The value is the refused access token
+   * (in memory only, never serialized), or `null` for the legacy path-only
+   * demotion used by callers that have no credential.
+   *
+   * This is not a revocation verdict: it only lets another credential for the
+   * SAME account (usually the vault copy) serve instead. If no alternative
+   * exists the refused credential is restored to the scan so the user still
+   * sees the informative 401. Binding to the token matters because the desktop
+   * app and plugin refreshes rewrite the SAME path: a path-only set kept hiding
+   * the replacement token, so reopening WorkBuddy could not restore service.
    */
-  private readonly edgeRejectedFiles = new Set<string>()
+  private readonly edgeRejectedFiles = new Map<string, string | null>()
 
-  /** Demote one credential file after an edge-auth 401; never revokes the account. */
-  demoteEdgeRejectedFile(filePath: string | undefined): void {
+  /** Whether this exact credential content is still under an edge refusal. */
+  private isEdgeRejected(credential: Pick<WorkBuddyCredential, 'filePath' | 'accessToken'>): boolean {
+    const rejected = this.edgeRejectedFiles.get(credential.filePath)
+    return rejected !== undefined && (rejected === null || rejected === credential.accessToken)
+  }
+
+  /**
+   * Demote one refused credential after an edge-auth 401; never revokes the
+   * account. New content at the same path is not demoted, so an app sign-in or
+   * a successful refresh written there is picked up by the next scan.
+   */
+  demoteEdgeRejectedFile(filePath: string | undefined, rejectedAccessToken?: string): void {
     if (filePath === undefined || filePath === '') return
-    this.edgeRejectedFiles.add(filePath)
+    this.edgeRejectedFiles.set(filePath, rejectedAccessToken ?? null)
     this.invalidateScan()
   }
 
@@ -2172,15 +2389,40 @@ export class WorkBuddyCredentialStore {
     credential: WorkBuddyCredential,
     refreshedFrom?: string,
     clearRejection = true,
-  ): Promise<void> {
+    guard?: (existing: VaultEntry | undefined) => boolean,
+  ): Promise<boolean> {
     const path = join(dir, `${accountId}.json`)
-    await writeVaultEntry(dir, accountId, credential, refreshedFrom)
-    if (clearRejection) this.edgeRejectedFiles.delete(path)
+    const wrote = await writeVaultEntry(dir, accountId, credential, refreshedFrom, guard)
+    if (wrote && clearRejection) this.edgeRejectedFiles.delete(path)
+    return wrote
   }
 
   async credentialForUse(accountId: string): Promise<WorkBuddyCredential | undefined> {
     const credential = await this.credentialFor(accountId)
     if (credential === undefined || !this.needsRefresh(credential)) return credential
+    const readOnly = readOnlyOwnerOf(credential)
+    if (readOnly !== undefined) {
+      if (isCredentialExpired(credential)) throw new WorkBuddyReadOnlyCredentialError(readOnly)
+      // Still usable inside the early window, but this owner is never renewed
+      // by the plugin. Hand it out unchanged until it actually expires.
+      return credential
+    }
+    return await this.renewCredentialForUse(credential)
+  }
+
+  /**
+   * Force a refresh for a renewable credential after the upstream rejected its
+   * current token, e.g. a session-dead web-search response. Unlike
+   * {@link credentialForUse}, this does not wait for the expiry margin.
+   *
+   * Read-only owners are rejected here before any network call, and the
+   * refreshed token is persisted through the same guarded vault write as every
+   * other plugin renewal.
+   */
+  async renewCredentialForUse(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+    const readOnly = readOnlyOwnerOf(credential)
+    if (readOnly !== undefined) throw new WorkBuddyReadOnlyCredentialError(readOnly)
+    const accountId = workbuddyAccountId(credential)
     let task = this.refreshByAccount.get(accountId)
     if (task === undefined) {
       task = this.refreshNow(credential).finally(() => {
@@ -2191,6 +2433,33 @@ export class WorkBuddyCredentialStore {
     return await task
   }
 
+  /**
+   * Obtain a usable credential after an upstream session-dead response, used by
+   * paths such as web search that may retry once.
+   *
+   * Renewable owners go through the normal refresh and persistence path. A
+   * desktop credential is never refreshed here: re-scan the desktop source once
+   * in case the app already wrote a newer token, otherwise surface the
+   * read-only error. Imported credentials cannot be refreshed by design.
+   */
+  async refreshAfterSessionDead(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+    const owner = credentialOwnerOf(credential)
+    if (isRenewableCredentialOwner(owner)) return await this.renewCredentialForUse(credential)
+    if (owner === 'desktop') {
+      this.invalidateScan()
+      const latest = await this.credentialFor(workbuddyAccountId(credential))
+      if (latest !== undefined
+        && credentialOwnerOf(latest) === 'desktop'
+        && isLiveDesktopAuthFileName(authFileName(latest.filePath))
+        && latest.accessToken !== credential.accessToken
+        && !isCredentialExpired(latest)) {
+        return latest
+      }
+      throw new WorkBuddyReadOnlyCredentialError('desktop')
+    }
+    throw new WorkBuddyReadOnlyCredentialError('import')
+  }
+
   /** The credential to send upstream: {@link current}, refreshed on demand. */
   async resolve(): Promise<WorkBuddyCredential> {
     const credential = await this.current()
@@ -2198,6 +2467,11 @@ export class WorkBuddyCredentialStore {
       throw await this.describeMissingCredential()
     }
     if (!this.needsRefresh(credential)) return credential
+    const readOnly = readOnlyOwnerOf(credential)
+    if (readOnly !== undefined) {
+      if (isCredentialExpired(credential)) throw new WorkBuddyReadOnlyCredentialError(readOnly)
+      return credential
+    }
     this.inflight ??= this.refreshNow(credential)
       .finally(() => {
         this.inflight = undefined
@@ -2274,7 +2548,10 @@ export class WorkBuddyCredentialStore {
    *
    * Returns the account id so the card can offer to select it right away.
    */
-  async addOAuthAccount(credential: Omit<WorkBuddyCredential, 'source' | 'filePath'>): Promise<string> {
+  async addOAuthAccount(
+    credential: Omit<WorkBuddyCredential, 'source' | 'filePath'>,
+    owner: 'plugin' | 'import' = 'plugin',
+  ): Promise<string> {
     const id = workbuddyAccountId(credential)
     const dir = this.vaultDir()
     await mkdir(dir, { recursive: true })
@@ -2285,6 +2562,7 @@ export class WorkBuddyCredentialStore {
       // gets stamped now.
       lastRefreshAtMs: credential.lastRefreshAtMs ?? Date.now(),
       source: 'dsh',
+      owner,
       filePath: join(dir, `${id}.json`),
     })
     // Adding an account clears any dismissal of it. Otherwise a user who removed
@@ -2506,6 +2784,8 @@ export class WorkBuddyCredentialStore {
   }
 
   private async refreshNow(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+    const readOnly = readOnlyOwnerOf(credential)
+    if (readOnly !== undefined) throw new WorkBuddyReadOnlyCredentialError(readOnly)
     if (credential.refreshToken === '') {
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
       throw new Error('workbuddy: access token expired and no refresh token is stored; sign in again in the WorkBuddy desktop app')
@@ -2535,15 +2815,15 @@ export class WorkBuddyCredentialStore {
         // never be written by the very path that needs it.
         lastRefreshAtMs: now,
         source: 'dsh',
+        // The refresh path is reached only for plugin-owned credentials. Keep
+        // that ownership on the newly issued token pair.
+        owner: credentialOwnerOf(credential),
       }
       // The refreshed token lands in the unified vault (one file per
       // account). The legacy per-region copy files stay READ-ONLY now: they
       // remain migration sources for pre-vault installs.
-      // `refreshedFrom` records WHICH desktop file this refresh replaced: a
-      // token the plugin issued for that very file is newer than whatever the
-      // app last wrote, and the serve rule uses this to keep it (see
-      // {@link VaultDocument.refreshedFrom}). OAuth/import writes omit it —
-      // nothing was refreshed there, so their precedence is unchanged.
+      // `refreshedFrom` records the source file of this plugin-issued token pair
+      // (see {@link VaultDocument.refreshedFrom}); OAuth writes omit it.
       // The refreshed token is now IN the vault, so the shared scan is stale.
       this.invalidateScan()
       await this.writeVaultCredential(
@@ -2551,6 +2831,11 @@ export class WorkBuddyCredentialStore {
         workbuddyAccountId(credential),
         refreshed,
         credential.filePath,
+        true,
+        existing => existing === undefined
+          || (existing.credential.accessToken === credential.accessToken
+            && existing.credential.refreshToken === credential.refreshToken
+            && credentialOwnerOf(existing.credential) === credentialOwnerOf(credential)),
       ).then(() => {
         // A read that joined the scan while the write was in flight may have
         // cached the pre-refresh entry; force the next read to see the replacement.

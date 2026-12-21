@@ -19,11 +19,15 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { preferredAccountName } from './auth.ts'
+import { credentialOwnerOf, isReadOnlyCredentialError, preferredAccountName, WorkBuddyReadOnlyCredentialError } from './auth.ts'
 import type { WorkBuddyCredential, WorkBuddyCredentialStore } from './auth.ts'
+import type { WorkBuddyCredentialOwner } from './credential-owner.ts'
+import { isExpiredReadOnlyOwner } from './credential-owner.ts'
 import { isVaultAccountId } from './auth.ts'
+import { workbuddyAccountId } from './auth.ts'
 import { isDeviceId } from './device-id.ts'
 import { isDeviceMode } from './device-profile.ts'
 import type { WorkBuddyDeviceSettingsPort } from './device-profile.ts'
@@ -58,6 +62,8 @@ import type { WorkBuddyCreditPosition } from './status-paths.ts'
 import { toWebCatalogDegradation } from './status-paths.ts'
 import type { RosterSeenReadout } from './roster-seen-store.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
+import { buildRows, summarize } from './ledger-stats.ts'
+import { localDay } from './ledger-store.ts'
 import {
   oauthActionOf,
   poolAccountIdOf,
@@ -80,6 +86,7 @@ import {
   WORKBUDDY_TRANSFER_PATH,
   WORKBUDDY_ACCOUNT_CREDITS_PATH,
   WORKBUDDY_USAGE_PATH,
+  WORKBUDDY_LEDGER_PATH,
   WORKBUDDY_POLL_INTERVALS_MS,
   WORKBUDDY_DEFAULT_POLL_INTERVAL_MS,
 } from './status-paths.ts'
@@ -93,6 +100,7 @@ import type {
   WorkBuddyWebGrowthToday,
   WorkBuddyWebMultiplierRefresh,
   WorkBuddyWebCredits,
+  WorkBuddyWebCheckin,
   WorkBuddyWebPool,
   WorkBuddyWebPoolAccount,
   WorkBuddyWebPoolExclusion,
@@ -103,6 +111,8 @@ import type {
   WorkBuddyWebTpsResult,
   WorkBuddyWebSearchPath,
   WorkBuddyWebUsage,
+  WorkBuddyLedgerDay,
+  WorkBuddyLedgerAnswer,
 } from './status-paths.ts'
 
 export {
@@ -117,8 +127,94 @@ export {
   WORKBUDDY_TPS_PATH,
   WORKBUDDY_TRANSFER_PATH,
   WORKBUDDY_USAGE_PATH,
+  WORKBUDDY_LEDGER_PATH,
 }
 export type { WorkBuddyWebUsage }
+
+/**
+ * Build the ledger endpoint's answer from stored days.
+ *
+ * `buildRows` computes earn/spend/delta purely from the days (no clock, no I/O),
+ * so a panel poll can never grow the ledger or cost an upstream request.
+ */
+function ledgerAnswerOf(days: readonly WorkBuddyLedgerDay[]): WorkBuddyLedgerAnswer {
+  const rows = buildRows(days)
+  return { days, rows, summary: summarize(rows) }
+}
+
+/**
+ * Derive one local-day snapshot from a credits/check-in reading.
+ *
+ * Package kinds are identified by STRUCTURE, not by the upstream's Chinese
+ * package names (which arrive mojibaked on this transport). The daily check-in
+ * package is always a 100-credit non-monthly bucket; the main one-off package is
+ * the largest non-monthly, non-daily bucket. An unrecognizable shape still
+ * produces a snapshot with `dailyPkgCount: 0` — honest "no check-in seen" rather
+ * than a fabricated earn.
+ */
+function snapshotOf(
+  credits: WorkBuddyWebCredits | undefined,
+  checkin: WorkBuddyWebCheckin | undefined,
+  day: string,
+): WorkBuddyLedgerDay | undefined {
+  if (credits === undefined) return undefined
+  const packages = credits.packages ?? []
+  const daily = packages.filter(p => !p.monthly && p.size === 100)
+  const nonDaily = packages.filter(p => !p.monthly && p.size !== 100)
+  const main = nonDaily.length > 0
+    ? nonDaily.reduce((best, p) => (p.size > best.size ? p : best))
+    : undefined
+  // PR #448: sum ALL monthly/experience packages, not just the first one. A
+  // profile can hold more than one, and dropping the rest made the refresh
+  // increment (and therefore `earned`) systematically undercount.
+  const monthly = packages.filter(p => p.monthly)
+  const freeRemain = monthly.length > 0
+    ? Number(monthly.reduce((sum, p) => sum + p.remain, 0).toFixed(2))
+    : undefined
+  // PR #448 re-review #3: keep each monthly package with its cycle point and
+  // capacity. A single `freeRemain` sum lets one pack's refresh be masked by
+  // another's consumption; per-package rows let the reducer tell them apart.
+  // The name is hashed into a stable identity — two packs sharing a cycle and
+  // size but with different names must stay separate rows. Only the hash is
+  // persisted: the raw (mojibaked) upstream name is never written to disk.
+  const monthlyRows = monthly.map(p => ({
+    ...p.packageName === undefined || p.packageName === '' ? {} : {
+      id: createHash('sha256').update(p.packageName).digest('hex').slice(0, 12),
+    },
+    cycleRefreshMs: typeof p.cycleRefreshMs === 'number' ? p.cycleRefreshMs : 0,
+    remain: Number(p.remain.toFixed(2)),
+    size: Number(p.size.toFixed(2)),
+  }))
+  // Only one-off packages with a positive balance and a known expiry count as
+  // "expiring". The monthly package has cycleRefreshMs, not expiresAtMs — a
+  // refresh is not an expiry, so it is deliberately excluded here.
+  // Carry `size` (the original capacity) so the statistics reducer can count a
+  // new package at its full value even when part was spent before sampling.
+  const expiries = packages
+    .filter(p => !p.monthly && p.remain > 0 && p.expiresAtMs !== undefined)
+    .map(p => ({
+      remain: Number(p.remain.toFixed(2)),
+      expiresAtMs: p.expiresAtMs!,
+      ...p.size === undefined ? {} : { size: Number(p.size.toFixed(2)) },
+    }))
+    .sort((a, b) => a.expiresAtMs - b.expiresAtMs)
+  const nearestDays = expiries.length > 0
+    ? Math.max(0, Math.ceil((expiries[0]!.expiresAtMs - Date.now()) / 86_400_000))
+    : undefined
+  return {
+    day,
+    atMs: Date.now(),
+    total: credits.total,
+    dailyPkgCount: daily.length,
+    dailyPkgSum: Number(daily.reduce((sum, p) => sum + p.remain, 0).toFixed(2)),
+    ...main === undefined ? {} : { mainRemain: main.remain },
+    ...freeRemain === undefined ? {} : { freeRemain },
+    ...monthlyRows.length === 0 ? {} : { monthly: monthlyRows },
+    ...checkin === undefined ? {} : { streakDays: checkin.streakDays, checkedIn: checkin.todayCheckedIn },
+    ...nearestDays === undefined ? {} : { nearestExpiryDays: nearestDays },
+    ...expiries.length === 0 ? {} : { expiries },
+  }
+}
 
 /** Constructor dependencies. */
 export interface WorkBuddyStatusRouteOptions {
@@ -305,6 +401,12 @@ export interface WorkBuddyStatusRouteOptions {
    * (the model decides to spend, so an older Host must not be read as consent).
    */
   videoToolEnabled?(region: WorkBuddyRegion): boolean
+  /**
+   * Whether the Host records the optional credit ledger in this region.
+   * Optional, absent reads as OFF — recording writes a journal to disk, so an
+   * older Host that cannot answer must not be read as consent.
+   */
+  creditLedgerEnabled?(region: WorkBuddyRegion): boolean
   /**
    * The video model pinned per tag in this region (`text-to-video` /
    * `image-to-video`), as a model id from that region's own catalog.
@@ -535,6 +637,25 @@ export interface WorkBuddyStatusRouteOptions {
    * that needs a working probe dependency.
    */
   pool?: WorkBuddyPoolDeps
+  /**
+   * Local credit ledger: one snapshot per local day, read by the statistics
+   * panel. Both are optional so a Host built without ledger support keeps
+   * serving the rest of the card unchanged (older bundle / test double).
+   *
+   * `recordLedger` is a WRITE on local disk but NEVER touches the upstream: it
+   * is called with figures the usage route already fetched, so a card poll adds
+   * no billing request. It is deliberately a separate dep from `readLedger` so
+   * the read-only ledger route cannot be tricked into writing.
+   */
+  /**
+   * `accountId` is the HASHED id of the account whose figures produced the
+   * snapshot (write) or whose ledger is being displayed (read). It is never a
+   * name/uin — see `workbuddyAccountId`. The Host uses it to keep each account's
+   * days in a separate file, so switching accounts cannot mix their balances.
+   */
+  readLedger?(region: WorkBuddyRegion, accountId: string): Promise<readonly WorkBuddyLedgerDay[]>
+  /** `snapshot` is the day-derived ledger row, built from figures already fetched. */
+  recordLedger?(region: WorkBuddyRegion, accountId: string, snapshot: WorkBuddyLedgerDay): Promise<void>
   /**
    * OAuth QR sign-in: start a login and poll it to completion.
    *
@@ -1210,6 +1331,7 @@ function toWebAccount(account: {
   accountName: string
   domain: string
   source: 'desktop' | 'dsh'
+  credentialOwner?: WorkBuddyCredentialOwner
   tokenExpiresAtMs: number
   selected: boolean
   /** Credential belongs to an enterprise/education tenant (issue #129). */
@@ -1220,6 +1342,7 @@ function toWebAccount(account: {
     accountName: account.accountName,
     domain: account.domain,
     source: account.source,
+    credentialOwner: account.credentialOwner ?? (account.source === 'desktop' ? 'desktop' : 'unknown'),
     tokenExpiresAtMs: account.tokenExpiresAtMs,
     selected: account.selected,
     ...account.enterprise === true ? { enterprise: true } : {},
@@ -1519,6 +1642,9 @@ export async function workBuddyWebStatus(
   // so an older Host that cannot answer must not be read as consent.
   const imageToolEnabled = deps.imageToolEnabled?.(region) ?? false
   const videoToolEnabled = deps.videoToolEnabled?.(region) ?? false
+  // `=== true`, like the two above: recording a journal is opt-in and an older
+  // Host that cannot answer must never be read as consent.
+  const creditLedgerEnabled = deps.creditLedgerEnabled?.(region) === true
   // Absent reads as "nothing pinned", never as a made-up id: the picker then
   // shows its default row, which is exactly what the tool would do anyway.
   const preferredVideoModels = deps.preferredVideoModels?.(region) ?? {}
@@ -1600,6 +1726,7 @@ export async function workBuddyWebStatus(
       showNewModelsInMainUi,
       imageToolEnabled,
       videoToolEnabled,
+      creditLedgerEnabled,
       preferredVideoModels,
       preferredImageModel,
       cliBridgeEnabled,
@@ -1615,6 +1742,7 @@ export async function workBuddyWebStatus(
     }
   }
   let credential
+  let readOnlyExpiredError: WorkBuddyReadOnlyCredentialError | undefined
   try {
     // The first paint reads the credential that is ALREADY known locally.
     // `resolve()` is the right call for the full document — it makes sure the
@@ -1622,7 +1750,20 @@ export async function workBuddyWebStatus(
     // the network, and no token refresh may decide when the account list
     // appears. An expired token is fine here: the card only needs identity and
     // expiry to paint, and the follow-up full document still validates it.
-    credential = fast ? await store.current() : await store.resolve()
+    const currentCredential = typeof store.current === 'function' ? await store.current() : undefined
+    const currentOwner = currentCredential === undefined ? undefined : credentialOwnerOf(currentCredential)
+    if (!fast
+      && currentCredential !== undefined
+      && currentOwner !== undefined
+      && isExpiredReadOnlyOwner(currentOwner, currentCredential.expiresAtMs)) {
+      // Keep the signed-in shell, account list and pool available even when
+      // the saved read-only credential has expired. `resolve()` would throw,
+      // but the card must still let the user switch to a healthy account.
+      credential = currentCredential
+      readOnlyExpiredError = new WorkBuddyReadOnlyCredentialError(currentOwner === 'desktop' ? 'desktop' : 'import')
+    } else {
+      credential = fast ? currentCredential : await store.resolve()
+    }
     // With nothing known locally there is nothing to paint either; `resolve()`
     // then only classifies WHY (it makes no network call without a credential),
     // so the first paint still gets the same diagnosis as the full document.
@@ -1663,6 +1804,7 @@ export async function workBuddyWebStatus(
       creditPosition,
       imageToolEnabled,
       videoToolEnabled,
+      creditLedgerEnabled,
       preferredVideoModels,
       preferredImageModel,
       cliBridgeEnabled,
@@ -1712,6 +1854,11 @@ export async function workBuddyWebStatus(
     creditPosition,
     imageToolEnabled,
     videoToolEnabled,
+    creditLedgerEnabled,
+    // The hashed id of the credential whose credits THIS answer reports — the
+    // one the ledger snapshot is filed under below. Sent back on the ledger GET
+    // so that route can read only this account without a side-effecting lookup.
+    creditLedgerAccountId: workbuddyAccountId(credential),
     preferredVideoModels,
     preferredImageModel,
     cliBridgeEnabled,
@@ -1746,9 +1893,25 @@ export async function workBuddyWebStatus(
   }
   // The first paint carries no live figures at all: this is the await that used
   // to make the account list wait on a billing endpoint (issue #77).
-  const figures: WorkBuddyLiveFigures = fast
+  const figures: WorkBuddyLiveFigures = fast || readOnlyExpiredError !== undefined
     ? {}
     : await liveFigures(deps, region, credential, selected)
+  const day = localDay(Date.now())
+  // Record today's balance snapshot from the figures we JUST fetched. This is a
+  // local-disk write only: no extra upstream request, and the Host's writer
+  // de-dupes by local day. Fire-and-forget on purpose — a ledger failure must
+  // never turn a successful billing read into a failed card (same contract as
+  // the pool section below).
+  if (!fast && figures.credits !== undefined && deps.recordLedger !== undefined) {
+    // Build the snapshot here where the freshly-read figures live. The Host's
+    // writer de-dupes by local day, so N polls still produce one row per day.
+    // PR #448: tag it with the hashed id of the account whose credits these
+    // ARE — the same `credential` that fetched them, not whichever account the
+    // pool happens to bill next — so a switch cannot file two accounts' figures
+    // under one day. The id is a 24-hex hash, never a name/uin/token.
+    const snapshot = snapshotOf(figures.credits, figures.checkin, day)
+    if (snapshot !== undefined) void deps.recordLedger(region, workbuddyAccountId(credential), snapshot).catch(() => {})
+  }
   // "· N 新模型": which ids of THIS region's roster this machine first saw inside
   // the new-model window. READ-ONLY — the catalog reconciler is the only writer
   // of first-sighting history, so this route can never change "who is new" no
@@ -1794,6 +1957,7 @@ export async function workBuddyWebStatus(
       newModelIds: [...rosterSeen.newModelIds],
       ...rosterSeen.versionNote === undefined ? {} : { rosterSeenVersionNote: rosterSeen.versionNote },
     },
+    ...readOnlyExpiredError === undefined ? {} : { creditsError: readOnlyExpiredError.message },
     ...figures,
     ...multiplierSchedule,
     // The pool is assembled last and never allowed to fail the document: it is
@@ -1914,6 +2078,7 @@ async function workBuddyWebPool(
       id: string
       accountName: string
       enterprise?: boolean
+      credentialOwner?: WorkBuddyCredentialOwner
       tokenExpiresAtMs?: number
       tokenIssuedAtMs?: number
     }
@@ -1989,6 +2154,7 @@ async function workBuddyWebPool(
     return {
       accountId: account.id,
       accountName: account.accountName,
+      credentialOwner: measured?.account.credentialOwner ?? account.credentialOwner ?? 'unknown',
       ...account.enterprise === true ? { enterprise: true } : {},
       // The credential's own validity, for the row's validity block. A member
       // carries it on its pool record; an unchecked sign-in carried it on the
@@ -2310,6 +2476,24 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       const detail = fastDetailOf(req.url ?? '') ? 'fast' : 'full'
       json(res, 200, await workBuddyWebStatus(deps, region, { detail }))
     })
+    endpointRegion({ path: WORKBUDDY_LEDGER_PATH, method: 'GET' }, async (req, res, region) => {
+      // Read-only by construction: unlike `currentAccountId()` this route never
+      // applies pool selection (which fetches credits and writes pool snapshots)
+      // and never scans or syncs the vault. The usage document carries back the
+      // hashed id of the account whose credits it just filed; the panel sends
+      // that id on this GET. We only FORMAT-CHECK it (which also blocks path
+      // traversal) and read that one account's file. A missing/invalid id or a
+      // Host without ledger support degrades to an empty document — the same
+      // "no snapshots yet" the statistics tab already shows on an older build.
+      const requested = poolAccountIdOf(req.url ?? '')
+      const accountId = isVaultAccountId(requested) ? requested : undefined
+      const days = deps.readLedger === undefined || accountId === undefined
+        ? []
+        : await deps.readLedger(region, accountId)
+      json(res, 200, ledgerAnswerOf(days))
+    })
+    // Keep the NEW upstream shape (`auth: 'anonymous'`, issue #294) while adding
+    // the ledger route: the 4 ledger commits predate that upstream change.
     endpointRegion({ path: WORKBUDDY_ACCOUNT_CREDITS_PATH, method: 'GET', auth: 'anonymous' }, async (_req, res, region) => {
       // Same host-side consumer as `usage` (issue #294); loopback check still
       // applies. A WRITE route never opts in here — those keep `required`.
@@ -2352,7 +2536,13 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       }
       // Resolve the credential for THIS account, not the signed-in default: a
       // claim must never be redirected onto whichever account the pool prefers.
-      const credential = await deps.store(region).credentialFor(accountId)
+      let credential: WorkBuddyCredential | undefined
+      try {
+        credential = await deps.store(region).credentialForUse(accountId)
+      } catch (error: unknown) {
+        if (isReadOnlyCredentialError(error)) return json(res, 409, { error: error.message })
+        throw error
+      }
       if (credential === undefined) return json(res, 404, { error: 'no credential for this account' })
       // Upstream READ endpoints advertise campaigns to enterprise members even
       // though every WRITE answers `10001 企业账号不支持该操作`. Refuse here so a

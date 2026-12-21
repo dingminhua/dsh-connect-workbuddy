@@ -114,6 +114,15 @@ describe('credential renewal is a peer of the reward jobs', () => {
     expect(tick).not.toContain('pendingTargets')
   })
 
+  it('skips read-only owners before calling credentialForUse', () => {
+    // The tick must not even attempt to refresh desktop or imported sessions;
+    // credentialForUse enforces the same gate, but the background loop filters
+    // first so a read-only member never becomes a renewal candidate.
+    const tick = functionCode('credentialRefreshTick')
+    expect(tick).toContain('isRenewableCredentialOwner')
+    expect(tick).toMatch(/!isRenewableCredentialOwner\([^)]*\)\)\s*continue/u)
+  })
+
   it('re-syncs its timers on a settings write, so the switch bites immediately', () => {
     // Same contract as `refreshGrowthSchedules` / `syncAutoCheckin`: a live
     // settings object means off must stop the NEXT pass, not the one after.

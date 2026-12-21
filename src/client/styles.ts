@@ -296,7 +296,7 @@ export const WORKBUDDY_CARD_CSS = `
 .dsm-workbuddy-web-search-error{display:block;margin-top:4px;font-size:12px;line-height:17px;color:var(--dsw-alias-state-error-primary,#ef4444)}
 .dsm-workbuddy-cnbase-notice{margin:0;font-size:12px;line-height:17px;color:var(--dsw-alias-state-success-primary,#22a06b)}
 .dsm-workbuddy-cnbase-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}
-.dsm-workbuddy-pref-check,.dsm-workbuddy-image-tool-check,.dsm-workbuddy-video-tool-check,.dsm-workbuddy-cli-bridge-check,.dsm-workbuddy-web-search-check,.dsm-workbuddy-sidebar-panel-check,.dsm-workbuddy-drop-thinking-check,.dsm-workbuddy-upstream-check,.dsm-workbuddy-channel-continue-check,.dsm-workbuddy-new-models-check{inline-size:15px;block-size:15px;margin:3px 0 0}
+.dsm-workbuddy-pref-check,.dsm-workbuddy-image-tool-check,.dsm-workbuddy-video-tool-check,.dsm-workbuddy-credit-ledger-check,.dsm-workbuddy-cli-bridge-check,.dsm-workbuddy-web-search-check,.dsm-workbuddy-sidebar-panel-check,.dsm-workbuddy-drop-thinking-check,.dsm-workbuddy-upstream-check,.dsm-workbuddy-channel-continue-check,.dsm-workbuddy-new-models-check{inline-size:15px;block-size:15px;margin:3px 0 0}
 /* The upstream-identity switches are their own group, so they get a divider
    above them instead of relying on spacing alone: they change the request the
    whole plugin sends, not a per-region display choice, and reading them as the
@@ -614,9 +614,12 @@ export const WORKBUDDY_CARD_CSS = `
 /* The upstream's own promotion badge ("限时免费" / "Free now" / "Pro Only").
    The colour is the upstream's own, handed in as a custom property; without
    one the brand colour stands in. "flex:none" keeps the badge whole while the
-   model name beside it truncates with an ellipsis. The plain background comes
-   first so an engine without color-mix still gets a readable chip. */
-.dsm-workbuddy-model-label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;vertical-align:baseline}
+   model name beside it truncates with an ellipsis. The wrapper caps at 100%
+   so a long name shrinks instead of pushing the badge out of a narrow row.
+   The plain background comes first so an engine without color-mix still gets
+   a readable chip. */
+.dsm-workbuddy-model-label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;vertical-align:baseline;max-width:100%}
+.dsm-workbuddy-model-label>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* The same chip, inside the HOST's picker. A model row there is one line wide
    and already carries the name, the check mark and the load icon, so the chip
    gets a hard ceiling and the TEXT inside it truncates — the chip itself must
@@ -1071,6 +1074,8 @@ export const WORKBUDDY_CARD_CSS = `
    text instead of reading as a remaining-amount indicator. */
 .dsm-workbuddy-pool-validity-fill{display:block;height:100%;min-width:2px;border-radius:999px;background:#5686fe}
 .dsm-workbuddy-pool-validity-issued{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#c6c9d0);opacity:.72}
+.dsm-workbuddy-pool-validity-meta{display:flex;flex-direction:row;align-items:center;gap:4px;min-width:0;white-space:nowrap}
+.dsm-workbuddy-pool-validity-owner{flex:none;padding:0 3px;font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#c6c9d0);border:0.5px solid var(--dsw-alias-border-l2,#3a3d45);border-radius:3px;cursor:help}
 /* Near the automatic renewal margin: the bar turns amber so an account about to
    need a re-sign-in is visible without reading the number. Expired is the muted
    idle colour rather than red — a lapsed login is a normal state the pool simply

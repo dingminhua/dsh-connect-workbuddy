@@ -13,24 +13,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkBuddyCredentialStore } from '../src/auth.ts'
 import { workbuddyAccountId } from '../src/auth.ts'
 
-const AUTH_DIR = 'auth'
-const LIVE = 'workbuddy-desktop.info'
+const VAULT_DIR = 'vault'
 let root: string
 
-async function writeAuth(name: string, body: Record<string, unknown>): Promise<void> {
-  await mkdir(join(root, AUTH_DIR), { recursive: true })
-  await writeFile(join(root, AUTH_DIR, name), JSON.stringify(body), 'utf8')
-}
-
-function doc(expiresAt: number, token = 'old-token'): Record<string, unknown> {
-  return {
-    account: { uid: 'uid-1', uin: '100000000001', nickname: 'Alpha', enterpriseId: '' },
+async function writePluginVault(expiresAtMs: number, token = 'old-token'): Promise<void> {
+  const dir = join(root, VAULT_DIR)
+  await mkdir(dir, { recursive: true })
+  const account = { uid: 'uid-1', uin: '100000000001', nickname: 'Alpha' }
+  const id = workbuddyAccountId(account)
+  await writeFile(join(dir, `${id}.json`), JSON.stringify({
+    version: 1,
+    accountId: id,
+    refreshedAtMs: Date.now(),
+    owner: 'plugin',
     auth: {
-      accessToken: token, refreshToken: 'refresh-alpha', tokenType: 'Bearer',
-      domain: 'www.codebuddy.cn', expiresAt,
-      refreshExpiresAt: Date.now() + 7 * 86_400_000,
+      accessToken: token,
+      refreshToken: 'refresh-alpha',
+      domain: 'www.codebuddy.cn',
+      expiresAt: expiresAtMs > 0 ? Math.floor(expiresAtMs / 1000) : 0,
+      refreshExpiresAt: Math.floor((Date.now() + 7 * 86_400_000) / 1000),
     },
-  }
+    account,
+  }), 'utf8')
 }
 
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'wb-373-')) })
@@ -38,9 +42,13 @@ afterEach(async () => { await rm(root, { recursive: true, force: true }); vi.uns
 
 describe('credentialForUse refreshes expired batch credentials (#373)', () => {
   it('refreshes an expired token on use, while plain credentialFor stays read-only', async () => {
-    await writeAuth(LIVE, doc(Date.now() - 60_000))
+    await writePluginVault(Date.now() - 60_000)
     const refresh = vi.fn().mockResolvedValue({ accessToken: 'fresh-token', expiresInSec: 3600 })
-    const store = new WorkBuddyCredentialStore({ authDirs: [join(root, AUTH_DIR)], refresh })
+    const store = new WorkBuddyCredentialStore({
+      authDirs: [join(root, 'missing')],
+      vaultDir: join(root, VAULT_DIR),
+      refresh,
+    })
     const id = workbuddyAccountId((await store.current())!)
 
     expect((await store.credentialFor(id))?.accessToken).toBe('old-token')
@@ -56,19 +64,27 @@ describe('credentialForUse refreshes expired batch credentials (#373)', () => {
     // the ratio rule any token inside its margin is refreshed on use, which is
     // the behaviour the tests above assert. What this case pins is the boundary:
     // "valid" has to mean "outside the margin", not "not expired".
-    await writeAuth(LIVE, doc(Date.now() + 10 * 86_400_000))
+    await writePluginVault(Date.now() + 10 * 86_400_000)
     const refresh = vi.fn().mockResolvedValue({ accessToken: 'fresh' })
-    const store = new WorkBuddyCredentialStore({ authDirs: [join(root, AUTH_DIR)], refresh })
+    const store = new WorkBuddyCredentialStore({
+      authDirs: [join(root, 'missing')],
+      vaultDir: join(root, VAULT_DIR),
+      refresh,
+    })
     const id = workbuddyAccountId((await store.current())!)
     expect((await store.credentialForUse(id))?.accessToken).toBe('old-token')
     expect(refresh).not.toHaveBeenCalled()
   })
 
   it('de-dupes concurrent refreshes of the same account', async () => {
-    await writeAuth(LIVE, doc(Date.now() - 60_000))
+    await writePluginVault(Date.now() - 60_000)
     let release!: (v: { accessToken: string }) => void
     const refresh = vi.fn(() => new Promise<{ accessToken: string }>(r => { release = r }))
-    const store = new WorkBuddyCredentialStore({ authDirs: [join(root, AUTH_DIR)], refresh })
+    const store = new WorkBuddyCredentialStore({
+      authDirs: [join(root, 'missing')],
+      vaultDir: join(root, VAULT_DIR),
+      refresh,
+    })
     const id = workbuddyAccountId((await store.current())!)
 
     const a = store.credentialForUse(id)
@@ -81,9 +97,13 @@ describe('credentialForUse refreshes expired batch credentials (#373)', () => {
   })
 
   it('refreshing a batch member leaves the selected account unchanged', async () => {
-    await writeAuth(LIVE, doc(Date.now() - 60_000))
+    await writePluginVault(Date.now() - 60_000)
     const refresh = vi.fn().mockResolvedValue({ accessToken: 'fresh' })
-    const store = new WorkBuddyCredentialStore({ authDirs: [join(root, AUTH_DIR)], refresh })
+    const store = new WorkBuddyCredentialStore({
+      authDirs: [join(root, 'missing')],
+      vaultDir: join(root, VAULT_DIR),
+      refresh,
+    })
     const before = workbuddyAccountId((await store.current())!)
     await store.credentialForUse(before)
     expect(workbuddyAccountId((await store.current())!)).toBe(before)

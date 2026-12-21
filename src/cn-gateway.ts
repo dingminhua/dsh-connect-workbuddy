@@ -80,6 +80,24 @@ const ALLOWED_CN_DOMAINS = [
 ] as const
 
 /**
+ * The measured failover hosts, as hostnames, for a diagnostic that needs to
+ * try each one (see `cn-gateway-probe.ts`).
+ *
+ * Same closed set as the allowlist above, spelled out because the registrable
+ * domains admit ANY subdomain while a probe needs the concrete hosts the CN
+ * product was measured to answer on (module header, measured 2026-11-06). The
+ * chat default comes first, then the desktop app's failover host, then the two
+ * brand hosts; the billing default is last and is excluded first on a default
+ * status failure.
+ */
+export const CN_GATEWAY_HOSTS = [
+  'copilot.tencent.com',
+  'wb.tencentbuddy.com',
+  'www.workbuddy.cn',
+  'www.codebuddy.cn',
+] as const
+
+/**
  * Whether `hostname` belongs to one of the CN brands above.
  *
  * Matched on the registrable domain (`host === domain` or `host.endsWith('.' +

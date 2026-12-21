@@ -13,6 +13,7 @@
  */
 
 import type { WorkBuddyBusyLevel } from './busy.ts'
+import type { WorkBuddyCredentialOwner } from './credential-owner.ts'
 import type { WorkBuddyPromo } from './promo.ts'
 import { parseUpstreamResetAt, redactUpstreamText } from './probe.ts'
 import type { WorkBuddyCatalogDegradation } from './upstream.ts'
@@ -256,6 +257,92 @@ export const WORKBUDDY_TRANSFER_PATH = '/plugins/dsh-connect-workbuddy/transfer'
  * `startedAt` without trusting the two clocks to agree.
  */
 export const WORKBUDDY_CLI_LIVE_PATH = '/plugins/dsh-connect-workbuddy/cli-live'
+
+/**
+ * Plugin-owned read-only endpoint for the local credit ledger.
+ *
+ * The ledger is written by the Host itself whenever the usage document is read
+ * (one snapshot per local day; see `src/ledger-store.ts`). This route never
+ * touches the upstream and never writes — a panel poll must not cost a request
+ * or grow the ledger.
+ */
+export const WORKBUDDY_LEDGER_PATH = '/plugins/dsh-connect-workbuddy/ledger'
+
+/**
+ * One day's credit snapshot as the browser half renders it.
+ *
+ * Mirrors `LedgerDay` from `src/ledger-store.ts` as a structural type, so this
+ * Node-free module can define the wire shape without importing Node code.
+ */
+export interface WorkBuddyLedgerDay {
+  day: string
+  atMs: number
+  total: number
+  dailyPkgCount: number
+  dailyPkgSum: number
+  mainRemain?: number
+  freeRemain?: number
+  streakDays?: number
+  checkedIn?: boolean
+  benefitsClaimed?: readonly string[]
+  nearestExpiryDays?: number
+  expiries?: readonly WorkBuddyLedgerExpiry[]
+  /** Per-package monthly records; see the host-side `LedgerMonthly`. */
+  monthly?: readonly WorkBuddyLedgerMonthly[]
+}
+
+/** One expiring package: credits still held and its one-off expiry (epoch ms). */
+export interface WorkBuddyLedgerExpiry {
+  remain: number
+  expiresAtMs: number
+  /**
+   * Original capacity, used by the statistics reduction to count a new package
+   * at its FULL value even when part of it was spent before we sampled it.
+   * Absent on rows written before this field existed.
+   */
+  size?: number
+}
+
+/** One monthly/experience package recorded for the statistics panel. */
+export interface WorkBuddyLedgerMonthly {
+  cycleRefreshMs: number
+  remain: number
+  size: number
+  /** Stable hash of the package name; distinguishes same-cycle same-size packs. */
+  id?: string
+}
+
+/** One row the statistics panel renders. */
+export interface WorkBuddyLedgerStatRow {
+  day: string
+  total: number
+  earned: number
+  spent: number
+  expired: number
+  delta: number
+  streakDays?: number
+  checkedIn?: boolean
+  nearestExpiryDays?: number
+}
+
+/** The statistics panel's summary line. */
+export interface WorkBuddyLedgerSummary {
+  days: number
+  firstDay?: string
+  lastDay?: string
+  earnedTotal: number
+  spentTotal: number
+  expiredTotal: number
+  latestTotal: number
+  maxDailySpend: number
+}
+
+/** The ledger endpoint's answer. */
+export interface WorkBuddyLedgerAnswer {
+  days: readonly WorkBuddyLedgerDay[]
+  rows: readonly WorkBuddyLedgerStatRow[]
+  summary: WorkBuddyLedgerSummary
+}
 
 /** The transfer endpoint's steps. */
 export type WorkBuddyTransferAction = 'export' | 'preview' | 'import'
@@ -922,6 +1009,16 @@ export function regionVideoToolEnabledOf(value: unknown, region: WorkBuddyWebReg
 }
 
 /**
+ * Whether the Host records the optional credit ledger for one region.
+ *
+ * OPT-IN like `imageToolEnabled`: absent/false reads as OFF, because recording
+ * writes a journal to disk — an older config must not silently start one.
+ */
+export function regionCreditLedgerOf(value: unknown, region: WorkBuddyWebRegion): boolean {
+  return regionSlotOf(value, region)['creditLedger'] === true
+}
+
+/**
  * The video model pinned per tag in one region, or an empty record.
  *
  * A PIN, not an authorisation: reading it grants nothing, and an absent entry
@@ -1172,6 +1269,18 @@ export function nextRegionVideoToolEnabled(
   })
 }
 
+/** Build the next `regions` value for the credit-ledger opt-in (same merge rule). */
+export function nextRegionCreditLedger(
+  value: unknown,
+  region: WorkBuddyWebRegion,
+  enabled: boolean,
+): Record<string, unknown> {
+  return nextRegionSlots(regionsMapOf(value), region, {
+    ...regionSlotOf(value, region),
+    creditLedger: enabled,
+  })
+}
+
 /** One credit package as the upstream returns it, node-free. */
 export interface WorkBuddyWebCreditPackage {
   packageName: string
@@ -1387,6 +1496,8 @@ export interface WorkBuddyWebAccount {
   accountName: string
   domain: string
   source: 'desktop' | 'dsh'
+  /** Which session owns this credential; the card's owner tag reads this. */
+  credentialOwner?: WorkBuddyCredentialOwner
   tokenExpiresAtMs: number
   selected: boolean
   /**
@@ -1602,6 +1713,12 @@ export type WorkBuddyWebUsage =
      * is NOT consent, so a stale mirror cannot leave the spending capability on.
      */
     videoToolEnabled?: boolean
+    /**
+     * Whether the Host records the credit ledger here (opt-in). Absent is NOT
+     * consent; travels on the Host answer so the statistics switch renders the
+     * committed value, not a stale browser mirror.
+     */
+    creditLedgerEnabled?: boolean
     /**
      * The video model pinned per tag here (`text-to-video` /
      * `image-to-video`), as a model id from this region's catalog.
@@ -1820,6 +1937,16 @@ export type WorkBuddyWebUsage =
      * Same opt-IN travel semantics as `imageToolEnabled`.
      */
     videoToolEnabled?: boolean
+    /** Whether the Host records the credit ledger here (opt-in); absent is OFF. */
+    creditLedgerEnabled?: boolean
+    /**
+     * Hashed id of the credential whose credits THIS document reports — the very
+     * same `workbuddyAccountId` the Host files the ledger snapshot under. The
+     * statistics panel sends it back on the ledger GET so that route can stay a
+     * pure read (no pool scan, no vault sync, no upstream call). A 24-hex hash,
+     * never a name/uin/token; absent on a Host built before this field.
+     */
+    creditLedgerAccountId?: string
     /**
      * The video model pinned per tag here; see the signed-out variant for why
      * this travels on the Host's answer instead of the browser mirror.
@@ -2185,6 +2312,7 @@ export interface WorkBuddyWebTpsAnswer {
 /** Why one account is currently out of the pool. */
 export type WorkBuddyWebPoolExclusion =
   | 'unusable'
+  | 'credential-expired'
   | 'rate-limited'
   /**
    * The MODEL this account was measured against is loaded, not the account.
@@ -2239,6 +2367,11 @@ export interface WorkBuddyWebBenefit {
 export interface WorkBuddyWebPoolAccount {
   accountId: string
   accountName: string
+  /**
+   * Which session owns this row's credential. ABSENT on legacy hosts that do
+   * not send it; the card then renders the tag as 未知.
+   */
+  credentialOwner?: WorkBuddyCredentialOwner
   /**
    * The credential belongs to an enterprise/education tenant (issues #124/#129).
    *
@@ -2514,11 +2647,12 @@ export interface WorkBuddyWebPool {
    * A deliberate departure from the three opt-in switches above because a pass
    * with nothing due is a local read: no upstream request, no credit spent, and
    * no change to which account serves a request. The background pass covers
-   * every pool member (consumer and enterprise alike); the on-use gate covers
-   * every account in the region. When `false`, still-valid credentials inside
-   * the window are handed out unchanged; only a credential that is already
-   * expired (or whose expiry is unknown) is refreshed on demand the next time
-   * it is needed.
+   * every renewable pool member (consumer and enterprise alike); desktop and
+   * imported credentials are read-only and skipped. Legacy unknown records are
+   * renewable and become plugin-owned on success. When `false`, still-valid
+   * renewable credentials inside the window are handed out unchanged; an
+   * already-expired renewable login is refreshed on demand the next time it is
+   * needed.
    */
   refreshCredentials?: boolean
   /**

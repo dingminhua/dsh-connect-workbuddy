@@ -5,6 +5,7 @@
  * source extraction and session-dead retry are exercised without a real account.
  * Mutation-check target: break any one of the parsers/retry and a test goes red.
  */
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import {
   cleanSynthesis,
@@ -194,5 +195,21 @@ describe('workbuddy web search provider', () => {
     controller.abort()
     await expect(provider.search({ query: 'q' }, controller.signal)).rejects.toMatchObject({ code: 'WEB_ABORTED' })
     expect(fetcher).not.toHaveBeenCalled()
+  })
+})
+
+describe('web search Host wiring', () => {
+  it('routes session-dead retries through the credential store owner gate', () => {
+    const source = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
+    const start = source.indexOf('const provider = createWorkBuddySearchProvider({')
+    expect(start).toBeGreaterThan(-1)
+    const end = source.indexOf('\n    })', start)
+    expect(end).toBeGreaterThan(start)
+    const providerBlock = source.slice(start, end)
+    const providerCode = providerBlock
+      .replace(/\/\*[\s\S]*?\*\//gu, '')
+      .replace(/(^|[^:])\/\/[^\n]*/gu, '$1')
+    expect(providerBlock).toContain('refreshAfterSessionDead(credential)')
+    expect(providerCode).not.toMatch(/refreshToken:\s*async[\s\S]*?client\.refreshToken\(/u)
   })
 })
