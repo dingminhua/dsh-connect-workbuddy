@@ -34,7 +34,7 @@
 import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { dirname, join, posix, resolve } from 'node:path'
+import { basename, dirname, join, posix, resolve } from 'node:path'
 // Host-first with a local fallback: a static peer import here is a load-time
 // crash in the standalone CLI, because tsdown shares this module with
 // `bin.ts`'s chunk. See `src/host-peers.ts` and issue #47.
@@ -261,6 +261,11 @@ export interface WorkBuddyStoreOptions {
   /** Performs the upstream token refresh. */
   refresh: (credential: WorkBuddyCredential) => Promise<WorkBuddyRefreshOutcome>
   /**
+   * Token-free refresh audit. Diagnostics only: never include accessToken,
+   * refreshToken, uid, nickname or the raw error body in the event.
+   */
+  onRefreshAudit?: (event: WorkBuddyRefreshAudit) => void
+  /**
    * Upper bound on how long before expiry a credential is refreshed; default
    * five days.
    *
@@ -290,6 +295,24 @@ export interface WorkBuddyStoreOptions {
    * installed app; injectable so the encrypted path is testable.
    */
   resolveAtRestKey?: () => Promise<Buffer | undefined>
+}
+
+/** Which caller asked for a credential refresh. */
+export type WorkBuddyRefreshReason = 'selected' | 'on-demand' | 'background' | 'session-dead'
+
+/** Token-free refresh audit event (issue #477). */
+export interface WorkBuddyRefreshAudit {
+  outcome: 'started' | 'succeeded' | 'failed' | 'blocked' | 'skipped'
+  reason: WorkBuddyRefreshReason
+  owner: WorkBuddyCredentialOwner
+  source: 'desktop' | 'dsh'
+  /** Hashed account id, never uid/uin. */
+  accountId: string
+  /** Basename only; no directory or machine identity. */
+  file: string
+  expiresAtMs: number
+  lastRefreshAtMs?: number
+  early: boolean
 }
 
 /** One selectable local account, token-free. */
@@ -1626,6 +1649,7 @@ async function readAuthFile(
  */
 export class WorkBuddyCredentialStore {
   private readonly refresh: WorkBuddyStoreOptions['refresh']
+  private readonly onRefreshAudit: WorkBuddyStoreOptions['onRefreshAudit']
   private readonly refreshMarginMs: number
   private readonly earlyRefreshEnabled: () => boolean
   private readonly region: WorkBuddyRegion | undefined
@@ -1685,6 +1709,7 @@ export class WorkBuddyCredentialStore {
 
   constructor(options: WorkBuddyStoreOptions) {
     this.refresh = options.refresh
+    this.onRefreshAudit = options.onRefreshAudit
     this.refreshMarginMs = options.refreshMarginMs ?? CREDENTIAL_REFRESH_MARGIN_MS
     this.earlyRefreshEnabled = options.earlyRefreshEnabled ?? (() => true)
     this.region = options.region
@@ -2392,17 +2417,20 @@ export class WorkBuddyCredentialStore {
    * Selected, batch and session-recovery reads share a pending refresh for
    * the same token pair. Other accounts and newer logins proceed independently.
    */
-  async credentialForUse(accountId: string): Promise<WorkBuddyCredential | undefined> {
+  async credentialForUse(accountId: string, reason: WorkBuddyRefreshReason = 'on-demand'): Promise<WorkBuddyCredential | undefined> {
     const credential = await this.credentialFor(accountId)
     if (credential === undefined || !this.needsRefresh(credential)) return credential
     const readOnly = readOnlyOwnerOf(credential)
     if (readOnly !== undefined) {
-      if (isCredentialExpired(credential)) throw new WorkBuddyReadOnlyCredentialError(readOnly)
+      if (isCredentialExpired(credential)) {
+        this.auditRefresh(credential, 'blocked', reason)
+        throw new WorkBuddyReadOnlyCredentialError(readOnly)
+      }
       // Still usable inside the early window, but this owner is never renewed
       // by the plugin. Hand it out unchanged until it actually expires.
       return credential
     }
-    return await this.renewCredentialForUse(credential)
+    return await this.renewCredentialForUse(credential, reason)
   }
 
   /**
@@ -2414,9 +2442,12 @@ export class WorkBuddyCredentialStore {
    * refreshed token is persisted through the same guarded vault write as every
    * other plugin renewal.
    */
-  async renewCredentialForUse(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+  async renewCredentialForUse(credential: WorkBuddyCredential, reason: WorkBuddyRefreshReason = 'on-demand'): Promise<WorkBuddyCredential> {
     const readOnly = readOnlyOwnerOf(credential)
-    if (readOnly !== undefined) throw new WorkBuddyReadOnlyCredentialError(readOnly)
+    if (readOnly !== undefined) {
+      this.auditRefresh(credential, 'blocked', reason)
+      throw new WorkBuddyReadOnlyCredentialError(readOnly)
+    }
     // A refresh rotates the pair. Key by the same identity as the guarded
     // vault write so a new login never joins the old login's request. Keep
     // only a digest in the map, and only while that request is pending.
@@ -2425,7 +2456,7 @@ export class WorkBuddyCredentialStore {
     ])).digest('hex')
     let task = this.refreshByCredential.get(key)
     if (task === undefined) {
-      task = this.refreshNow(credential).finally(() => {
+      task = this.refreshNow(credential, reason).finally(() => {
         this.refreshByCredential.delete(key)
       })
       this.refreshByCredential.set(key, task)
@@ -2444,7 +2475,7 @@ export class WorkBuddyCredentialStore {
    */
   async refreshAfterSessionDead(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
     const owner = credentialOwnerOf(credential)
-    if (isRenewableCredentialOwner(owner)) return await this.renewCredentialForUse(credential)
+    if (isRenewableCredentialOwner(owner)) return await this.renewCredentialForUse(credential, 'session-dead')
     if (owner === 'desktop') {
       this.invalidateScan()
       const latest = await this.credentialFor(workbuddyAccountId(credential))
@@ -2455,13 +2486,15 @@ export class WorkBuddyCredentialStore {
         && !isCredentialExpired(latest)) {
         return latest
       }
+      this.auditRefresh(credential, 'blocked', 'session-dead')
       throw new WorkBuddyReadOnlyCredentialError('desktop')
     }
+    this.auditRefresh(credential, 'blocked', 'session-dead')
     throw new WorkBuddyReadOnlyCredentialError('import')
   }
 
   /** The credential to send upstream: {@link current}, refreshed on demand. */
-  async resolve(): Promise<WorkBuddyCredential> {
+  async resolve(reason: WorkBuddyRefreshReason = 'selected'): Promise<WorkBuddyCredential> {
     const credential = await this.current()
     if (credential === undefined) {
       throw await this.describeMissingCredential()
@@ -2469,10 +2502,13 @@ export class WorkBuddyCredentialStore {
     if (!this.needsRefresh(credential)) return credential
     const readOnly = readOnlyOwnerOf(credential)
     if (readOnly !== undefined) {
-      if (isCredentialExpired(credential)) throw new WorkBuddyReadOnlyCredentialError(readOnly)
+      if (isCredentialExpired(credential)) {
+        this.auditRefresh(credential, 'blocked', reason)
+        throw new WorkBuddyReadOnlyCredentialError(readOnly)
+      }
       return credential
     }
-    return await this.renewCredentialForUse(credential)
+    return await this.renewCredentialForUse(credential, reason)
   }
 
   /**
@@ -2776,13 +2812,42 @@ export class WorkBuddyCredentialStore {
     return nowMs + this.refreshMarginMsFor(credential) >= credential.expiresAtMs
   }
 
-  private async refreshNow(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
+  private auditRefresh(
+    credential: WorkBuddyCredential,
+    outcome: WorkBuddyRefreshAudit['outcome'],
+    reason: WorkBuddyRefreshReason,
+  ): void {
+    try {
+      this.onRefreshAudit?.({
+        outcome,
+        reason,
+        owner: credentialOwnerOf(credential),
+        source: credential.source,
+        accountId: workbuddyAccountId(credential),
+        file: basename(credential.filePath),
+        expiresAtMs: credential.expiresAtMs,
+        ...credential.lastRefreshAtMs === undefined ? {} : { lastRefreshAtMs: credential.lastRefreshAtMs },
+        early: credential.expiresAtMs > Date.now() && this.needsRefresh(credential),
+      })
+    } catch {
+      // Diagnostics must never take down the request they describe.
+    }
+  }
+
+  private async refreshNow(credential: WorkBuddyCredential, reason: WorkBuddyRefreshReason): Promise<WorkBuddyCredential> {
     const readOnly = readOnlyOwnerOf(credential)
-    if (readOnly !== undefined) throw new WorkBuddyReadOnlyCredentialError(readOnly)
+    if (readOnly !== undefined) {
+      this.auditRefresh(credential, 'blocked', reason)
+      throw new WorkBuddyReadOnlyCredentialError(readOnly)
+    }
     if (credential.refreshToken === '') {
-      if (credential.expiresAtMs > Date.now() + 30_000) return credential
+      if (credential.expiresAtMs > Date.now() + 30_000) {
+        this.auditRefresh(credential, 'skipped', reason)
+        return credential
+      }
       throw new Error('workbuddy: access token expired and no refresh token is stored; sign in again in the WorkBuddy desktop app')
     }
+    this.auditRefresh(credential, 'started', reason)
     try {
       const outcome = await this.refresh(credential)
       const now = Date.now()
@@ -2838,8 +2903,10 @@ export class WorkBuddyCredentialStore {
         // fresh token: the in-memory credential still serves this call, and
         // the next successful scan or refresh retries the write.
       })
+      this.auditRefresh(credential, 'succeeded', reason)
       return refreshed
     } catch (error: unknown) {
+      this.auditRefresh(credential, 'failed', reason)
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
       // A refresh whose upstream said 401/403 is the SAME credential refusal as
       // a credits read that said 401 — the token the app stored is no longer
