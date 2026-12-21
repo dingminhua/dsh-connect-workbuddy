@@ -1143,7 +1143,11 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       return Math.min(nearest, probe.retryAtMs)
     }, Number.POSITIVE_INFINITY)
     if (!Number.isFinite(nextRetryAtMs)) return
-    const timer = setTimeout(() => { setRetryClock(value => value + 1) }, Math.max(0, nextRetryAtMs - now) + 25)
+    // Browser/Node clamp delays above 2^31-1ms to 1ms. A long upstream
+    // Retry-After would otherwise spin: timer fires immediately, the cooldown
+    // is still in the future, and the effect schedules the same overflow again.
+    const delay = Math.min(Math.max(0, nextRetryAtMs - now) + 25, 0x7fffffff)
+    const timer = setTimeout(() => { setRetryClock(value => value + 1) }, delay)
     return () => { clearTimeout(timer) }
   }, [active.enabled, active.memberAccountIds, pool, retryClock])
   useEffect(() => {

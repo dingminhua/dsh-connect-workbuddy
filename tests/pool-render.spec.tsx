@@ -2217,6 +2217,21 @@ describe('an elapsed cooldown re-tests that one account by itself', () => {
     await m.unmount()
   })
 
+  it('caps long cooldown timers below the browser overflow boundary', async () => {
+    const spy = vi.spyOn(globalThis, 'setTimeout')
+    stubFetch(() => ({ body: {} }))
+    const m = await mount(AccountPool, baseProps({ pool: poolWith([accountOf({
+      accountId: 'long-cooldown',
+      accountName: 'long-cooldown',
+      probe: { outcome: 'rate-limited', atMs: Date.now(), retryAtMs: Date.now() + 30 * 24 * 60 * 60 * 1000 },
+    })], ['long-cooldown']) }))
+    const delays = spy.mock.calls.map(([, delay]) => Number(delay))
+    expect(delays).toContain(0x7fffffff)
+    expect(delays.every(delay => delay <= 0x7fffffff)).toBe(true)
+    spy.mockRestore()
+    await m.unmount()
+  })
+
   it('prints no verdict on that row while the new measurement is on its way', async () => {
     // THE OWNER'S SCREENSHOT, as a test. A green dot, 「当前选用」 in green, and an
     // amber 「恢复时间已到 · 待复核」 beside them: two true statements that read as
