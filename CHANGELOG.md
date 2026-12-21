@@ -1,5 +1,19 @@
 # Changelog
 
+## 5.43.0 (2026-12-22)
+
+### Features
+
+- 账号行积分可查看积分包明细：按显示日期稳定排序，数据复用同一次余额读数，不新增上游请求；弹窗补齐焦点陷阱、关闭后焦点恢复、可访问名称、英文单复数与缺失字段处理（PR #459）。
+- 新增无令牌 refresh audit：记录 credential path、owner/source、hashed accountId、固定来源分类、到期时间与 early 快照，不记录 token、uid、昵称、自定义路径或原始错误，用于继续排查 desktop→plugin 静默提升（#477 / PR #486、PR #487）。
+
+### Fixes
+
+- 合并同一插件凭据的并发续期：resolve、批量读取与 session-dead 恢复共享同一 token pair 的在途刷新；新登录与不同账号独立，旧刷新不能覆盖新 OAuth 登录（PR #478）。
+- 6004 模型限流保持 `soft_rate`/429，不再被宿主误归类为 `quota_exceeded`；长时限流通过 `Retry-After` 与 `x-should-retry:false` 跳过无意义的原地重试（PR #483）。
+- 池内临时 unavailable/failed/限流与最终 hard-credit 失败并存时，返回 502/server「池内账号暂时不可用」，不再让 14018/402 成为唯一 headline；全池真耗尽仍保持 402（#484 / PR #485）。
+- 过期自愈冷却显示 unknown，transport 冷却在 retryAtMs 到期自动复测一次；超长 `Retry-After` 定时器封顶，避免浏览器/Node 溢出为 1ms 后紧循环（PR #485、PR #488）。
+
 ## 5.42.0 (2026-12-20)
 
 ### Features
