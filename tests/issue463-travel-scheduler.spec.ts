@@ -222,4 +222,30 @@ describe('issue #463 review — travel background timer survives rapid switch to
     await waitFor(() => h.statusCalls.length >= 2, 'status request immediately after re-enabling')
     expect(h.statusCalls.length).toBeGreaterThanOrEqual(2)
   })
+
+  it('disposing the plugin while a tick is in flight stops the clock permanently (no post-dispose status)', async () => {
+    const h = await mountTravelPaused()
+    await startFirstTick(h)
+    expect(h.statusCalls).toHaveLength(1)
+
+    // Dispose while the first status request is still in flight.
+    const ctx = context
+    expect(ctx).toBeDefined()
+    await ctx?.fiber.dispose()
+    context = undefined
+
+    // Releasing the request after disposal lets the tick reach its finally,
+    // but the disposed instance must NOT re-arm the travel clock.
+    h.releaseFirst()
+    await settle(30)
+    // The disposed instance must leave no timer registered at all (other
+    // plugin clocks were cleared by disposal too).
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Advancing several idle intervals must produce no further travel status
+    // request from the disposed plugin (only the original in-flight one).
+    await vi.advanceTimersByTimeAsync(TRAVEL_IDLE_MS * 3)
+    await settle(20)
+    expect(h.statusCalls).toHaveLength(1)
+  })
 })
