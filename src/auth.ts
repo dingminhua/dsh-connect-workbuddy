@@ -34,7 +34,7 @@
 import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { basename, dirname, join, posix, resolve } from 'node:path'
+import { dirname, join, posix, resolve } from 'node:path'
 // Host-first with a local fallback: a static peer import here is a load-time
 // crash in the standalone CLI, because tsdown shares this module with
 // `bin.ts`'s chunk. See `src/host-peers.ts` and issue #47.
@@ -297,7 +297,7 @@ export interface WorkBuddyStoreOptions {
   resolveAtRestKey?: () => Promise<Buffer | undefined>
 }
 
-/** Which caller asked for a credential refresh. */
+/** Which credential path asked for a refresh (not a stack-trace caller). */
 export type WorkBuddyRefreshReason = 'selected' | 'on-demand' | 'background' | 'session-dead'
 
 /** Token-free refresh audit event (issue #477). */
@@ -308,8 +308,8 @@ export interface WorkBuddyRefreshAudit {
   source: 'desktop' | 'dsh'
   /** Hashed account id, never uid/uin. */
   accountId: string
-  /** Basename only; no directory or machine identity. */
-  file: string
+  /** Fixed source class; never a user-controlled filename or path. */
+  file: 'desktop-live' | 'desktop-backup' | 'vault' | 'legacy-own' | 'custom'
   expiresAtMs: number
   lastRefreshAtMs?: number
   early: boolean
@@ -2816,6 +2816,7 @@ export class WorkBuddyCredentialStore {
     credential: WorkBuddyCredential,
     outcome: WorkBuddyRefreshAudit['outcome'],
     reason: WorkBuddyRefreshReason,
+    early: boolean = credential.expiresAtMs > Date.now() && this.needsRefresh(credential),
   ): void {
     try {
       this.onRefreshAudit?.({
@@ -2824,30 +2825,41 @@ export class WorkBuddyCredentialStore {
         owner: credentialOwnerOf(credential),
         source: credential.source,
         accountId: workbuddyAccountId(credential),
-        file: basename(credential.filePath),
+        file: this.refreshAuditFile(credential),
         expiresAtMs: credential.expiresAtMs,
         ...credential.lastRefreshAtMs === undefined ? {} : { lastRefreshAtMs: credential.lastRefreshAtMs },
-        early: credential.expiresAtMs > Date.now() && this.needsRefresh(credential),
+        early,
       })
     } catch {
       // Diagnostics must never take down the request they describe.
     }
   }
 
+  private refreshAuditFile(credential: WorkBuddyCredential): WorkBuddyRefreshAudit['file'] {
+    const name = authFileName(credential.filePath)
+    if (isLiveDesktopAuthFileName(name)) return 'desktop-live'
+    if (name.endsWith('.info')) return 'desktop-backup'
+    if (credential.filePath === join(this.vaultDirResolved, `${workbuddyAccountId(credential)}.json`)) return 'vault'
+    if (credential.filePath === this.legacyOwnPath || this.ownCandidates().includes(credential.filePath)) return 'legacy-own'
+    return 'custom'
+  }
+
   private async refreshNow(credential: WorkBuddyCredential, reason: WorkBuddyRefreshReason): Promise<WorkBuddyCredential> {
+    const early = credential.expiresAtMs > Date.now() && this.needsRefresh(credential)
     const readOnly = readOnlyOwnerOf(credential)
     if (readOnly !== undefined) {
-      this.auditRefresh(credential, 'blocked', reason)
+      this.auditRefresh(credential, 'blocked', reason, early)
       throw new WorkBuddyReadOnlyCredentialError(readOnly)
     }
     if (credential.refreshToken === '') {
       if (credential.expiresAtMs > Date.now() + 30_000) {
-        this.auditRefresh(credential, 'skipped', reason)
+        this.auditRefresh(credential, 'skipped', reason, early)
         return credential
       }
+      this.auditRefresh(credential, 'failed', reason, early)
       throw new Error('workbuddy: access token expired and no refresh token is stored; sign in again in the WorkBuddy desktop app')
     }
-    this.auditRefresh(credential, 'started', reason)
+    this.auditRefresh(credential, 'started', reason, early)
     try {
       const outcome = await this.refresh(credential)
       const now = Date.now()
@@ -2903,10 +2915,10 @@ export class WorkBuddyCredentialStore {
         // fresh token: the in-memory credential still serves this call, and
         // the next successful scan or refresh retries the write.
       })
-      this.auditRefresh(credential, 'succeeded', reason)
+      this.auditRefresh(credential, 'succeeded', reason, early)
       return refreshed
     } catch (error: unknown) {
-      this.auditRefresh(credential, 'failed', reason)
+      this.auditRefresh(credential, 'failed', reason, early)
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
       // A refresh whose upstream said 401/403 is the SAME credential refusal as
       // a credits read that said 401 — the token the app stored is no longer
