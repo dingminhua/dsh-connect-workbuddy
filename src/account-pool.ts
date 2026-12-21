@@ -172,6 +172,20 @@ export interface WorkBuddyPoolProbe {
   accountName?: string
 }
 
+/**
+ * One package in a pool credit reading.
+ *
+ * The ranking only needs `remain`, `monthly` and `refreshAtMs`; the card's
+ * package dialog also shows name, size and one-off expiry. Those are optional
+ * here because an older persisted snapshot or a hand-built test fixture may
+ * legitimately carry only the ranking fields; a live `fetchCredits` answer
+ * carries all of them. The web row exposes a breakdown only when every package
+ * has the display fields, so it never invents a name or a size.
+ */
+export type WorkBuddyPoolCreditPackage =
+  Pick<WorkBuddyCreditPackage, 'remain' | 'monthly'>
+  & Partial<Pick<WorkBuddyCreditPackage, 'packageName' | 'size' | 'refreshAtMs' | 'expiresAtMs'>>
+
 /** One account's live credit situation, as the pool ranks it. */
 export interface WorkBuddyPoolCredits {
   total: number
@@ -191,8 +205,13 @@ export interface WorkBuddyPoolCredits {
   resettingSoon?: number
   /** When the soonest monthly reset happens, in ms. */
   nearestResetMs?: number
-  /** Raw package deadlines: a monthly reset can pass while the snapshot is still fresh. */
-  packages?: readonly Pick<WorkBuddyCreditPackage, 'monthly' | 'remain' | 'refreshAtMs'>[]
+  /**
+   * Raw packages: a monthly reset can pass while the snapshot is still fresh,
+   * and the pool's account row projects the same reading into its package
+   * breakdown. The display fields are optional so older snapshots stay valid
+   * while the row still has the pieces it needs for ranking.
+   */
+  packages?: readonly WorkBuddyPoolCreditPackage[]
 }
 
 /**

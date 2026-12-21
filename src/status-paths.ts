@@ -2397,6 +2397,14 @@ export interface WorkBuddyWebPoolAccount {
   /** Soonest one-off expiry however far out, for the hover-only lookup (#352). */
   nextExpiry?: { amount: number, atMs: number }
   /**
+   * The packages that make up `credits`, from the same balance read.
+   *
+   * Absent when the balance was not read (or the read carried no packages) —
+   * never an empty list invented here to look complete. Clicking the row's
+   * credits shows this breakdown, so the detail and the total cannot disagree.
+   */
+  creditPackages?: readonly WorkBuddyWebCreditPackage[]
+  /**
    * The last test of this account's target model, absent when never tested.
    *
    * The model is recorded INSIDE the probe (issue #61) rather than assumed from

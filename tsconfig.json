@@ -21,6 +21,7 @@
     "tests/settings-jump.spec.tsx",
     "tests/pool-render.spec.tsx",
     "tests/account-tools-placement.spec.tsx",
+    "tests/credit-detail.spec.tsx",
     "tests/pool-card-render.spec.tsx",
     "tests/probe-age.spec.tsx",
     "tests/remaining.spec.tsx",

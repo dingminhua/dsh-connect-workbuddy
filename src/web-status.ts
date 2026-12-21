@@ -45,14 +45,14 @@ import { resolveCredentialRecovery } from './credential-recovery.ts'
 import { Config, unwrapVolatileDeep } from './index.ts'
 import type { WorkBuddyRecoveryCandidate } from './credential-recovery.ts'
 import type { WorkBuddyMediaModel } from './image-gen.ts'
-import type { WorkBuddyCredits, WorkBuddyUpstreamClient } from './upstream.ts'
+import type { WorkBuddyCreditPackage, WorkBuddyCredits, WorkBuddyUpstreamClient } from './upstream.ts'
 import type { WorkBuddyCatalogDegradation, WorkBuddyCatalogRead } from './upstream.ts'
 import type { WorkBuddyBenefitView } from './benefits.ts'
 import { WORKBUDDY_BENEFIT_TITLES } from './benefits.ts'
 import { isCredentialRejectedError } from './upstream.ts'
 import { effectiveMembersOf, rankPool, resolveProbeModel } from './account-pool.ts'
 import { monthlyAtRiskOf, nextExpiryOf } from './credit-timing.ts'
-import type { WorkBuddyPoolMember, WorkBuddyPoolProbe } from './account-pool.ts'
+import type { WorkBuddyPoolCreditPackage, WorkBuddyPoolMember, WorkBuddyPoolProbe } from './account-pool.ts'
 import type {
   WorkBuddyPoolCheckinRow,
   WorkBuddyPoolTestRow,
@@ -1991,6 +1991,18 @@ async function poolSectionOf(
 }
 
 /**
+ * Whether a stored pool package carries everything the breakdown dialog shows.
+ *
+ * Older snapshots and ranking-only fixtures can lack `packageName` / `size`;
+ * those still rank fine, but presenting them as a breakdown would have to
+ * invent a name or a total. Check once and omit the whole detail rather than
+ * mixing real packages with placeholder ones.
+ */
+function hasPackageDisplayFields(pack: WorkBuddyPoolCreditPackage): pack is WorkBuddyCreditPackage {
+  return typeof pack.packageName === 'string' && typeof pack.size === 'number'
+}
+
+/**
  * Assemble one region's pool state for the card.
  *
  * The ranking is computed HERE, on the Host, and shipped as an ordered,
@@ -2118,6 +2130,27 @@ async function workBuddyWebPool(
     const nextExpiry = measured?.credits === undefined
       ? undefined
       : nextExpiryOf(measured.credits.packages, nowMs)
+    // The row's credit click opens a package breakdown. Project it from the
+    // SAME reading that produced the total above: a click-time refetch could
+    // answer with a later balance and leave the detail disagreeing with the
+    // figure the user just clicked. `toCredits` already names the web shape
+    // (`cycleRefreshMs` for the monthly reset), so reuse that vocabulary.
+    const allPackages = measured?.credits?.packages
+    const detailedPackages = allPackages?.filter(hasPackageDisplayFields) ?? []
+    const creditPackages = allPackages === undefined || allPackages.length === 0
+      || detailedPackages.length !== allPackages.length
+      ? undefined
+      : detailedPackages.map(pack => ({
+          // The upstream's missing-name sentinel is English and would leak
+          // into the localized dialog unchanged. Normalize it to the empty
+          // name so the client can render its translated placeholder.
+          packageName: pack.packageName === '(unnamed)' ? '' : pack.packageName,
+          remain: pack.remain,
+          size: pack.size,
+          monthly: pack.monthly,
+          ...pack.refreshAtMs === undefined ? {} : { cycleRefreshMs: pack.refreshAtMs },
+          ...pack.expiresAtMs === undefined ? {} : { expiresAtMs: pack.expiresAtMs },
+        }))
     return {
       accountId: account.id,
       accountName: account.accountName,
@@ -2149,6 +2182,7 @@ async function workBuddyWebPool(
           ? {}
           : { nearestResetMs: resetting.earliestMs },
         ...nextExpiry === undefined ? {} : { nextExpiry },
+        ...creditPackages === undefined ? {} : { creditPackages },
       },
       ...measured?.probe === undefined ? {} : {
         probe: {
