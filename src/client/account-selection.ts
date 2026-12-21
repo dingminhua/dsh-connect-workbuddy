@@ -1019,6 +1019,29 @@ export async function writeRegionVideoToolEnabled(
 }
 
 /**
+ * Persist one region's credit-ledger opt-in, verifying it landed.
+ *
+ * The Host save endpoint is sent ONLY `{ creditLedger: enabled}`, not the whole
+ * slot. The slot is built from the browser's settings mirror, which is stale
+ * for this namespace — in particular the `pool` picks can have been rewritten
+ * by a concurrent probe. Posting the whole slot would send that stale `pool`
+ * back as if the user had typed it, re-introducing the #455 overwrite. The Host
+ * merges two levels, so the subset preserves every key it omits (including
+ * `pool`), while the scope fallback still gets the complete slot.
+ */
+export async function writeRegionCreditLedger(
+  scope: WorkBuddyAccountScope,
+  region: WorkBuddyWebRegion,
+  enabled: boolean,
+  slot: Record<string, unknown>,
+): Promise<void> {
+  await writeField(scope, 'regions', region, slot, readBack => {
+    const stored = readBack as Record<string, unknown> | null | undefined
+    return stored !== null && stored !== undefined && stored['creditLedger'] === enabled
+  }, { creditLedger: enabled })
+}
+
+/**
  * Pin (or clear) one region's video model for ONE mode tag, verifying it landed.
  *
  * `modelId` of `undefined`/`''` clears the pin, so the landed check accepts an

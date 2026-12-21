@@ -24,10 +24,9 @@
  *   「请重新登录一次」指向的是唯一无效的动作。判定只在失败路径上跑一次
  *   `diagnose()`，健康路径不付任何代价。
  *   另（issue #439）：凭据按 owner 决定能否续期。插件自己扫码持有（plugin）
- *   的会话与来源未知的 legacy 记录可续期，unknown 成功后转为 plugin；桌面端
- *   与导入凭据只读，过期时抛 `WorkBuddyReadOnlyCredentialError`，绝不拿它们
- *   的 refresh token 去上游轮换。显式 plugin/import 的 vault 条目也不会被
- *   桌面扫描覆盖。
+ *   的会话可续期；桌面端、导入凭据，以及无法证明由插件签发的旧 vault 记录都只读。
+ *   只有带 refreshedFrom 的旧记录才证明插件曾经签发过这对 token。显式 plugin/import
+ *   的 vault 条目也不会被桌面扫描覆盖。
  *
  * @module dsh-connect-workbuddy/auth
  */
@@ -40,7 +39,15 @@ import { dirname, join, posix, resolve } from 'node:path'
 // crash in the standalone CLI, because tsdown shares this module with
 // `bin.ts`'s chunk. See `src/host-peers.ts` and issue #47.
 import { resolveDshHome, withFileLock, writeFileAtomic } from './host-peers.ts'
-import { isEncryptedFieldWrapper, openEncryptedField, readAtRestKey, WORKBUDDY_APP_EXECUTABLE_ENV } from './at-rest.ts'
+import {
+  clearAtRestKeyCache,
+  deriveAtRestKeyId,
+  encryptedFieldKeyId,
+  isEncryptedFieldWrapper,
+  openEncryptedField,
+  readAtRestKey,
+  WORKBUDDY_APP_EXECUTABLE_ENV,
+} from './at-rest.ts'
 import { protectCredentialDirectory } from './windows-acl.ts'
 import { resolveHostEnvironment, type HostEnvironment } from './host-environment.ts'
 import { isCredentialRejectedError, regionOf, type WorkBuddyRefreshOutcome, type WorkBuddyRegion } from './upstream.ts'
@@ -548,15 +555,21 @@ function parseVaultDocumentWithWriteTime(
   const refreshedFrom = typeof document['refreshedFrom'] === 'string' && document['refreshedFrom'] !== ''
     ? document['refreshedFrom']
     : undefined
-  // Legacy entries predate the owner field. `refreshedFrom` is written ONLY by
-  // the plugin's refreshNow(), so its presence proves the plugin issued the
-  // token pair — even when the value names a desktop `.info` source. Entries
-  // without it stay `unknown` and are renewable under the aggressive policy;
-  // a successful refresh promotes them to `plugin`.
+  // Legacy entries predate the owner field. refreshedFrom is written ONLY by
+  // the plugin refresh path, so its presence proves the plugin issued the
+  // token pair, even when the value names a desktop .info source. An old
+  // entry without that proof is treated as desktop-owned and read-only. Before
+  // owner tracking existed, a vault entry could be a copy of the desktop
+  // session, and rotating it during the first scan after login invalidated the
+  // desktop app refresh token.
   const recordedOwner = document['owner']
-  const owner: WorkBuddyCredentialOwner = isWorkBuddyCredentialOwner(recordedOwner)
+  // `unknown` was renewable in older builds. Treat it like a missing owner
+  // during migration, unless refreshedFrom proves that the plugin issued the
+  // current token pair. This prevents an old pool record from rotating the
+  // refresh token that the desktop app still owns.
+  const owner: WorkBuddyCredentialOwner = recordedOwner === 'plugin' || recordedOwner === 'import' || recordedOwner === 'desktop'
     ? recordedOwner
-    : refreshedFrom === undefined ? 'unknown' : 'plugin'
+    : refreshedFrom === undefined ? 'desktop' : 'plugin'
   return {
     credential: { ...credential, source: 'dsh', owner },
     ...(refreshedAtMs === undefined ? {} : { refreshedAtMs }),
@@ -779,14 +792,17 @@ interface VaultDocument {
 }
 
 /**
- * The session owner of a credential. Missing means a legacy vault entry or a
- * synthetic fixture; both read as `unknown` and are promoted to `plugin` once
- * the plugin successfully refreshes them.
+ * The session owner of a credential. Missing or legacy `unknown` means the
+ * session has no proof of plugin ownership, so it is treated as desktop-owned.
+ * Vault readers preserve `plugin` only when the stored document proves that
+ * the plugin issued the token pair.
  */
 export function credentialOwnerOf(
   credential: Pick<WorkBuddyCredential, 'owner'>,
 ): WorkBuddyCredentialOwner {
-  return credential.owner ?? 'unknown'
+  return credential.owner === undefined || credential.owner === 'unknown'
+    ? 'desktop'
+    : credential.owner
 }
 
 /** The read-only owner of a credential, when it must not be refreshed here. */
@@ -1148,6 +1164,25 @@ export function hasEncryptedCredentialFields(text: string): boolean {
     || isEncryptedFieldWrapper(auth['domain'])
 }
 
+/** The key id of the first encrypted token field, when the document has one. */
+function encryptedCredentialKeyId(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    const document = parsed as Record<string, unknown>
+    const auth = typeof document['auth'] === 'object' && document['auth'] !== null
+      ? document['auth'] as Record<string, unknown>
+      : document
+    for (const field of [auth['accessToken'], auth['refreshToken']]) {
+      if (isEncryptedFieldWrapper(field)) return encryptedFieldKeyId(field)
+    }
+  } catch {
+    // The caller already established that this is encrypted JSON; a malformed
+    // envelope simply has no usable key id and must not trigger a key refresh.
+  }
+  return undefined
+}
+
 /**
  * Rank two candidate files for the same account.
  *
@@ -1309,11 +1344,10 @@ function shouldReplaceVaultEntry(
   const incumbentOwner = credentialOwnerOf(incumbent.credential)
   if (isAuthoritativeVaultOwner(incumbentOwner)) return false
   if (fileRank(candidate.filePath) !== 0) return false
-  // Source-aware migration: a legacy unknown vault entry for an account with
-  // a live desktop file is an old desktop cache. The live file proves the
-  // desktop session exists, so downgrade the vault entry to desktop/read-only
-  // even when the legacy cache claims a newer issuance time.
-  if (incumbentOwner === 'unknown') return true
+  // A desktop-owned vault entry is only a cache of the desktop file. When the
+  // live file is available, refresh the cache from that source and keep the
+  // desktop session read-only.
+  if (incumbentOwner === 'desktop') return true
   const writeMs = incumbent.refreshedAtMs
   if (writeMs === undefined) return true
   const issuanceMs = candidate.lastRefreshAtMs
@@ -1530,6 +1564,21 @@ async function probeAuthFile(
     }
   }
   const decrypted = parseWorkBuddyAuth(text, path, key)
+  const envelopeKeyId = encryptedCredentialKeyId(text)
+  if (decrypted === undefined && envelopeKeyId !== undefined && envelopeKeyId !== deriveAtRestKeyId(key)) {
+    // The desktop app rotated its build-time key (usually during an upgrade).
+    // The old process-lifetime cache would otherwise make every later scan
+    // skip this file and fall back to the vault's stale token (#472). Retry
+    // once with a fresh key; a same-key corrupt envelope must not pay this
+    // subprocess cost on every scan (#77).
+    clearAtRestKeyCache()
+    let freshKey: Buffer | undefined
+    try { freshKey = await resolveAtRestKey() } catch { freshKey = undefined }
+    if (freshKey !== undefined && !freshKey.equals(key)) {
+      const retried = parseWorkBuddyAuth(text, path, freshKey)
+      if (retried !== undefined) return { credential: retried }
+    }
+  }
   // A key WAS obtained and the document still did not yield a token: the
   // envelope is malformed, the key belongs to another build, or the auth tag
   // failed. That is a genuine format problem, not a missing app.
@@ -1571,8 +1620,8 @@ async function readAuthFile(
  * refreshed credential in the plugin-owned copy, and never write the desktop
  * app's files. A failed refresh still returns a not-yet-expired token so an
  * unreachable refresh endpoint does not take down a working session.
- * `plugin` and legacy `unknown` owners are eligible for renewal; desktop and
- * imported credentials are read-only and throw a
+ * Only `plugin` owners are eligible for renewal. Desktop, imported, and
+ * unclassified legacy credentials are read-only and throw a
  * {@link WorkBuddyReadOnlyCredentialError} once actually expired.
  */
 export class WorkBuddyCredentialStore {
@@ -1900,7 +1949,7 @@ export class WorkBuddyCredentialStore {
       const credential: WorkBuddyCredential = { ...raw, owner: 'desktop' }
       const id = workbuddyAccountId(credential)
       if (dismissed.has(id)) continue
-      if (this.edgeRejectedFiles.has(file)) {
+      if (this.isEdgeRejected(credential)) {
         // Keep it only as a last resort: the vault may hold a working credential
         // for this same account, and a live file must not permanently shadow it.
         rejectedById.set(id, credential)
@@ -2010,7 +2059,7 @@ export class WorkBuddyCredentialStore {
       // its vault file is gone, but a stale entry can outlive the delete when
       // the write and the delete interleave.
       if (dismissed.has(id)) continue
-      if (this.edgeRejectedFiles.has(entry.credential.filePath)) {
+      if (this.isEdgeRejected(entry.credential)) {
         // A demoted vault-only account used to vanish completely: unlike a
         // desktop candidate, it had no last-resort fallback after this skip.
         // Keep it visible unless the scan already found a working alternative.
@@ -2048,10 +2097,9 @@ export class WorkBuddyCredentialStore {
         // desktop file claims a newer issuance time. That takeover is what
         // re-enabled the shared refresh-token path in #439.
         scan.set(id, entry.credential)
-      } else if (credentialOwnerOf(entry.credential) === 'unknown' && fileRank(existing.filePath) === 0) {
-        // Source-aware migration: keep the live desktop credential read-only
-        // instead of letting an old unknown cache override it and later refresh
-        // the desktop session's refresh token.
+      } else if (credentialOwnerOf(entry.credential) === 'desktop' && fileRank(existing.filePath) === 0) {
+        // A desktop cache must never override the live desktop file. The live
+        // file remains the source of truth and is read-only in this plugin.
         scan.set(id, existing)
       } else if (entry.refreshedFrom !== undefined && entry.refreshedFrom === authFileName(existing.filePath)) {
         scan.set(id, entry.credential)
@@ -2295,17 +2343,34 @@ export class WorkBuddyCredentialStore {
    */
   private readonly refreshByAccount = new Map<string, Promise<WorkBuddyCredential>>()
   /**
-   * Files rejected by the edge gateway during this process (#404). This is not
-   * a revocation verdict: it only lets another credential for the SAME account
-   * (usually the vault copy) serve instead. If no alternative exists the file
-   * is restored to the scan so the user still sees the informative 401.
+   * Credential CONTENT rejected by the edge gateway during this process (#404),
+   * keyed by the path it was read from. The value is the refused access token
+   * (in memory only, never serialized), or `null` for the legacy path-only
+   * demotion used by callers that have no credential.
+   *
+   * This is not a revocation verdict: it only lets another credential for the
+   * SAME account (usually the vault copy) serve instead. If no alternative
+   * exists the refused credential is restored to the scan so the user still
+   * sees the informative 401. Binding to the token matters because the desktop
+   * app and plugin refreshes rewrite the SAME path: a path-only set kept hiding
+   * the replacement token, so reopening WorkBuddy could not restore service.
    */
-  private readonly edgeRejectedFiles = new Set<string>()
+  private readonly edgeRejectedFiles = new Map<string, string | null>()
 
-  /** Demote one credential file after an edge-auth 401; never revokes the account. */
-  demoteEdgeRejectedFile(filePath: string | undefined): void {
+  /** Whether this exact credential content is still under an edge refusal. */
+  private isEdgeRejected(credential: Pick<WorkBuddyCredential, 'filePath' | 'accessToken'>): boolean {
+    const rejected = this.edgeRejectedFiles.get(credential.filePath)
+    return rejected !== undefined && (rejected === null || rejected === credential.accessToken)
+  }
+
+  /**
+   * Demote one refused credential after an edge-auth 401; never revokes the
+   * account. New content at the same path is not demoted, so an app sign-in or
+   * a successful refresh written there is picked up by the next scan.
+   */
+  demoteEdgeRejectedFile(filePath: string | undefined, rejectedAccessToken?: string): void {
     if (filePath === undefined || filePath === '') return
-    this.edgeRejectedFiles.add(filePath)
+    this.edgeRejectedFiles.set(filePath, rejectedAccessToken ?? null)
     this.invalidateScan()
   }
 
@@ -2750,10 +2815,9 @@ export class WorkBuddyCredentialStore {
         // never be written by the very path that needs it.
         lastRefreshAtMs: now,
         source: 'dsh',
-        // A legacy entry with no recorded owner becomes plugin-owned once the
-        // plugin has successfully refreshed it: the new token pair was issued
-        // to the plugin, so the next read must treat it as its own session.
-        owner: credentialOwnerOf(credential) === 'unknown' ? 'plugin' : credentialOwnerOf(credential),
+        // The refresh path is reached only for plugin-owned credentials. Keep
+        // that ownership on the newly issued token pair.
+        owner: credentialOwnerOf(credential),
       }
       // The refreshed token lands in the unified vault (one file per
       // account). The legacy per-region copy files stay READ-ONLY now: they

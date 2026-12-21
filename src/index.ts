@@ -186,6 +186,9 @@ import {
 } from './auto-checkin.ts'
 import type { AutoCheckinState } from './auto-checkin.ts'
 import { readAutoCheckinState, writeAutoCheckinState } from './auto-checkin-store.ts'
+import { localDay, pruneLedgerFiles, readLedger, writeLedgerDay } from './ledger-store.ts'
+import type { LedgerDay } from './ledger-store.ts'
+import { buildRows, summarize } from './ledger-stats.ts'
 import { doneTodayMap, isDoneToday, markDoneToday } from './daily-done-store.ts'
 import { activateGrowth } from './growth-acp.ts'
 import {
@@ -505,6 +508,15 @@ export interface WorkBuddyRegionState {
    */
   showNewModelsInMainUi?: boolean
   /**
+   * Whether the local credit ledger records daily snapshots (opt-IN).
+   *
+   * Absent means OFF: writing a ledger is a new local side effect, and a config
+   * that predates this switch must keep behaving exactly as before (no file is
+   * created). Only an explicit `true` starts recording. The statistics tab
+   * stays readable either way — it is a READ of whatever is already on disk.
+   */
+  creditLedger?: boolean
+  /**
    * Whether the model may call the image-generation tool here (opt-IN).
    *
    * The only switch in this interface where an ABSENT value means OFF. Every
@@ -784,8 +796,8 @@ export interface WorkBuddyPoolPreferences {
    * is about keeping an account usable, which is orthogonal to claiming a reward:
    * the background pass covers every renewable pool member — consumer AND
    * enterprise — and the on-use gate covers every renewable account in the
-   * region. Desktop and imported credentials stay read-only; legacy unknown
-   * records are renewable and become plugin-owned after a successful refresh.
+   * region. Desktop, imported, and unclassified legacy credentials stay
+   * read-only.
    * It has its own clock so it keeps running on days when every reward was
    * already settled.
    *
@@ -1196,7 +1208,7 @@ const poolConfig = z.object({
    * margin is a local read, sends no upstream request, never spends credit, and
    * never changes which account serves a request.
    */
-  refreshCredentials: z.boolean().default(true).description('Refresh renewable logins early while they are close to expiry — within 5 days or a quarter of their lifetime, whichever comes first — whenever they are used; the background pass checks renewable pool members (opt-out). Desktop and imported credentials are read-only and never refreshed; legacy unknown records are promoted to plugin-owned on success. When off, no early refresh happens; an expired renewable login is refreshed on demand the next time it is needed.'),
+  refreshCredentials: z.boolean().default(true).description('Refresh plugin-owned logins early while they are close to expiry — within 5 days or a quarter of their lifetime, whichever comes first — whenever they are used; the background pass checks renewable pool members (opt-out). Desktop, imported, and unclassified legacy credentials are read-only and never refreshed. When off, no early refresh happens; an expired plugin-owned login is refreshed on demand the next time it is needed.'),
   orderAccountIds: z.array(z.string()).default([]).description('The user\'s hand-ordered pool order, as account ids. Independent of membership: an id need not be checked in (it only takes effect once the account is a member), and ids not listed sort last. Separate from memberAccountIds so reordering never conflicts with, or is destroyed by, a membership edit.'),
 })
 
@@ -1275,6 +1287,17 @@ const regionStateConfig = z.object({
     'Show the "· N 新模型" segment (and the per-row "新" mark) in the composer. '
     + '"New" means first seen BY THIS MACHINE, not newly listed upstream — on a fresh '
     + 'install that is the whole roster. Off by default.',
+  ),
+  /**
+   * Opt-IN, absent/false writes no ledger file. See `WorkBuddyRegionState.creditLedger`.
+   */
+  creditLedger: z.boolean().default(false).description(
+    'Record a local daily credit snapshot for this region (opt-in, off by default). '
+    + 'Read-only statistics; no nickname, uid, token or upstream response is stored. '
+    + 'A one-way hashed account id (24 hex chars, the same id used for credential files) '
+    + 'is used ONLY in the local file name to keep accounts separate — never in the file. '
+    + 'Kept for at most 60 days in '
+    + '$DSH_HOME/.workbuddy-ledger.<region>.<hashed-account-id>.json.',
   ),
   creditPosition: z.union([z.const('composer'), z.const('stats')]).default('composer').description('Where the credit readout sits: "composer" = the composer tool row (default), "stats" = the ambient row below the composer card, next to the shell\'s own token pills. Choose "stats" if another plugin occupies the composer row.'),
   lastCatalog: z.array(modelConfig).default([]),
@@ -2098,10 +2121,14 @@ export function apply(ctx: Context, config: Config): void {
           return ''
         },
         // #404: an edge-auth 401 is not a revocation verdict. Demote only the
-        // rejected file for this process so a same-account vault credential can
-        // serve on the next read; a sole credential remains visible for errors.
-        onGatewayAuth: provenance => {
-          stacks[regionOf(provenance.domain ?? '')]?.store.demoteEdgeRejectedFile(provenance.filePath)
+        // exact credential content that was refused so a same-account vault
+        // copy can serve; once the app or a refresh replaces that file, the new
+        // token must be read instead of being hidden by the old path's 401.
+        onGatewayAuth: (provenance, credential) => {
+          stacks[regionOf(provenance.domain ?? '')]?.store.demoteEdgeRejectedFile(
+            provenance.filePath,
+            credential.accessToken,
+          )
         },
       }
     })(),
@@ -3851,6 +3878,21 @@ export function apply(ctx: Context, config: Config): void {
       }
       return out
     },
+    /**
+     * Local credit ledger, read by the statistics tab. `recordLedger` writes one
+     * snapshot per local day from figures the usage route ALREADY fetched — never
+     * an extra upstream request, and never from this read-only route.
+     */
+    // PR #448: key by the hashed accountId so switching accounts cannot mix
+    // their daily snapshots. The id is a 24-hex hash (never a name/uin/token).
+    readLedger: (region, accountId) => readLedger(region, accountId),
+    // Opt-IN: a config predating `creditLedger` must write no file at all. The
+    // gate lives HERE (the host assembly) rather than in web-status: the card
+    // keeps calling the same dep, and a build without ledger support stays
+    // untouched. The read side is NOT gated — already-recorded days stay visible.
+    recordLedger: (region, accountId, snapshot) => regionStateOf(current(), region).creditLedger === true
+      ? writeLedgerDay(region, accountId, snapshot)
+      : Promise.resolve(),
     displayModels: region => displayModels(current(), region),
     // Issue #320: the running per-turn credit total for this region.
     turnCredits: region => turnCreditsByRegion[region],
@@ -3992,6 +4034,11 @@ export function apply(ctx: Context, config: Config): void {
     imageToolEnabled: region => regionStateOf(current(), region).imageToolEnabled === true,
     /** Whether the model may call the video tool here. Same opt-IN read as above. */
     videoToolEnabled: region => regionStateOf(current(), region).videoToolEnabled === true,
+    /**
+     * Whether the credit ledger is on here, for the statistics tab's switch.
+     * Same opt-IN read: `=== true`, so a config predating the field stays OFF.
+     */
+    creditLedgerEnabled: region => regionStateOf(current(), region).creditLedger === true,
     /**
      * The video model pinned per tag in this region, for the card's per-mode
      * picker. Read from the committed value like the switches above: the picker
@@ -6265,9 +6312,9 @@ export function apply(ctx: Context, config: Config): void {
    * succeed must not stop the rest of the pool, and `refreshNow` already leaves a
    * usable unexpired token in place when it fails.
    *
-   * Members only, and only renewable owners: plugin OAuth and legacy unknown
-   * sessions are renewed, while desktop and imported credentials stay read-only
-   * even when they are checked into the pool.
+   * Members only, and only plugin-owned sessions are renewed. Desktop, imported,
+   * and unclassified legacy credentials stay read-only even when checked into
+   * the pool.
    */
   async function credentialRefreshTick(region: WorkBuddyRegion): Promise<void> {
     if (credentialRunning[region] === true) return
@@ -6277,7 +6324,7 @@ export function apply(ctx: Context, config: Config): void {
       // must stop the work, and the settings object is live.
       if (!credentialRefreshEnabled(region)) return
       for (const member of await poolMemberAccounts(region)) {
-        if (!isRenewableCredentialOwner(member.credentialOwner ?? 'unknown')) continue
+        if (!isRenewableCredentialOwner(member.credentialOwner ?? 'desktop')) continue
         await stacks[region].store.credentialForUse(member.id).catch(() => undefined)
       }
       scheduleCredentialRefresh(region, CREDENTIAL_IDLE_MS)
@@ -6433,6 +6480,12 @@ export function apply(ctx: Context, config: Config): void {
 
   // Initial wiring: selections, per-region catalogs from the saved state.
   applySelection(config)
+
+  // Sweep stale per-account ledger files once at startup (#448 re-review #4).
+  // `pruneLedgerDays` only runs on write, so an account that was deleted or went
+  // idle left its file on disk forever; this anchors the 60-day retention to
+  // TODAY across all files. Fire-and-forget: never blocks plugin load, never throws.
+  void pruneLedgerFiles()
 
   // Attribute the legacy single-account selection to its own region once the
   // local scan can tell which one that is, then re-apply. Until this resolves
