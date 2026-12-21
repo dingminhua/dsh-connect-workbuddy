@@ -2216,6 +2216,10 @@ export function apply(ctx: Context, config: Config): void {
       region,
       ...authFile === undefined ? {} : { desktopPath: authFile },
       refresh: credential => client.refreshToken(credential),
+      onRefreshAudit: event => ctx.logger('workbuddy').info(
+        `credential refresh ${event.outcome}: reason=${event.reason} owner=${event.owner} source=${event.source} `
+        + `account=${event.accountId} file=${event.file} expires=${event.expiresAtMs} early=${event.early}`,
+      ),
       // The region's own early-renewal switch, read live by the credential store.
       earlyRefreshEnabled: () => poolPreferencesOf(current(), region).refreshCredentials,
     })
@@ -6193,7 +6197,7 @@ export function apply(ctx: Context, config: Config): void {
       if (!credentialRefreshEnabled(region)) return
       for (const member of await poolMemberAccounts(region)) {
         if (!isRenewableCredentialOwner(member.credentialOwner ?? 'desktop')) continue
-        await stacks[region].store.credentialForUse(member.id).catch(() => undefined)
+        await stacks[region].store.credentialForUse(member.id, 'background').catch(() => undefined)
       }
       scheduleCredentialRefresh(region, CREDENTIAL_IDLE_MS)
     } catch (error: unknown) {
