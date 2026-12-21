@@ -1639,7 +1639,7 @@ export class WorkBuddyCredentialStore {
   private readonly resolveAtRestKey: () => Promise<Buffer | undefined>
   private desktopPathOverride: string | undefined
   private accountId: string | undefined
-  private inflight: Promise<WorkBuddyCredential> | undefined
+  private readonly refreshByCredential = new Map<string, Promise<WorkBuddyCredential>>()
   /**
    * In-flight/completed scan for the CURRENT `readAll` generation.
    *
@@ -1747,7 +1747,6 @@ export class WorkBuddyCredentialStore {
   /** Repoint the desktop file or directory; applies on the next read. */
   setDesktopPath(path: string | undefined): void {
     this.desktopPathOverride = path
-    this.inflight = undefined
     this.invalidateScan()
   }
 
@@ -1762,7 +1761,6 @@ export class WorkBuddyCredentialStore {
    */
   selectAccount(accountId: string | undefined): void {
     this.accountId = accountId === '' ? undefined : accountId
-    this.inflight = undefined
     this.invalidateScan()
   }
 
@@ -2320,29 +2318,6 @@ export class WorkBuddyCredentialStore {
   }
 
   /**
-   * A credential for ONE account, usable for an upstream call: refreshed on
-   * demand, WITHOUT changing the region's selection (issue #373).
-   *
-   * `credentialFor()` is deliberately read-only (recovery probes need to test
-   * another account without touching the selected one), and `resolve()` only
-   * ever refreshes the CURRENT account. Batch paths (check-in, pool probe,
-   * growth redeem, credits) address arbitrary members through `credentialFor`,
-   * so an EXPIRED token was sent straight upstream and refused at the edge —
-   * while the local file already carried the expiry and a refresh token. This
-   * seam adds "refreshed on demand" without the selection side effect: a
-   * refresh writes the vault entry for THAT account, never `accounts.<region>`.
-   *
-   * Read-only owners (desktop/import) are never refreshed here: inside the
-   * early window the still-valid token is returned unchanged, and once expired
-   * this rejects with {@link WorkBuddyReadOnlyCredentialError}.
-   *
-   * Per-account inflight de-dupes concurrent refreshes of the same account; it
-   * is a MAP, not `resolve()`'s single slot, because a batch can refresh many
-   * accounts at once. A refresh failure rejects here — callers already wrap the
-   * read in try/catch and file it as that one account's failed row.
-   */
-  private readonly refreshByAccount = new Map<string, Promise<WorkBuddyCredential>>()
-  /**
    * Credential CONTENT rejected by the edge gateway during this process (#404),
    * keyed by the path it was read from. The value is the refused access token
    * (in memory only, never serialized), or `null` for the legacy path-only
@@ -2397,6 +2372,26 @@ export class WorkBuddyCredentialStore {
     return wrote
   }
 
+  /**
+   * A credential for ONE account, usable for an upstream call: refreshed on
+   * demand, WITHOUT changing the region's selection (issue #373).
+   *
+   * `credentialFor()` is deliberately read-only (recovery probes need to test
+   * another account without touching the selected one), and `resolve()` only
+   * ever refreshes the CURRENT account. Batch paths (check-in, pool probe,
+   * growth redeem, credits) address arbitrary members through `credentialFor`,
+   * so an EXPIRED token was sent straight upstream and refused at the edge —
+   * while the local file already carried the expiry and a refresh token. This
+   * seam adds "refreshed on demand" without the selection side effect: a
+   * refresh writes the vault entry for THAT account, never `accounts.<region>`.
+   *
+   * Read-only owners (desktop/import) are never refreshed here: inside the
+   * early window the still-valid token is returned unchanged, and once expired
+   * this rejects with {@link WorkBuddyReadOnlyCredentialError}.
+   *
+   * Selected, batch and session-recovery reads share a pending refresh for
+   * the same token pair. Other accounts and newer logins proceed independently.
+   */
   async credentialForUse(accountId: string): Promise<WorkBuddyCredential | undefined> {
     const credential = await this.credentialFor(accountId)
     if (credential === undefined || !this.needsRefresh(credential)) return credential
@@ -2422,13 +2417,18 @@ export class WorkBuddyCredentialStore {
   async renewCredentialForUse(credential: WorkBuddyCredential): Promise<WorkBuddyCredential> {
     const readOnly = readOnlyOwnerOf(credential)
     if (readOnly !== undefined) throw new WorkBuddyReadOnlyCredentialError(readOnly)
-    const accountId = workbuddyAccountId(credential)
-    let task = this.refreshByAccount.get(accountId)
+    // A refresh rotates the pair. Key by the same identity as the guarded
+    // vault write so a new login never joins the old login's request. Keep
+    // only a digest in the map, and only while that request is pending.
+    const key = createHash('sha256').update(JSON.stringify([
+      workbuddyAccountId(credential), credential.accessToken, credential.refreshToken,
+    ])).digest('hex')
+    let task = this.refreshByCredential.get(key)
     if (task === undefined) {
       task = this.refreshNow(credential).finally(() => {
-        this.refreshByAccount.delete(accountId)
+        this.refreshByCredential.delete(key)
       })
-      this.refreshByAccount.set(accountId, task)
+      this.refreshByCredential.set(key, task)
     }
     return await task
   }
@@ -2472,11 +2472,7 @@ export class WorkBuddyCredentialStore {
       if (isCredentialExpired(credential)) throw new WorkBuddyReadOnlyCredentialError(readOnly)
       return credential
     }
-    this.inflight ??= this.refreshNow(credential)
-      .finally(() => {
-        this.inflight = undefined
-      })
-    return this.inflight
+    return await this.renewCredentialForUse(credential)
   }
 
   /**
@@ -2570,7 +2566,6 @@ export class WorkBuddyCredentialStore {
     // the dismissal would filter out the credential they just created, with no
     // action left that could bring it back.
     await this.forgetDismissal(dir, id)
-    this.inflight = undefined
     this.invalidateScan()
     return id
   }
@@ -2625,7 +2620,6 @@ export class WorkBuddyCredentialStore {
    * showing a button that appears to have done nothing.
    */
   async clearDismissals(): Promise<boolean> {
-    this.inflight = undefined
     this.invalidateScan()
     const dir = this.vaultDir()
     const path = join(dir, VAULT_DISMISSED_FILENAME)
@@ -2716,7 +2710,6 @@ export class WorkBuddyCredentialStore {
       // the caller still learns what happened from `removed`; failing the whole
       // delete here would be worse, since the vault entry is already gone.
     }
-    this.inflight = undefined
     this.invalidateScan()
     return removed
   }
