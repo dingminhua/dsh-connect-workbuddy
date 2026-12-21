@@ -67,7 +67,7 @@ describe('token-free credential refresh audit (#477)', () => {
       accountId: id,
       early: false,
     })
-    expect(events[0]?.file).toMatch(/\.json$/u)
+    expect(events[0]?.file).toBe('vault')
     const serialized = JSON.stringify(events)
     expect(serialized).not.toContain('audit-access-secret')
     expect(serialized).not.toContain('audit-refresh-secret')
@@ -106,8 +106,49 @@ describe('token-free credential refresh audit (#477)', () => {
       owner: 'desktop',
       source: 'desktop',
       accountId: workbuddyAccountId(desktop),
-      file: 'workbuddy-desktop.info',
+      file: 'desktop-live',
     })])
+  })
+
+  it('never records a user-controlled custom filename', async () => {
+    const events: WorkBuddyRefreshAudit[] = []
+    const store = storeFor(events)
+    const custom = credential({ filePath: join(root, 'private-user-name.json') })
+
+    await store.renewCredentialForUse(custom)
+
+    expect(events[0]?.file).toBe('custom')
+    expect(JSON.stringify(events)).not.toContain('private-user-name')
+  })
+
+  it('records a failed attempt when an expired credential has no refresh token', async () => {
+    const events: WorkBuddyRefreshAudit[] = []
+    const store = storeFor(events)
+
+    await expect(store.renewCredentialForUse(credential({ refreshToken: '' }))).rejects.toThrow('no refresh token')
+
+    expect(events).toEqual([expect.objectContaining({ outcome: 'failed', owner: 'plugin' })])
+  })
+
+  it('keeps the early-window snapshot stable across the refresh attempt', async () => {
+    const events: WorkBuddyRefreshAudit[] = []
+    let early = true
+    const store = new WorkBuddyCredentialStore({
+      region: 'cn',
+      authDirs: [join(root, 'auth-empty')],
+      vaultDir: join(root, 'vault'),
+      earlyRefreshEnabled: () => early,
+      refresh: async () => {
+        early = false
+        return { accessToken: 'rotated-access-secret', expiresInSec: 60 }
+      },
+      onRefreshAudit: event => events.push(event),
+    })
+    await store.addOAuthAccount(credential({ expiresAtMs: Date.now() + 60 * 60 * 1000 }))
+
+    await store.resolve()
+
+    expect(events.map(event => event.early)).toEqual([true, true])
   })
 
   it('never lets an audit callback failure break a refresh', async () => {
