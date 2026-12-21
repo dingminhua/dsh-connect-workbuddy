@@ -60,7 +60,7 @@ function mount(options: {
   others?: readonly WorkBuddyCredential[]
   /** The account `resolve()` returns; `SELECTED` unless a test needs a name. */
   selected?: WorkBuddyCredential
-  shortfall?: () => Promise<string | undefined>
+  shortfall?: () => Promise<string | { message: string, transient: boolean } | undefined>
   logger?: { warn: (...args: unknown[]) => void, error: (...args: unknown[]) => void }
 }): WorkBuddyShim {
   const client = {
@@ -1126,6 +1126,34 @@ describe('a failed request explains why the pool had nowhere to go', () => {
     await shim.ready
 
     expect((await chat(shim)).body).toContain('被限流')
+  })
+
+  it('does not let a final hard-credit failure mask transient pool cooldowns', async () => {
+    shim = mount({
+      chatStream: async () => ({ ok: false, status: 402, kind: 'hard_credit', message: '{"msg":"Credits exhausted."}' }),
+      failover: async () => undefined,
+      shortfall: async () => ({ message: '池中已无可用账号（4 个账号暂时无法连接）', transient: true }),
+    })
+    await shim.ready
+
+    const response = await chat(shim)
+    expect(response.status).toBe(502)
+    expect(JSON.parse(response.body).error.type).toBe('server')
+    expect(response.body).toContain('池内账号暂时不可用')
+    expect(response.body).toContain('4 个账号暂时无法连接')
+  })
+
+  it('keeps a genuinely exhausted pool as hard-credit 402', async () => {
+    shim = mount({
+      chatStream: async () => ({ ok: false, status: 402, kind: 'hard_credit', message: '{"msg":"Credits exhausted."}' }),
+      failover: async () => undefined,
+      shortfall: async () => ({ message: '池中已无可用账号（2 个账号积分耗尽）', transient: false }),
+    })
+    await shim.ready
+
+    const response = await chat(shim)
+    expect(response.status).toBe(402)
+    expect(JSON.parse(response.body).error.type).toBe('hard_credit')
   })
 
   it('reports the upstream failure unchanged when the host offers no reason', async () => {

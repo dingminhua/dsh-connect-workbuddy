@@ -390,7 +390,13 @@ export function stateTone(account: AccountStateInput, nowMs: number = Date.now()
       || probe.outcome === 'unavailable'
       || probe.outcome === 'failed')
   if (selfHealingCooldown) {
-    return account.excludedBy === undefined ? 'unknown' : 'warn'
+    return account.excludedBy === undefined
+      || account.excludedBy === 'rate-limited'
+      || account.excludedBy === 'model-busy'
+      || account.excludedBy === 'unavailable'
+      || account.excludedBy === 'failed'
+      ? 'unknown'
+      : 'error'
   }
   if (account.excludedBy !== undefined) {
     return account.excludedBy === 'rate-limited'

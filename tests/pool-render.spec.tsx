@@ -2206,6 +2206,17 @@ describe('an elapsed cooldown re-tests that one account by itself', () => {
     await m.unmount()
   })
 
+  it('re-tests elapsed transport cooldowns too, without waiting for the next card poll', async () => {
+    const calls = stubFetch(() => ({ body: { rows: [{ accountId: 'transport-1', accountName: 'transport-1', result: { outcome: 'ok' } }] } }))
+    const m = await mount(AccountPool, baseProps({ pool: poolWith([accountOf({
+      accountId: 'transport-1',
+      accountName: 'transport-1',
+      probe: { outcome: 'unavailable', atMs: Date.now() - 120_000, retryAtMs: Date.now() - 60_000 },
+    })], ['transport-1']) }))
+    expect(testCalls(calls), 'an elapsed transport cooldown must be re-measured').toHaveLength(1)
+    await m.unmount()
+  })
+
   it('prints no verdict on that row while the new measurement is on its way', async () => {
     // THE OWNER'S SCREENSHOT, as a test. A green dot, 「当前选用」 in green, and an
     // amber 「恢复时间已到 · 待复核」 beside them: two true statements that read as

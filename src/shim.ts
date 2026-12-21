@@ -112,9 +112,11 @@ export type WorkBuddyFailoverAccount = (
  *
  * Returns a short Chinese clause naming the reason (e.g. "池中其余账号都在冷却"),
  * or undefined when the host has nothing to add — in which case the reply says
- * only that no other account was available.
+ * only that no other account was available. A structured reply may also mark the
+ * shortfall as transient, so a final hard-credit failure from one account does
+ * not mask the fact that the rest of the pool is only cooling down.
  */
-export type WorkBuddyFailoverShortfall = () => Promise<string | undefined>
+export type WorkBuddyFailoverShortfall = () => Promise<string | { message: string, transient: boolean } | undefined>
 
 /** Constructor dependencies. */
 export interface WorkBuddyShimOptions {
@@ -2379,8 +2381,17 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       // a worse one.
       const poolSearched =
         failoverShortfall !== undefined && failoverAccount !== undefined && isFailoverWorthy(result.kind)
-      const shortfall = poolSearched ? await failoverShortfall().catch(() => undefined) : undefined
-      const why = shortfall === undefined ? '' : `：${shortfall}`
+      const rawShortfall = poolSearched ? await failoverShortfall().catch(() => undefined) : undefined
+      const shortfall = typeof rawShortfall === 'string'
+        ? { message: rawShortfall, transient: false }
+        : rawShortfall
+      const why = shortfall === undefined ? '' : `：${shortfall.message}`
+      const transientPoolFailure = shortfall?.transient === true && result.kind === 'hard_credit'
+      const responseKind = transientPoolFailure ? 'server' : result.kind
+      const responseStatus = transientPoolFailure ? 502 : KIND_STATUS[result.kind]
+      const failureHeadline = transientPoolFailure
+        ? `池内账号暂时不可用，请稍后重试（最后尝试账号返回 ${hostErrorCode(result.kind) ?? result.kind}）`
+        : failoverReasonText(result)
       // Emit what the reply is about to say BEFORE the branches, so the model
       // card can show "this model was refused on `off`" even when the caller
       // (compaction, for one) swallows the reply text (issue #83).
@@ -2710,10 +2721,10 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         : ''
       writeOpenAIError(
         res,
-        KIND_STATUS[result.kind],
-        result.kind,
-        `workbuddy 上游失败：${failoverReasonText(result)}（http ${result.status}）${note}${why}${stamp}。${body}${provenance}`,
-        hostErrorCode(result.kind),
+        responseStatus,
+        responseKind,
+        `workbuddy 上游失败：${failureHeadline}（http ${result.status}）${note}${why}${stamp}。${body}${provenance}`,
+        hostErrorCode(responseKind),
         result.kind === 'soft_rate' ? softRateErrorHeaders(result.message) : undefined,
       )
       return
