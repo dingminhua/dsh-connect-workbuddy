@@ -242,7 +242,7 @@ describe('the idempotency guarantee (the property the old no-auto rule protected
     // that could. This test drives the real batch, not a copy of the rule.
     const claims: string[] = []
     const deps: WorkBuddyPoolRunnerDeps = {
-      credentialFor: async () => ({ uin: 'a' }) as never,
+      credentialFor: async () => ({ uin: 'a', owner: 'plugin' }) as never,
       fetchCheckinStatus: async () => ({ active: true, todayCheckedIn: true }) as never,
       claimDailyCheckin: async () => {
         claims.push('claimed')
@@ -250,7 +250,7 @@ describe('the idempotency guarantee (the property the old no-auto rule protected
       },
       probe: async () => ({ modelId: 'm', outcome: 'ok' }),
     }
-    const rows = await checkinAllAccounts([{ accountId: 'a', accountName: 'A' }], deps)
+    const rows = await checkinAllAccounts([{ accountId: 'a', accountName: 'A', credentialOwner: 'plugin' }], deps)
     expect(rows[0]?.status).toBe('already')
     // The claim was never sent: this is what makes "run it again on every
     // restart" safe rather than merely unlikely to double-claim.

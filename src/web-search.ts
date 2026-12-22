@@ -27,7 +27,8 @@
  * @module dsh-connect-workbuddy/web-search
  */
 
-import type { WorkBuddyCredential } from './auth.ts'
+import { credentialOwnerOf, type WorkBuddyCredential } from './auth.ts'
+import { isRenewableCredentialOwner } from './credential-owner.ts'
 import { globalBase, regionOf } from './upstream.ts'
 
 /** 本 provider 注册的 id。与任何第三方插件的 id 都不相同，避免撞车。 */
@@ -519,7 +520,13 @@ export function createWorkBuddySearchProvider(deps: WorkBuddySearchDeps): WebSea
       const maxChars = deps.maxContentChars?.() ?? DEFAULT_MAX_CONTENT_CHARS
       return await withFreshCredential(deps, request.llmProvider, signal, async ctx =>
         agentic
-          ? await callAgentic(ctx, query, signal, maxChars)
+          ? !isRenewableCredentialOwner(credentialOwnerOf(ctx.credential))
+            ? Promise.reject(new WorkBuddyWebSearchError(
+              'WorkBuddy agentic search requires a plugin-owned OAuth credential; desktop/import credentials are read-only',
+              'WB_SEARCH_READ_ONLY_CREDENTIAL',
+              409,
+            ))
+            : await callAgentic(ctx, query, signal, maxChars)
           : await callSnippet(ctx, query, request.maxResults, signal),
       )
     },

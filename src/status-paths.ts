@@ -2243,6 +2243,7 @@ export type WorkBuddyWebProbeOutcome =
   | 'unavailable'
   | 'not-found'
   | 'failed'
+  | 'skipped'
 
 /** One model's probe result, as the card renders it. */
 export interface WorkBuddyWebProbeResult {
@@ -2287,7 +2288,7 @@ export interface WorkBuddyWebProbeAnswer {
 export interface WorkBuddyWebTpsResult {
   modelId: string
   /** `ok` when at least one run answered; the speed fields say what was learned. */
-  outcome: 'ok' | 'unavailable' | 'credential-rejected' | 'failed'
+  outcome: 'ok' | 'unavailable' | 'credential-rejected' | 'failed' | 'skipped'
   /** Median output tokens/second over the usable runs. */
   tokensPerSecond?: number
   /** Median time to first content chunk, in ms. */

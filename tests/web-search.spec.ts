@@ -24,6 +24,7 @@ function credential(overrides: Partial<WorkBuddyCredential> = {}): WorkBuddyCred
     domain: 'copilot.tencent.com',
     uid: '100000000001',
     source: 'desktop',
+    owner: 'plugin',
     filePath: '/Users/<you>/auth.json',
     ...overrides,
   }
@@ -177,6 +178,26 @@ describe('workbuddy web search provider', () => {
     const result = await provider.search({ query: 'q' }, undefined)
     expect(result.content).toContain('答案')
     expect(result.sources[0]?.url).toBe('https://s.com/x')
+  })
+
+  it('refuses agentic search for desktop/import credentials but keeps snippets available', async () => {
+    const fetcher = vi.fn(async () => jsonResponse({ code: 0, data: { results: [] } }))
+    const provider = createWorkBuddySearchProvider(deps(fetcher, {
+      resolveCredential: async () => credential({ owner: 'desktop' }),
+      agentic: () => true,
+    }))
+
+    await expect(provider.search({ query: 'hello' }, undefined)).rejects.toMatchObject({
+      code: 'WB_SEARCH_READ_ONLY_CREDENTIAL',
+      status: 409,
+    })
+    expect(fetcher).not.toHaveBeenCalled()
+
+    const snippet = createWorkBuddySearchProvider(deps(fetcher, {
+      resolveCredential: async () => credential({ owner: 'desktop' }),
+    }))
+    await expect(snippet.search({ query: 'hello' }, undefined)).resolves.toMatchObject({ sources: [] })
+    expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
   it('caps the synthesis length when configured', async () => {

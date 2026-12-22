@@ -2514,6 +2514,9 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
     })
     endpointRegion({ path: WORKBUDDY_CHECKIN_PATH, method: 'POST' }, async (_req, res, region) => {
       const credential = await deps.store(region).resolve()
+      if (credentialOwnerOf(credential) !== 'plugin') {
+        return json(res, 409, { error: 'desktop/import credential is read-only; check in in the WorkBuddy app' })
+      }
       const current = await deps.client.fetchCheckinStatus(credential)
       if (!current.active) return json(res, 409, { error: 'check-in activity is not active' })
       if (current.todayCheckedIn) return json(res, 200, { alreadyCheckedIn: true, checkin: current })
@@ -2544,6 +2547,9 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
         throw error
       }
       if (credential === undefined) return json(res, 404, { error: 'no credential for this account' })
+      if (credentialOwnerOf(credential) !== 'plugin') {
+        return json(res, 409, { error: 'desktop/import credential is read-only; claim benefits in the WorkBuddy app' })
+      }
       // Upstream READ endpoints advertise campaigns to enterprise members even
       // though every WRITE answers `10001 企业账号不支持该操作`. Refuse here so a
       // known-unsupportable click cannot become an opaque upstream 500.

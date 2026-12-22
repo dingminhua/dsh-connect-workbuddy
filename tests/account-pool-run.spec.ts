@@ -24,14 +24,15 @@ function credential(id: string): WorkBuddyCredential {
     uin: id,
     nickname: id,
     source: 'desktop',
+    owner: 'plugin',
     filePath: `/tmp/${id}.info`,
   }
 }
 
 const TARGETS: readonly WorkBuddyPoolTarget[] = [
-  { accountId: 'a', accountName: 'Alpha' },
-  { accountId: 'b', accountName: 'Beta' },
-  { accountId: 'c', accountName: 'Gamma' },
+  { accountId: 'a', accountName: 'Alpha', credentialOwner: 'plugin' },
+  { accountId: 'b', accountName: 'Beta', credentialOwner: 'plugin' },
+  { accountId: 'c', accountName: 'Gamma', credentialOwner: 'plugin' },
 ]
 
 /** Credentials by account id; a missing entry simulates an unreachable store. */
@@ -77,6 +78,30 @@ function runner(
 }
 
 describe('checkinAllAccounts', () => {
+  it('never reads or claims through desktop/import credentials', async () => {
+    const deps = runner()
+    const rows = await checkinAllAccounts([
+      { accountId: 'desktop-1', accountName: 'Desktop', credentialOwner: 'desktop' },
+      { accountId: 'import-1', accountName: 'Import', credentialOwner: 'import' },
+      { accountId: 'a', accountName: 'Plugin', credentialOwner: 'plugin' },
+    ], deps)
+
+    expect(rows.map(row => row.status)).toEqual(['skipped', 'skipped', 'claimed'])
+    expect(deps.calls).toEqual(['status:a', 'claim:a'])
+    expect(rows[0]?.message).toContain('read-only')
+  })
+
+  it('re-checks the resolved credential owner before claiming', async () => {
+    const desktop = { ...credential('desktop-1'), owner: 'desktop' as const }
+    const deps = runner({ credentialFor: async () => desktop })
+    const rows = await checkinAllAccounts([
+      { accountId: 'desktop-1', accountName: 'Desktop', credentialOwner: 'plugin' },
+    ], deps)
+
+    expect(rows[0]?.status).toBe('skipped')
+    expect(deps.calls).toEqual([])
+  })
+
   it('claims for every account that has not checked in', async () => {
     const deps = runner()
     const rows = await checkinAllAccounts(TARGETS, deps)
@@ -92,9 +117,9 @@ describe('checkinAllAccounts', () => {
     // than saying "not offered here".
     const deps = runner()
     const rows = await checkinAllAccounts([
-      { accountId: 'a', accountName: 'Alpha' },
-      { accountId: 'b', accountName: 'Beta', enterprise: true },
-      { accountId: 'c', accountName: 'Gamma' },
+      { accountId: 'a', accountName: 'Alpha', credentialOwner: 'plugin' },
+      { accountId: 'b', accountName: 'Beta', enterprise: true, credentialOwner: 'plugin' },
+      { accountId: 'c', accountName: 'Gamma', credentialOwner: 'plugin' },
     ], deps)
     expect(rows.map(row => row.status)).toEqual(['claimed', 'skipped', 'claimed'])
     // Nothing was asked about b — not even its credential.
@@ -107,9 +132,9 @@ describe('checkinAllAccounts', () => {
     let waits = 0
     const deps = { ...runner(), wait: async () => { waits += 1 } }
     await checkinAllAccounts([
-      { accountId: 'b', accountName: 'Beta', enterprise: true },
-      { accountId: 'a', accountName: 'Alpha' },
-      { accountId: 'c', accountName: 'Gamma' },
+      { accountId: 'b', accountName: 'Beta', enterprise: true, credentialOwner: 'plugin' },
+      { accountId: 'a', accountName: 'Alpha', credentialOwner: 'plugin' },
+      { accountId: 'c', accountName: 'Gamma', credentialOwner: 'plugin' },
     ], deps)
     expect(waits).toBe(1)
   })
@@ -198,6 +223,32 @@ describe('checkinAllAccounts', () => {
 })
 
 describe('testAllAccounts', () => {
+  it('never chats through desktop/import credentials and does not store the skip', async () => {
+    const deps = runner()
+    const rows = await testAllAccounts([
+      { accountId: 'desktop-1', accountName: 'Desktop', credentialOwner: 'desktop' },
+      { accountId: 'import-1', accountName: 'Import', credentialOwner: 'import' },
+      { accountId: 'a', accountName: 'Plugin', credentialOwner: 'plugin' },
+    ], 'hy3', deps)
+
+    expect(rows.map(row => row.result.outcome)).toEqual(['skipped', 'skipped', 'ok'])
+    expect(deps.calls).toEqual(['probe:a:hy3'])
+    expect(rows[0]?.result.message).toContain('chat probe skipped')
+    expect(probeUpdatesOf(rows)).not.toHaveProperty('desktop-1')
+    expect(probeUpdatesOf(rows)).not.toHaveProperty('import-1')
+  })
+
+  it('re-checks the resolved credential owner before chatting', async () => {
+    const desktop = { ...credential('desktop-1'), owner: 'desktop' as const }
+    const deps = runner({ credentialFor: async () => desktop })
+    const rows = await testAllAccounts([
+      { accountId: 'desktop-1', accountName: 'Desktop', credentialOwner: 'plugin' },
+    ], 'hy3', deps)
+
+    expect(rows[0]?.result.outcome).toBe('skipped')
+    expect(deps.calls).toEqual([])
+  })
+
   it('probes every account against the given model', async () => {
     const deps = runner()
     const rows = await testAllAccounts(TARGETS, 'deepseek-v4.1-flash', deps)

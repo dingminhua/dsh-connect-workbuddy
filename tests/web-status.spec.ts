@@ -38,6 +38,7 @@ const CREDENTIAL: WorkBuddyCredential = {
   uin: '100000000001',
   nickname: 'Alpha',
   source: 'desktop',
+  owner: 'plugin',
   filePath: '/tmp/a.info',
 }
 
@@ -953,6 +954,44 @@ describe('registerWorkBuddyStatusRoute', () => {
       // 本机安装的桌面端 SDK 的连接状态与真实取值（P3）。GET 只有掩码；完整值要 POST。
       '/plugins/dsh-connect-workbuddy/device-sdk',
     ])
+  })
+
+  it('refuses manual check-in and benefit claims for read-only credentials before upstream work', async () => {
+    const desktop = { ...CREDENTIAL, owner: 'desktop' as const }
+    const fetchCheckinStatus = vi.fn()
+    const claimDailyCheckin = vi.fn()
+    const fetchBenefits = vi.fn()
+    const claimBenefit = vi.fn()
+    const store = {
+      ...baseStore(),
+      resolve: async () => desktop,
+      credentialForUse: async () => desktop,
+    }
+    const captured = await mountRoutes({
+      store: () => store as never,
+      client: {
+        ...deps().client,
+        fetchCheckinStatus,
+        claimDailyCheckin,
+        fetchBenefits,
+        claimBenefit,
+      },
+    })
+    const checkin = captured.find(entry => entry.path === WORKBUDDY_CHECKIN_PATH)!
+    const benefit = captured.find(entry => entry.path === '/plugins/dsh-connect-workbuddy/benefit/claim')!
+
+    const checkinRes = response()
+    await checkin.handler(request('POST', undefined, WORKBUDDY_CHECKIN_PATH), checkinRes.res)
+    expect(checkinRes.status()).toBe(409)
+
+    const benefitRes = response()
+    await benefit.handler(request('POST', undefined,
+      '/plugins/dsh-connect-workbuddy/benefit/claim?accountId=aaa&kind=gift'), benefitRes.res)
+    expect(benefitRes.status()).toBe(409)
+    expect(fetchCheckinStatus).not.toHaveBeenCalled()
+    expect(claimDailyCheckin).not.toHaveBeenCalled()
+    expect(fetchBenefits).not.toHaveBeenCalled()
+    expect(claimBenefit).not.toHaveBeenCalled()
   })
 
   it('admits the host-side caller on the two read routes, and nowhere else (issue #294)', async () => {
