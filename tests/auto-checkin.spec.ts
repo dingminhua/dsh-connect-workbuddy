@@ -222,6 +222,15 @@ describe('pendingTargets', () => {
     expect(pendingTargets(targets, emptyAutoCheckinState(DAY)).map(target => target.accountId))
       .toEqual(['a', 'b', 'd'])
   })
+
+  it('never schedules desktop/import check-in targets', () => {
+    const readOnly = [
+      { accountId: 'desktop', accountName: 'Desktop', credentialOwner: 'desktop' as const },
+      { accountId: 'import', accountName: 'Import', credentialOwner: 'import' as const },
+    ]
+    expect(pendingTargets(readOnly, emptyAutoCheckinState(DAY))).toEqual([])
+    expect(nextDelayMs(emptyAutoCheckinState(DAY), 0)).toBeUndefined()
+  })
 })
 
 describe('autoCheckinRegions', () => {
