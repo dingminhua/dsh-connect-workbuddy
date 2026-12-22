@@ -313,6 +313,7 @@ export const en = {
   // the model is no longer served, for every account alike.
   'row.probeModelNotFound': '✗ Model no longer served upstream (11102) — pick a live test model; this account is fine',
   'row.probeUnavailable': '✗ The upstream could not be reached — no usable answer came back',
+  'row.probeSkipped': 'Skipped: desktop/import credentials are read-only; use the WorkBuddy app or plugin OAuth',
   'row.probeFailed': '✗ Test failed',
   'row.probeFailedStatus': '✗ Test failed (HTTP {status})',
   'row.probeError': 'Could not run the test: {message}',
@@ -1253,6 +1254,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // #379：目录快照可能留着已下线的 id；11102 是上游说该模型不再接入，对所有账号一样。
   'row.probeModelNotFound': '✗ 该模型上游已下线（11102）——请换一个在用的测试模型，账号本身没问题',
   'row.probeUnavailable': '✗ 连不上上游——上游没有给出可用答复',
+  'row.probeSkipped': '已跳过：桌面/导入凭据只读，请在 WorkBuddy 客户端操作或改用插件 OAuth',
   'row.probeFailed': '✗ 测试失败',
   'row.probeFailedStatus': '✗ 测试失败（HTTP {status}）',
   'row.probeError': '无法执行测试：{message}',

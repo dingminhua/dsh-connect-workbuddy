@@ -547,6 +547,9 @@ export function tpsResultView(
   measuredAtMs: number | undefined,
 ): { text: string, tone: 'ok' | 'warn' | 'bad' } {
   const stamp = measuredAtMs === undefined ? '' : ` · ${t('row.tpsMeasuredAt', { at: formatDate(measuredAtMs) })}`
+  if (result.outcome === 'skipped') {
+    return { text: `${result.message ?? t('row.probeSkipped')}${stamp}`, tone: 'warn' }
+  }
   if (result.tokensPerSecond === undefined) {
     const reason = result.reason === 'few-chunks'
       ? 'row.tpsNoSample'
@@ -628,6 +631,7 @@ function probeResultView(
     case 'model-not-found': return { text: t('row.probeModelNotFound'), tone: 'warn' }
     case 'not-found': return { text: t('row.probeNotFound'), tone: 'bad' }
     case 'unavailable': return { text: t('row.probeUnavailable'), tone: 'bad' }
+    case 'skipped': return { text: t('row.probeSkipped'), tone: 'warn' }
     default:
       return {
         text: result.status === undefined

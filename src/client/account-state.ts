@@ -104,6 +104,7 @@ export function outcomeText(t: Translate, outcome: WorkBuddyWebProbeOutcome): st
     case 'channel-rejected': return t('row.probeChannelRejected')
     case 'not-found': return t('row.probeNotFound')
     case 'unavailable': return t('row.probeUnavailable')
+    case 'skipped': return t('row.probeSkipped')
     default: return t('row.probeFailed')
   }
 }

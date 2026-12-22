@@ -13,6 +13,7 @@
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as WorkBuddy from '../src/index.ts'
@@ -140,6 +141,30 @@ async function writeAuthFixture(root: string): Promise<string> {
   return path
 }
 
+/** Promote the first fixture account to plugin-owned for spending/write batches. */
+async function promoteFirstFixtureToPlugin(accountId: string): Promise<void> {
+  const home = process.env.DSH_HOME
+  if (home === undefined) throw new Error('DSH_HOME is required for the plugin-vault fixture')
+  const vaultDir = join(home, 'workbuddy-vault', 'cn')
+  await mkdir(vaultDir, { recursive: true })
+  const now = Date.now()
+  await writeFile(join(vaultDir, `${accountId}.json`), JSON.stringify({
+    version: 1,
+    accountId,
+    refreshedAtMs: now - 1000,
+    owner: 'plugin',
+    auth: {
+      accessToken: 'token-alpha',
+      refreshToken: 'refresh-alpha',
+      domain: 'www.codebuddy.cn',
+      expiresAt: Math.floor((now + 86_400_000) / 1000),
+      refreshExpiresAt: Math.floor((now + 7 * 86_400_000) / 1000),
+      lastRefreshTime: Math.floor((now - 8 * 86_400_000) / 1000),
+    },
+    account: { uid: 'uid-1', uin: '100000000001', nickname: 'Alpha', enterpriseId: '' },
+  }), 'utf8')
+}
+
 /**
  * The real account id for a fixture sign-in.
  *
@@ -217,15 +242,19 @@ function response(): {
 /** Call one registered route by path. */
 async function call(
   path: string,
-  init: { method?: string, url?: string } = {},
+  init: { method?: string, url?: string, body?: unknown } = {},
 ): Promise<{ status: number, body: Record<string, unknown> }> {
   const route = routes.find(entry => entry.path === path)
   if (route === undefined) throw new Error(`route not mounted: ${path} (have ${routes.map(r => r.path).join(', ')})`)
   const { res, status, body } = response()
+  const request = Object.assign(
+    Readable.from(init.body === undefined ? [] : [Buffer.from(JSON.stringify(init.body))]),
+    { method: init.method ?? 'GET', url: init.url ?? path, headers: { host: '127.0.0.1:62283' } },
+  )
   await route.handler(
     // `host` is required, not decoration: every real request carries one and the
     // routes refuse a missing Host (DNS-rebinding guard).
-    { method: init.method ?? 'GET', url: init.url ?? path, headers: { host: '127.0.0.1:62283' } } as never,
+    request as never,
     res as never,
   )
   return { status: status(), body: body() }
@@ -654,6 +683,32 @@ describe('the mounted plugin: defects found by driving the real code (now fixed)
     expect(body).toContain('quotaRefreshOf(')
   })
 
+  it('skips single-model chat and speed probes for desktop credentials without any upstream request', async () => {
+    const authFile = await writeAuthFixture(root)
+    await mount({ authFile, regions: { cn: { enabled: true } } })
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+    try {
+      const probe = await call('/plugins/dsh-connect-workbuddy/probe', {
+        method: 'POST',
+        url: '/plugins/dsh-connect-workbuddy/probe?region=cn',
+        body: { modelIds: ['hy4flash-free'] },
+      })
+      expect(probe.status, JSON.stringify(probe.body)).toBe(200)
+      expect(probe.body['results']).toEqual([expect.objectContaining({ outcome: 'skipped', status: 0 })])
+
+      const tps = await call('/plugins/dsh-connect-workbuddy/tps', {
+        method: 'POST',
+        url: '/plugins/dsh-connect-workbuddy/tps?region=cn',
+        body: { modelIds: ['hy4flash-free'] },
+      })
+      expect(tps.status).toBe(200)
+      expect(tps.body['results']).toEqual([expect.objectContaining({ outcome: 'skipped', samples: 0 })])
+      expect(fetcher.mock.calls.some(([url]) => String(url).includes('chat/completions'))).toBe(false)
+    } finally {
+      fetcher.mockRestore()
+    }
+  })
+
   it('sends the probe size the user chose, measured on the real outgoing body', async () => {
     // The setting's whole purpose: a test must ask a question the size of the
     // user's REAL conversations, because the upstream's 6004 limit fires on
@@ -665,6 +720,7 @@ describe('the mounted plugin: defects found by driving the real code (now fixed)
     // was handed.
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     await mount({
       authFile,
       regions: {
@@ -718,6 +774,7 @@ describe('the mounted plugin: defects found by driving the real code (now fixed)
     // it has to keep testing exactly as it did.
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     await mount({
       authFile,
       regions: {
@@ -1161,6 +1218,7 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
     process.env['DSH_HOME'] = await mkdtemp(join(tmpdir(), 'wb-checkin-recovery-'))
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     let claimed = false
     let modelRequests = 0
     const credits = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'fetchCredits')
@@ -1208,6 +1266,7 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
   it('claims an account the status read reports as not checked in', async () => {
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     let claims = 0
     let statusReads = 0
     const realFetch = globalThis.fetch
@@ -1262,6 +1321,7 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
     // already done today must be reported, never re-claimed.
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     let claims = 0
     const realFetch = globalThis.fetch
     globalThis.fetch = (async (url: unknown) => {
@@ -1314,6 +1374,7 @@ describe('the automatic check-in status line does not survive midnight (#232)', 
     // user explicitly did not ask for midnight-precise scheduling.
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     const realFetch = globalThis.fetch
     globalThis.fetch = (async (url: unknown) => {
       const text = String(url)

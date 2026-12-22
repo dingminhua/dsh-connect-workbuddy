@@ -31,10 +31,12 @@ import type { AdapterRegistrationHandle, DirectoryRegistrationHandle } from '@de
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import {
+  credentialOwnerOf,
   isReadOnlyCredentialError,
   preferredAccountName,
   workbuddyAccountId,
   WorkBuddyCredentialStore,
+  WorkBuddyReadOnlyCredentialError,
   type WorkBuddyCredential,
 } from './auth.ts'
 import { isRenewableCredentialOwner } from './credential-owner.ts'
@@ -4129,6 +4131,14 @@ export function apply(ctx: Context, config: Config): void {
           message: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
         }))
       }
+      if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+        return modelIds.map(modelId => ({
+          modelId,
+          outcome: 'skipped' as const,
+          status: 0,
+          message: 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out',
+        }))
+      }
       const quotaRefreshAtMs = await quotaRefreshOf(region, credential)
       const results = []
       for (const modelId of modelIds) {
@@ -4168,6 +4178,10 @@ export function apply(ctx: Context, config: Config): void {
           samples: 0,
           message,
         }))
+      }
+      if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+        const message = 'desktop/import credential is read-only; speed probe skipped so the WorkBuddy app is not signed out'
+        return modelIds.map(modelId => ({ modelId, outcome: 'skipped' as const, samples: 0, message }))
       }
       const results: WorkBuddyWebTpsResult[] = []
       for (const modelId of modelIds) {
@@ -4497,7 +4511,9 @@ export function apply(ctx: Context, config: Config): void {
         const state = stored === undefined || stored.day !== localDayKey(nowMs)
           ? emptyAutoCheckinState(localDayKey(nowMs))
           : stored
-        const all: GrowthTarget[] = (await poolMemberAccounts(region)).map(account => ({
+        const all: GrowthTarget[] = (await poolMemberAccounts(region))
+          .filter(account => isRenewableCredentialOwner(account.credentialOwner ?? 'desktop'))
+          .map(account => ({
           accountId: account.id,
           accountName: account.accountName,
         }))
@@ -5523,6 +5539,7 @@ export function apply(ctx: Context, config: Config): void {
     return accounts.map(account => ({
       accountId: account.id,
       accountName: account.accountName,
+      credentialOwner: account.credentialOwner ?? 'desktop',
       // Enterprise members have no consumer check-in (issue #124); the runner
       // skips them instead of spending a request on a refusal it can predict.
       ...account.enterprise === true ? { enterprise: true } : {},
@@ -5547,6 +5564,14 @@ export function apply(ctx: Context, config: Config): void {
       fetchCheckinStatus: credential => client.fetchCheckinStatus(credential),
       claimDailyCheckin: credential => client.claimDailyCheckin(credential),
       probe: async (credential, modelId) => {
+        if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+          return {
+            modelId,
+            outcome: 'skipped',
+            status: 0,
+            message: 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out',
+          }
+        }
         // The SAME quota-refresh input the single-model probe route passes.
         // Without it an exhausted account reports "the upstream gave no time",
         // so the card could not say when a drained account returns — and the
@@ -6020,7 +6045,13 @@ export function apply(ctx: Context, config: Config): void {
     const store = stacks[region].store
     if (cap === 'growth-redeem') {
       return redeemGrowthAll(targets, {
-        credentialFor: id => store.credentialForUse(id),
+        credentialFor: async id => {
+          const credential = await store.credentialForUse(id)
+          if (credential !== undefined && !isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+            throw new WorkBuddyReadOnlyCredentialError(credentialOwnerOf(credential) === 'desktop' ? 'desktop' : 'import')
+          }
+          return credential
+        },
         readStreak: credential => client.fetchGrowthStreak(credential as WorkBuddyCredential),
         redeem: (credential, tier) => client.redeemGrowthTier(credential as WorkBuddyCredential, tier),
       })
@@ -6029,6 +6060,9 @@ export function apply(ctx: Context, config: Config): void {
     return activateGrowthAll(targets, async accountId => {
       const credential = await store.credentialForUse(accountId)
       if (credential === undefined) return { status: 'failed', reason: 'no stored credential' }
+      if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+        return { status: 'failed', reason: 'desktop/import credential is read-only; activate in the WorkBuddy app' }
+      }
       // One host derivation for both the console API and its Origin/Referer,
       // following the credential's own region — never a region argument.
       const host = growthHostOf(credential)
@@ -6059,7 +6093,9 @@ export function apply(ctx: Context, config: Config): void {
         ? emptyAutoCheckinState(today)
         : stored
       growthState[key] = state
-      const all: GrowthTarget[] = (await poolMemberAccounts(region)).map(account => ({
+      const all: GrowthTarget[] = (await poolMemberAccounts(region))
+        .filter(account => isRenewableCredentialOwner(account.credentialOwner ?? 'desktop'))
+        .map(account => ({
         accountId: account.id,
         accountName: account.accountName,
       }))

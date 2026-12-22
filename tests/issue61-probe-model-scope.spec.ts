@@ -45,7 +45,7 @@ const CATALOG = [
 /** A runner whose probe RECORDS the model it was handed. */
 function runner(probed: string[]) {
   return {
-    credentialFor: async (accountId: string) => ({ accountId }) as never,
+    credentialFor: async (accountId: string) => ({ accountId, owner: 'plugin' }) as never,
     fetchCheckinStatus: async () => ({}) as never,
     claimDailyCheckin: async () => ({ credit: 0, streakDays: 0 }),
     probe: async (_credential: unknown, modelId: string) => {
@@ -57,8 +57,8 @@ function runner(probed: string[]) {
 }
 
 const targets: WorkBuddyPoolTarget[] = [
-  { accountId: 'a', accountName: 'Alpha' },
-  { accountId: 'b', accountName: 'Beta' },
+    { accountId: 'a', accountName: 'Alpha', credentialOwner: 'plugin' },
+    { accountId: 'b', accountName: 'Beta', credentialOwner: 'plugin' },
 ]
 
 describe('the region target model resolves through one gate', () => {

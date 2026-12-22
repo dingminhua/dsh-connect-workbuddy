@@ -19,7 +19,8 @@
  * @module dsh-connect-workbuddy/account-pool-run
  */
 
-import type { WorkBuddyCredential } from './auth.ts'
+import { credentialOwnerOf, type WorkBuddyCredential } from './auth.ts'
+import { isRenewableCredentialOwner, type WorkBuddyCredentialOwner } from './credential-owner.ts'
 import { TRANSPORT_COOLDOWN_MS, type WorkBuddyPoolProbe } from './account-pool.ts'
 import type { WorkBuddyProbeResult } from './probe.ts'
 import type { WorkBuddyCheckinStatus } from './upstream.ts'
@@ -48,6 +49,8 @@ export interface WorkBuddyPoolTestRow {
 export interface WorkBuddyPoolTarget {
   accountId: string
   accountName: string
+  /** Session owner; read-only owners are never sent through spending/write batches. */
+  credentialOwner: WorkBuddyCredentialOwner
   /**
    * The account belongs to an enterprise (issue #124).
    *
@@ -109,6 +112,15 @@ export async function checkinAllAccounts(
   const rows: WorkBuddyPoolCheckinRow[] = []
   let issued = 0
   for (const target of targets) {
+    if (!isRenewableCredentialOwner(target.credentialOwner)) {
+      rows.push({
+        accountId: target.accountId,
+        accountName: target.accountName,
+        status: 'skipped',
+        message: 'desktop/import credential is read-only; check in in the WorkBuddy app',
+      })
+      continue
+    }
     // An enterprise account has no consumer check-in to claim (see
     // `WorkBuddyPoolTarget.enterprise`). Reported as `skipped`, not `failed`:
     // nothing is wrong with the account.
@@ -144,6 +156,9 @@ async function checkinOne(
   }
   if (credential === undefined) {
     return { ...base, status: 'failed', message: 'no stored credential for this account' }
+  }
+  if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+    return { ...base, status: 'skipped', message: 'desktop/import credential is read-only; check in in the WorkBuddy app' }
   }
   try {
     const status = await deps.fetchCheckinStatus(credential)
@@ -204,6 +219,19 @@ export async function testAllAccounts(
 ): Promise<WorkBuddyPoolTestRow[]> {
   const rows: WorkBuddyPoolTestRow[] = []
   for (const [index, target] of targets.entries()) {
+    if (!isRenewableCredentialOwner(target.credentialOwner)) {
+      rows.push({
+        accountId: target.accountId,
+        accountName: target.accountName,
+        result: {
+          modelId,
+          outcome: 'skipped',
+          status: 0,
+          message: 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out',
+        },
+      })
+      continue
+    }
     if (index > 0) await (deps.wait ?? defaultWait)(POOL_BATCH_GAP_MS)
     const row = await testOne(target, modelId, deps)
     rows.push(row)
@@ -254,6 +282,17 @@ async function testOne(
         modelId,
         outcome: 'credential-rejected',
         message: 'no stored credential for this account',
+      },
+    }
+  }
+  if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+    return {
+      ...base,
+      result: {
+        modelId,
+        outcome: 'skipped',
+        status: 0,
+        message: 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out',
       },
     }
   }

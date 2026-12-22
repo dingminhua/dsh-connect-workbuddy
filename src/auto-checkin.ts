@@ -44,6 +44,7 @@
  */
 
 import type { WorkBuddyPoolCheckinRow } from './account-pool-run.ts'
+import { isRenewableCredentialOwner, type WorkBuddyCredentialOwner } from './credential-owner.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 
 /**
@@ -314,10 +315,12 @@ export function checkinReadingFresh(atMs: number, nowMs: number, ttlMs: number):
  * on every attempt, and while that is harmless it also means every tick would
  * look like it had work to do. Filtering up front keeps "pending" meaningful.
  */
-export function pendingTargets<T extends { accountId: string, enterprise?: boolean }>(
+export function pendingTargets<T extends { accountId: string, enterprise?: boolean, credentialOwner?: WorkBuddyCredentialOwner }>(
   targets: readonly T[],
   state: AutoCheckinState,
 ): T[] {
   const done = new Set(state.doneAccountIds)
-  return targets.filter(target => target.enterprise !== true && !done.has(target.accountId))
+  return targets.filter(target => target.enterprise !== true
+    && !done.has(target.accountId)
+    && (target.credentialOwner === undefined || isRenewableCredentialOwner(target.credentialOwner)))
 }

@@ -211,6 +211,8 @@ export type WorkBuddyProbeOutcome =
   | 'unavailable'
   | 'not-found'
   | 'failed'
+  /** The plugin deliberately did not probe a read-only desktop/import session. */
+  | 'skipped'
 
 /**
  * One probe result, as the card renders it.
