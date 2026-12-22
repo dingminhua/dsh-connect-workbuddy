@@ -306,6 +306,10 @@ export function discoverInstalledSdkDir(options: {
   const home = options.home ?? homedir()
   const env = options.env ?? process.env
   const exists = options.exists ?? existsSync
+  // An injected `exists` is a test seam: never let version correction fall back
+  // to the real filesystem and read a developer's activation.record/versions.
+  const versionedProbe = options.versionedProbe
+    ?? (options.exists === undefined ? undefined : { exists: options.exists })
   const host = options.host ?? resolveHostEnvironment({ platform, env })
   const executables = workbuddyAppExecutableCandidates(
     platform as NodeJS.Platform,
@@ -323,7 +327,7 @@ export function discoverInstalledSdkDir(options: {
   const seen = new Set<string>()
   for (const executable of executables) {
     const corrected = platform === 'win32'
-      ? correctVersionedExecutable(platform, executable, options.versionedProbe)
+      ? correctVersionedExecutable(platform, executable, versionedProbe)
       : executable
     const dir = installedSdkDirFromExecutable(platform, corrected, host)
     if (dir === undefined || seen.has(dir)) continue
