@@ -151,6 +151,59 @@ describe('discoverInstalledSdkDir', () => {
     expect(found).toBe('E:\\Apps\\WorkBuddy\\resources\\app.asar.unpacked\\native\\turing-sdk')
   })
 
+  it('corrects a native Windows stub before deriving the versioned SDK path', () => {
+    const root = 'C:\\Program Files\\WorkBuddy'
+    const stub = `${root}\\WorkBuddy.exe`
+    const real = `${root}\\versions\\5.13.2\\WorkBuddy-app.exe`
+    const sdk = `${root}\\versions\\5.13.2\\resources\\app.asar.unpacked\\native\\turing-sdk`
+    const files: Record<string, string> = {
+      [stub]: '',
+      [`${root}\\activation.record`]: 'WB-ACTIVATION-1\n1\nhealthy\n5.13.2\n-\n0',
+      [real]: '',
+      [`${root}\\versions\\5.13.2\\resources\\app.asar`]: '',
+      [`${sdk}\\build\\Release\\turing_sdk.node`]: '',
+    }
+    const found = discoverInstalledSdkDir({
+      platform: 'win32',
+      home: 'C:\\Users\\dev',
+      env: { WORKBUDDY_APP_EXECUTABLE: stub },
+      exists: tree(Object.keys(files)),
+      readRegistryAppPath: () => undefined,
+      versionedProbe: {
+        exists: tree(Object.keys(files)),
+        readFile: path => files[path],
+        readDir: path => path === `${root}\\versions` ? ['5.13.2'] : [],
+      },
+    })
+    expect(found).toBe(sdk)
+  })
+
+  it('also corrects a versioned stub returned by the uninstall registry', () => {
+    const root = 'E:\\Apps\\WorkBuddy'
+    const stub = `${root}\\WorkBuddy.exe`
+    const real = `${root}\\versions\\5.13.2\\WorkBuddy-app.exe`
+    const sdk = `${root}\\versions\\5.13.2\\resources\\app.asar.unpacked\\native\\turing-sdk`
+    const files: Record<string, string> = {
+      [stub]: '',
+      [real]: '',
+      [`${root}\\versions\\5.13.2\\resources\\app.asar`]: '',
+      [`${sdk}\\build\\Release\\turing_sdk.node`]: '',
+    }
+    const found = discoverInstalledSdkDir({
+      platform: 'win32',
+      home: 'C:\\Users\\dev',
+      env: {},
+      exists: tree(Object.keys(files)),
+      readRegistryAppPath: () => stub,
+      versionedProbe: {
+        exists: tree(Object.keys(files)),
+        readFile: path => files[path],
+        readDir: path => path === `${root}\\versions` ? ['5.13.2'] : [],
+      },
+    })
+    expect(found).toBe(sdk)
+  })
+
   it('never reads the registry on a non-Windows host', () => {
     let registryReads = 0
     const found = discoverInstalledSdkDir({
