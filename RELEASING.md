@@ -79,19 +79,19 @@ grep -n "## Platform support" README.en.md
 
 ```bash
 # 所有 dsh-* peer 必须是同一条范围，且上界带 -0（DSH 至今只发预发布）
-grep -c '">=0.1.7-rc.1 <0.4.0-0"' package.json
+grep -c '">=0.1.7-rc.1 <0.5.0-0"' package.json
 
 # devDeps 的 dsh-* 范围同样必须一致（tests/dsh-line.spec.ts 的 equality 断言）
-grep -c '"@deepseek-ai/dsh[a-z-]*": ">=0.1.7-rc.1 <0.4.0-0"' package.json
+grep -c '"@deepseek-ai/dsh[a-z-]*": ">=0.1.7-rc.1 <0.5.0-0"' package.json
 
 # overrides 必须整块指向本次复核过的那条宿主线，且不含任何别的版本串
-# 输出应是「条数 + 唯一版本号」，且版本号只有一条（例如 `24 0.3.0-rc.1`）。
+# 输出应是「条数 + 唯一版本号」，且版本号只有一条（例如 `24 0.4.0-alpha.1`）。
 # 注意不要用 `awk '{print $3}'`：这些行只有两个字段，$3 恒为空 —— 那样这条
 # 「不得跳过」的检查会永远静默通过，恰好漏掉它本该抓的「混入别的版本串」。
 grep -E "'@deepseek-ai/dsh-[a-z-]+':" pnpm-workspace.yaml | sed -E "s/.*': *//" | sort | uniq -c
 
-# 宿主线是否已经前进？有 0.4.x 的 tag 就说明该复核上界了
-git -C ../deepseek-harness tag -l 'dsh-v0.4.*'
+# 宿主线是否已经前进？有 0.5.x 的 tag 就说明该复核上界了
+git -C ../deepseek-harness tag -l 'dsh-v0.5.*'
 ```
 
 核对清单：
@@ -99,7 +99,7 @@ git -C ../deepseek-harness tag -l 'dsh-v0.4.*'
 - [ ] `package.json` 里全部 `dsh-*` peer 范围完全一致（`tests/dsh-line.spec.ts` 会强制这一点）
 - [ ] `devDependencies` 的 `dsh-*` 与 `peerDependencies` **逐条相等**（同一个用例会强制这一点）
 - [ ] `pnpm-workspace.yaml` 的 `overrides` 整块指向同一条宿主线，**没有逐包挑版本**残留
-- [ ] 上界仍是 `<0.4.0-0`；0.3.0-rc.1 已在真机复核（peer / React 19 / `SlotCore ./client` / pi-ai 1.9），下一线 0.4 未复核，不得只改数字
+- [ ] 上界仍是 `<0.5.0-0`；0.3.0-rc.1 与 0.4.0-alpha.1 已在真机复核（alpha.1：gate、真实 Loader、Web 设置/模型页、pi-ai 1.11；完整测试在 0.4.0-alpha.1 开发基线全绿），下一线 0.5 未复核，不得只改数字
 - [ ] 上界带 `-0` 后缀（写成 `<0.4.0` 等于不挡：DSH 至今全部 tag 都是预发布，围栏会静默失效）
 - [ ] 宿主共享包（至少 `@deepseek-ai/schemastery`）不得出现在 `dependencies` / `optionalDependencies`；只保留 peer + devDependency，避免 profile 副本遮蔽宿主（#447）
 - [ ] 两条 README 的「受支持的宿主范围」表与 `package.json` 三者一致
