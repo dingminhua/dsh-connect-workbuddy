@@ -26,7 +26,7 @@ import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyCredential } from '../src/auth.ts'
-import { parseUpstreamErrorDetail } from '../src/upstream.ts'
+import { classifyUpstreamError, parseUpstreamErrorDetail } from '../src/upstream.ts'
 import type { WorkBuddyChatResult, WorkBuddyUpstreamClient } from '../src/upstream.ts'
 
 let shim: WorkBuddyShim | undefined
@@ -60,7 +60,7 @@ const PARAMS_REJECTED_BODY = '{"code":11133,"msg":"the request parameters were r
 /** A failed upstream body as the client would classify it, with detail parsed for real. */
 function failure(
   status: number,
-  kind: 'client' | 'soft_rate' | 'policy_reject' | 'model_busy' | 'hard_credit' | 'server' | 'not_found' | 'session_dead',
+  kind: 'client' | 'soft_rate' | 'policy_reject' | 'model_busy' | 'model_tier' | 'hard_credit' | 'server' | 'not_found' | 'session_dead',
   body: string,
 ): WorkBuddyChatResult {
   return { ok: false, status, kind, message: body, detail: parseUpstreamErrorDetail(body) }
@@ -274,6 +274,31 @@ describe('issue #78: a parameter rejection must not read as an exhausted pool', 
     expect(first.message).toContain('请求过于频繁，请稍后重试。')
     expect(first.message).toContain('这不是账号被限流')
     expect(first.message).not.toContain('已尝试')
+  })
+})
+
+describe('issue #503: 11158 is a model entitlement failure, not an API-key failure', () => {
+  const body = '{"code":11158,"msg":"model not included in this account plan","requestId":"req-11158"}'
+
+  it('classifies by business code across statuses without matching a request id', () => {
+    expect(classifyUpstreamError(400, body)).toBe('model_tier')
+    expect(classifyUpstreamError(200, body)).toBe('model_tier')
+    expect(classifyUpstreamError(400, '{"requestId":"11158"}')).not.toBe('model_tier')
+  })
+
+  it('renders an actionable 400 and never fails over or blames the credential', async () => {
+    let failovers = 0
+    shim = mount({
+      result: failure(400, 'model_tier', body),
+      failover: async () => { failovers += 1; return undefined },
+    })
+    await shim.ready
+    const { status, message, type } = await messageOf(shim)
+    expect(status).toBe(400)
+    expect(type).toBe('model_tier')
+    expect(message).toContain('账号套餐不含该模型')
+    expect(message).toContain('不是 API 密钥无效')
+    expect(failovers).toBe(0)
   })
 })
 

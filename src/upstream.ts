@@ -113,6 +113,8 @@ export type UpstreamErrorKind =
    * user; the second one is the actual remedy.
    */
   | 'model_busy'
+  /** The account's plan does not include this model (business code 11158). */
+  | 'model_tier'
   | 'session_dead'
   | 'policy_reject'
   /**
@@ -1135,6 +1137,7 @@ export function isUndecodablePolicyBody(body: string): boolean {
  * {@link statesBusinessCode}.
  */
 const MODEL_BUSY_CODE = 14003
+const MODEL_TIER_CODE = 11158
 
 /**
  * Business code for "model service info not found" (issue #379): the upstream no
@@ -1708,6 +1711,9 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
   // as a model fact, before the plain 400 → `client` fallback that made the pool
   // bench all accounts and report "no available account" for a dead model.
   if (statesBusinessCode(body, MODEL_NOT_FOUND_CODE)) return 'model_not_found'
+  // #503: the model exists, but this account's plan/user type does not include
+  // it. This is a model entitlement fact, not a credential failure.
+  if (statesBusinessCode(body, MODEL_TIER_CODE)) return 'model_tier'
   // BEFORE the plain status branches, for the same reason as `model_busy`: a
   // queue condition is a BUSINESS CODE and the HTTP status it rides on is
   // incidental. Measured on the OpenAI-compatible channel it arrives with 200,

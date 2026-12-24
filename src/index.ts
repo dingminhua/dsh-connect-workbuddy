@@ -5213,7 +5213,7 @@ export function apply(ctx: Context, config: Config): void {
     failure: { status: number, kind: UpstreamErrorKind, message: string, modelId?: string },
   ): Promise<void> => {
     if (!poolPreferencesOf(current(), region).enabled) return
-    if (failure.kind === 'client') return
+    if (failure.kind === 'client' || failure.kind === 'model_tier') return
     // ISSUE #337: a request that never reached the upstream (`status: 0`) used
     // to be dropped here entirely. A pool then kept picking the same account,
     // failing over on every turn, and injecting a "switched account" notice —

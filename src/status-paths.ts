@@ -2218,6 +2218,7 @@ export type WorkBuddyWebProbeOutcome =
    * wait about a minute, or switch to a less busy model.
    */
   | 'model-busy'
+  | 'model-tier'
   | 'out-of-credit'
   | 'credential-rejected'
   | 'policy-rejected'
