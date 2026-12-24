@@ -5,7 +5,7 @@ import type { LlmFailure } from '@deepseek-ai/dsh-llm'
 const MAX_WAIT_MS = 5 * 60 * 60 * 1000
 
 // The optional agent and session packages are not peers. Describe only the
-// public request-error waterfall and native retry events used at this seam.
+// public request waterfalls and native retry events used at this seam.
 interface Route { provider: string, model: string }
 interface RequestError {
   agent: {
@@ -22,9 +22,15 @@ interface RequestError {
   signal: AbortSignal
 }
 type Decision = Promise<{ kind: 'retry' } | undefined>
+interface RequestFinish extends Omit<RequestError, 'provider' | 'failure'> {
+  config: Route
+  reason: { kind: string, failure?: LlmFailure }
+}
 interface RequestHooks {
   on(name: 'agent/request-error', listener: (payload: RequestError, next: () => Decision) => Decision,
-    prepend: boolean): () => boolean
+    options: { prepend: true }): () => boolean
+  on(name: 'agent/request-finish', listener: (payload: RequestFinish, next: () => Decision) => Decision,
+    options: { prepend: true }): () => boolean
 }
 
 // One deadline timer, not a series of relative sleeps: preference checks must
@@ -52,7 +58,7 @@ export function registerCascadeWait(ctx: Context, enabled: () => boolean): void 
   // identity even after wake-up, without retaining completed agents.
   const attempted = new WeakMap<RequestError['agent'], string>()
   const hooks = ctx as unknown as RequestHooks
-  const off = hooks.on('agent/request-error', async (payload, next) => {
+  async function recover(payload: RequestError, next: () => Decision, aborted = false): Decision {
     const { agent, provider, failure, turn, step } = payload
     if (provider !== 'workbuddy' || failure.code !== 'RATE_LIMIT' || !failure.message.includes('[wb-cn-cooldown]')) {
       return next()
@@ -60,6 +66,7 @@ export function registerCascadeWait(ctx: Context, enabled: () => boolean): void 
 
     // Own this marker even when waiting is off: next() could hand a short
     // cooldown (or an always policy) to generic automatic retry.
+    if (aborted) return
     const delay = failure.providerRetryAfterMs
     const key = `${turn}:${step}`
     if (delay === undefined || !Number.isFinite(delay) || delay <= 0 || delay > MAX_WAIT_MS) return
@@ -97,9 +104,18 @@ export function registerCascadeWait(ctx: Context, enabled: () => boolean): void 
       // billable retry. Leave the original failure terminal.
       return
     }
-  }, true) // Prepend ahead of the normal llm-retry waterfall listener.
+  }
+
+  // DSH 0.4 replaces request-error with request-finish. Use the options form
+  // on both: newer Cordis no longer treats a boolean as a prepend flag.
+  const offError = hooks.on('agent/request-error', (payload, next) => recover(payload, next), { prepend: true })
+  const offFinish = hooks.on('agent/request-finish', ({ config, reason, ...rest }, next) => {
+    if ((reason.kind !== 'error' && reason.kind !== 'aborted') || !reason.failure) return next()
+    return recover({ ...rest, provider: config.provider, failure: reason.failure }, next, reason.kind === 'aborted')
+  }, { prepend: true })
   ctx.effect(() => () => {
-    off()
+    offError()
+    offFinish()
     lifetime.abort()
   })
 }

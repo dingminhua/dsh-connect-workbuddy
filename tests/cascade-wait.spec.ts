@@ -22,7 +22,7 @@ afterEach(async () => {
 })
 
 // Use the real Cordis waterfall so a missing prepend flag can actually fail this test.
-function mount() {
+function mount(event: 'agent/request-error' | 'agent/request-finish') {
   vi.useFakeTimers()
   ctx = new Context()
   const host = ctx as unknown as {
@@ -30,20 +30,32 @@ function mount() {
     waterfall(name: string, payload: unknown, next: () => Promise<undefined>): Promise<unknown>
   }
   const downstream = vi.fn(async () => ({ kind: 'retry' }))
-  host.on('agent/request-error', downstream)
+  host.on(event, downstream)
   const enabled = vi.fn(() => true)
   registerCascadeWait(ctx, enabled)
   const turn = new AbortController()
   const agent = fixtureAgent()
   const payload = { agent, turn: 2, step: 3, signal: turn.signal, provider: route.provider, failure: limit }
-  const fire = (patch: Record<string, unknown> = {}) =>
-    host.waterfall('agent/request-error', { ...payload, ...patch }, async () => undefined)
+  const fire = (patch: Record<string, unknown> = {}) => {
+    if (event === 'agent/request-error') return host.waterfall(event, { ...payload, ...patch }, async () => undefined)
+    const { provider, failure, ...rest } = { ...payload, ...patch }
+    return host.waterfall(event, { config: { ...route, provider }, reason: { kind: 'error', failure }, ...rest }, async () => undefined)
+  }
   return { enabled, turn, agent, append: agent.session.append, downstream, fire }
 }
 
-describe('CN pool recovery', () => {
+it('ignores successful attempts and never replays marked aborted ones', async () => {
+  const { fire, append, downstream } = mount('agent/request-finish')
+  await expect(fire({ reason: { kind: 'stop' } })).resolves.toEqual({ kind: 'retry' })
+  await expect(fire({ reason: { kind: 'aborted', failure: limit } })).resolves.toBeUndefined()
+  expect(downstream).toHaveBeenCalledTimes(1)
+  expect(append).not.toHaveBeenCalled()
+})
+
+describe.each(['agent/request-error', 'agent/request-finish'] as const)('CN pool recovery via %s', event => {
+  const mountEvent = () => mount(event)
   it('leaves unrelated errors to the host, including ordinary 429s and other regions', async () => {
-    const { fire, downstream, append } = mount()
+    const { fire, downstream, append } = mountEvent()
     for (const patch of [
       { provider: 'workbuddy-global' },
       { provider: 'other' },
@@ -58,7 +70,7 @@ describe('CN pool recovery', () => {
   })
 
   it('owns marked errors even when disabled, aborted or outside the five-hour budget', async () => {
-    const { fire, enabled, turn, downstream, append } = mount()
+    const { fire, enabled, turn, downstream, append } = mountEvent()
     enabled.mockReturnValue(false)
     await expect(fire()).resolves.toBeUndefined()
     enabled.mockReturnValue(true)
@@ -73,7 +85,7 @@ describe('CN pool recovery', () => {
   })
 
   it('publishes one sanitized countdown then starts the same retry, never early', async () => {
-    const { fire, append, downstream } = mount()
+    const { fire, append, downstream } = mountEvent()
     const result = fire()
     const scheduled = { retryId: expect.any(String), turn: 2, step: 3, retry: 1 }
     expect(append).toHaveBeenCalledWith('llm/retry', {
@@ -94,7 +106,7 @@ describe('CN pool recovery', () => {
   })
 
   it('permits exactly five hours and only one wait per agent, turn and step', async () => {
-    const { fire, append, downstream } = mount()
+    const { fire, append, downstream } = mountEvent()
     const result = fire({ failure: { ...limit, providerRetryAfterMs: 18_000_000 } })
     const duplicate = fire()
     expect(append).toHaveBeenCalledTimes(1)
@@ -112,7 +124,7 @@ describe('CN pool recovery', () => {
   })
 
   it('keeps concurrent turns isolated when one agent stops', async () => {
-    const { fire, turn, append } = mount()
+    const { fire, turn, append } = mountEvent()
     const other = fixtureAgent()
     const first = fire()
     const second = fire({ agent: other, signal: new AbortController().signal })
@@ -126,7 +138,7 @@ describe('CN pool recovery', () => {
   })
 
   it('fails closed if the host cannot guarantee cancellation or model identity', async () => {
-    const { fire, agent, append, downstream } = mount()
+    const { fire, agent, append, downstream } = mountEvent()
     await expect(fire({ signal: undefined })).resolves.toBeUndefined()
     await expect(fire({ agent: { session: agent.session } })).resolves.toBeUndefined()
     expect(append).not.toHaveBeenCalled()
@@ -134,7 +146,7 @@ describe('CN pool recovery', () => {
   })
 
   it.each(['stop', 'unload', 'disable', 'switch model', 'switch provider'])('cancels on %s', async reason => {
-    const { fire, turn, enabled, agent, append, downstream } = mount()
+    const { fire, turn, enabled, agent, append, downstream } = mountEvent()
     const result = fire()
     if (reason === 'stop') turn.abort()
     if (reason === 'unload') await ctx.fiber.dispose()
@@ -149,7 +161,7 @@ describe('CN pool recovery', () => {
   })
 
   it('checks the failed request against pending model selection before scheduling and at expiry', async () => {
-    const { fire, agent, append } = mount()
+    const { fire, agent, append } = mountEvent()
     const switched = { ...route, model: 'model-b' }
     agent.model.current.mockReturnValue(switched)
     await expect(fire()).resolves.toBeUndefined()
@@ -163,7 +175,7 @@ describe('CN pool recovery', () => {
   })
 
   it.each(['llm/retry', 'llm/retry-started'])('never retries if %s cannot be written', async event => {
-    const { fire, append, downstream } = mount()
+    const { fire, append, downstream } = mountEvent()
     append.mockImplementation(type => {
       if (type === event) throw new Error('session unavailable')
     })
