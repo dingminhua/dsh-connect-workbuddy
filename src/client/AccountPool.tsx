@@ -969,7 +969,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
             } else if (row.status === 'already') {
               appendLog(t('row.poolLogGrowthAlready', { accountName: name }), 'info')
             } else if (row.status === 'skipped') {
-              appendLog(t('row.poolLogGrowthSkipped', { accountName: name }), 'info')
+              const skipped = t('row.poolLogGrowthSkipped', { accountName: name })
+              appendLog(row.message === undefined || row.message === '' ? skipped : `${skipped}：${row.message}`, 'info')
             } else {
               appendLog(t('row.poolLogGrowthFailed', { accountName: name, message: row.message ?? t('row.requestFailed') }), 'error')
             }
@@ -987,11 +988,12 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
                 accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
               }), 'info')
             } else if (row.status === 'skipped') {
-              // An enterprise account has no consumer check-in (issue #124).
-              // Neutral wording: nothing is wrong with the account.
-              appendLog(t('row.poolLogCheckinSkipped', {
+              // Read-only or upstream-unsupported account: neutral wording,
+              // nothing is wrong with the account itself.
+              const skipped = t('row.poolLogCheckinSkipped', {
                 accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
-              }), 'info')
+              })
+              appendLog(row.message === undefined || row.message === '' ? skipped : `${skipped}：${row.message}`, 'info')
             } else {
               appendLog(t('row.poolLogCheckinFailed', {
                 accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
@@ -1660,11 +1662,10 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
           )
         : null,
       // CREDENTIAL RENEWAL: a PEER of the three reward jobs, not a sub-option of
-      // any of them. The reward jobs all target consumer accounts (an enterprise
-      // account has no check-in — that is exactly what `enterprise` in the auth
-      // store means), while renewal is about keeping a credential sendable, which
-      // every renewable pool member needs; desktop/import credentials stay
-      // read-only while unknown legacy records are renewable. Its own clock, so it also keeps running on days when
+      // any of them. Reward capability is decided by the upstream activity status,
+      // not by a stale enterpriseId hint (#504), while renewal is about keeping a
+      // credential sendable, which every renewable pool member needs;
+      // desktop/import credentials stay read-only. Its own clock, so it also keeps running on days when
       // every reward was already settled. Off disables EARLY refresh on every
       // path of this region (the background pass and use-driven hand-outs
       // alike); an expired plugin login still refreshes on demand when next used.
@@ -2480,7 +2481,7 @@ function renderAccountRow(input: {
       // away from the number it describes, and the user saw 「未签到」 detached.
       // Only the pending text moves: the unread dash and the enterprise label
       // stay in the check-in cell, which is sized for the longer label.
-      checkinSupported && account.enterprise !== true && account.checkedInToday === false
+      checkinSupported && account.checkedInToday === false
         ? h('span', { className: 'dsm-workbuddy-pool-not-checked' }, t('row.poolNotCheckedIn'))
         : null,
       account.credits === undefined
@@ -2721,16 +2722,14 @@ function renderAccountRow(input: {
     // the successful 已签到 stamp now lives with the other two in the credits
     // column — the user asked for all three state stamps together, beside the
     // credits. The pending 「未签到」 hint sits there as well, before the figure.
-    // What remains here is only the unread dash and the enterprise label, which
-    // are states rather than duplicate stamps.
+    // What remains here is only the unread dash. enterpriseId is not an
+    // authoritative check-in capability flag (#504).
     checkinSupported
       ? h('span', { className: 'dsm-workbuddy-pool-checkin' },
-          account.enterprise === true
-            ? h('span', { className: 'dsm-workbuddy-pool-unknown' }, t('row.poolCheckinEnterprise'))
-            : account.checkedInToday === undefined
-              ? h('span', { className: 'dsm-workbuddy-pool-unknown', title: t('row.poolNeverTested') },
-                  t('row.poolCheckinUnknown'))
-              : null,
+          account.checkedInToday === undefined
+            ? h('span', { className: 'dsm-workbuddy-pool-unknown', title: t('row.poolNeverTested') },
+                t('row.poolCheckinUnknown'))
+            : null,
         )
       : null,
     // Per-row actions, LAST cell of the row: test this one account, and forget

@@ -2523,7 +2523,7 @@ describe('the pending check-in hint sits before the credits figure', () => {
     await m.unmount()
   })
 
-  it('keeps the unknown and enterprise labels in the check-in cell, not in credits', async () => {
+  it('does not infer check-in capability from an enterprise hint (#504)', async () => {
     stubFetch(() => ({ body: {} }))
     const unknown = await mountUnchecked({ checkedInToday: undefined })
     const unknownCell = unknown.container.querySelector('.dsm-workbuddy-pool-checkin')
@@ -2531,10 +2531,15 @@ describe('the pending check-in hint sits before the credits figure', () => {
     expect(unknown.container.querySelector('.dsm-workbuddy-pool-credits .dsm-workbuddy-pool-not-checked')).toBeNull()
     await unknown.unmount()
 
-    const enterprise = await mountUnchecked({ enterprise: true })
+    const enterpriseUnknown = await mountUnchecked({ enterprise: true, checkedInToday: undefined })
+    const entUnknownCell = enterpriseUnknown.container.querySelector('.dsm-workbuddy-pool-checkin')
+    expect(entUnknownCell?.textContent).toBe('row.poolCheckinUnknown')
+    await enterpriseUnknown.unmount()
+
+    const enterprise = await mountUnchecked({ enterprise: true, checkedInToday: false })
     const entCell = enterprise.container.querySelector('.dsm-workbuddy-pool-checkin')
-    expect(entCell?.textContent).toBe('row.poolCheckinEnterprise')
-    expect(enterprise.container.querySelector('.dsm-workbuddy-pool-credits .dsm-workbuddy-pool-not-checked')).toBeNull()
+    expect(entCell?.textContent).toBe('')
+    expect(enterprise.container.querySelector('.dsm-workbuddy-pool-credits .dsm-workbuddy-pool-not-checked')).not.toBeNull()
     await enterprise.unmount()
   })
 
