@@ -426,6 +426,10 @@ describe('outcomeOfFailure', () => {
   it('classifies a plain 400 as a generic failure', () => {
     expect(outcomeOfFailure(400, 'bad request')).toBe('failed')
   })
+
+  it('classifies 11158 as model-tier instead of a credential failure', () => {
+    expect(outcomeOfFailure(400, '{"code":11158,"msg":"model not included"}')).toBe('model-tier')
+  })
 })
 
 describe('creditOfStream', () => {

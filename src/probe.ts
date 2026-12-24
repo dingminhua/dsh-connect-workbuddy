@@ -189,6 +189,7 @@ export type WorkBuddyProbeOutcome =
   | 'ok'
   | 'rate-limited'
   | 'model-busy'
+  | 'model-tier'
   | 'out-of-credit'
   | 'credential-rejected'
   | 'policy-rejected'
@@ -465,6 +466,7 @@ export function outcomeOfFailure(status: number, body: string): WorkBuddyProbeOu
   switch (classifyUpstreamError(status, body)) {
     case 'soft_rate': return 'rate-limited'
     case 'model_busy': return 'model-busy'
+    case 'model_tier': return 'model-tier'
     case 'hard_credit': return 'out-of-credit'
     case 'session_dead': return 'credential-rejected'
     case 'account_restricted': return 'account-restricted'

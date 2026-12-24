@@ -95,6 +95,7 @@ export function outcomeText(t: Translate, outcome: WorkBuddyWebProbeOutcome): st
     // row shows an ACCOUNT, and "被限流" beside an account name is what made
     // issue #56's reporter hunt for a bad account that did not exist.
     case 'model-busy': return t('row.poolExcludedModelBusy')
+    case 'model-tier': return t('row.probeModelTier')
     case 'out-of-credit': return t('row.poolExcludedOutOfCredit')
     case 'credential-rejected': return t('row.probeCredentialRejected')
     case 'account-restricted': return t('row.probeAccountRestricted')

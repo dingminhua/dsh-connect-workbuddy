@@ -452,6 +452,10 @@ export function exclusionOf(
       // snapshot presented as "no available account". The remedy is to pick a
       // live test model, not to exclude a healthy credential.
       return undefined
+    case 'model-tier':
+      // The model is not in this account's plan; another account may include it,
+      // but this is not a health failure or a cooldown (#503).
+      return undefined
     case 'skipped':
       // No request was made; this says nothing about the account's health.
       return undefined
