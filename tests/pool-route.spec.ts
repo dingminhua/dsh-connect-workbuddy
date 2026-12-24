@@ -286,6 +286,14 @@ describe('the account-pool route', () => {
     expect(body()['reason']).toBe('pool-unavailable')
   })
 
+  it('lists growth and travel among the supported actions on a bad request', async () => {
+    const handler = await mountPoolHandler(deps(poolDeps()))
+    const { res, status, body } = response()
+    await handler(request('POST', `${WORKBUDDY_POOL_PATH}?region=cn&action=invalid`), res)
+    expect(status()).toBe(400)
+    for (const action of ['growth-redeem', 'growth-activity', 'travel']) expect(body()['error']).toContain(action)
+  })
+
   it('runs the manual cat-travel action on CN (issue #463)', async () => {
     const calledRegions: string[] = []
     const handler = await mountPoolHandler(deps(poolDeps({

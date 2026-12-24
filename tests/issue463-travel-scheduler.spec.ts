@@ -21,8 +21,8 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as WorkBuddy from '../src/index.ts'
-import { workbuddyAccountId } from '../src/auth.ts'
-import { TRAVEL_IDLE_MS } from '../src/growth-travel.ts'
+import { workbuddyAccountId, workbuddyVaultDir } from '../src/auth.ts'
+import { TRAVEL_BATCH_GAP_MS, TRAVEL_IDLE_MS } from '../src/growth-travel.ts'
 
 const realFetch = globalThis.fetch
 let context: Context | undefined
@@ -93,11 +93,28 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
 
 interface TravelHarness {
   statusCalls: string[]
+  travelCalls: string[]
+  firstSignal: () => AbortSignal | null | undefined
   releaseFirst: () => void
 }
 
-async function mountTravelPaused(): Promise<TravelHarness> {
+async function mountTravelPaused(twoMembers = false): Promise<TravelHarness> {
   const authFile = await cnAuthFile()
+  const memberAccountIds = [ACCOUNT_ID]
+  if (twoMembers) {
+    const account = { uin: '100000000002', uid: 'uid-cn-b', nickname: 'Beta' }
+    const accountId = workbuddyAccountId(account)
+    const dir = workbuddyVaultDir('cn')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, `${accountId}.json`), JSON.stringify({
+      version: 1, accountId, account,
+      auth: {
+        accessToken: 'token-b', refreshToken: 'refresh-b', domain: 'www.codebuddy.cn',
+        expiresAt: Math.floor(Date.now() / 1000) + 86_400,
+      },
+    }))
+    memberAccountIds.push(accountId)
+  }
   liveConfig = {
     authFile,
     regions: {
@@ -106,7 +123,7 @@ async function mountTravelPaused(): Promise<TravelHarness> {
         pool: {
           enabled: false,
           growthTravel: true,
-          memberAccountIds: [ACCOUNT_ID],
+          memberAccountIds,
           refreshCredentials: false,
         },
       },
@@ -114,10 +131,12 @@ async function mountTravelPaused(): Promise<TravelHarness> {
     },
   }
   const statusCalls: string[] = []
+  const travelCalls: string[] = []
+  let firstSignal: AbortSignal | null | undefined
   let release: (() => void) | undefined
   const firstGate = new Promise<void>(resolve => { release = resolve })
   releasePending = () => { release?.() }
-  globalThis.fetch = (async (input: unknown) => {
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = typeof input === 'string'
       ? input
       : input instanceof URL
@@ -125,9 +144,16 @@ async function mountTravelPaused(): Promise<TravelHarness> {
         : typeof (input as { url?: unknown })?.url === 'string'
           ? (input as { url: string }).url
           : String(input)
+    if (url.includes('/activity/growth/buddy/travel/')) travelCalls.push(new URL(url).pathname.split('/').pop() ?? '')
+    if (url.includes('/activity/growth/buddy/travel/claim')) return jsonEnvelope({})
     if (url.includes('/activity/growth/buddy/travel/status')) {
       statusCalls.push(url)
-      if (statusCalls.length === 1) await firstGate
+      if (statusCalls.length === 1) {
+        firstSignal = init?.signal
+        // Deliberately ignore cancellation: the batch must guard late results too.
+        await firstGate
+        if (twoMembers) return jsonEnvelope({ state: 'arrived', record_id: 7 })
+      }
       return jsonEnvelope({
         state: 'traveling',
         location: { id: 1, name: '咖啡馆' },
@@ -145,9 +171,9 @@ async function mountTravelPaused(): Promise<TravelHarness> {
   await ctx.plugin(MemorySettings)
   WorkBuddy.apply(ctx, liveConfig as WorkBuddy.Config)
   // Let the credential store's initial scan complete before the seeded 0ms
-  // travel timer runs, so the tick sees its one member and issues a request.
+  // travel timer runs, so the tick sees its members and issues a request.
   await settle(30)
-  return { statusCalls, releaseFirst: () => { release?.() } }
+  return { statusCalls, travelCalls, firstSignal: () => firstSignal, releaseFirst: () => { release?.() } }
 }
 
 function setGrowthTravel(enabled: boolean): void {
@@ -221,6 +247,29 @@ describe('issue #463 review — travel background timer survives rapid switch to
     await vi.advanceTimersByTimeAsync(0)
     await waitFor(() => h.statusCalls.length >= 2, 'status request immediately after re-enabling')
     expect(h.statusCalls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it.each([false, true])('two members: disposal during the first status cancels the claim and next account (dispose=%s)', async dispose => {
+    const h = await mountTravelPaused(true)
+    await startFirstTick(h)
+    if (dispose) {
+      await context?.fiber.dispose()
+      context = undefined
+    }
+    h.releaseFirst()
+    if (dispose) {
+      await settle(30)
+      await vi.advanceTimersByTimeAsync(TRAVEL_BATCH_GAP_MS)
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(TRAVEL_IDLE_MS * 3)
+      expect(h.travelCalls).toEqual(['status'])
+      expect(h.firstSignal()?.aborted).toBe(true)
+    } else {
+      // Positive control: both members really resolve, and a failed claim on
+      // the first account does not prevent the second from being checked.
+      await vi.waitFor(() => expect(h.statusCalls).toHaveLength(2), { timeout: 4000, interval: 100 })
+      expect(h.travelCalls).toEqual(['status', 'claim', 'status'])
+    }
   })
 
   it('disposing the plugin while a tick is in flight stops the clock permanently (no post-dispose status)', async () => {

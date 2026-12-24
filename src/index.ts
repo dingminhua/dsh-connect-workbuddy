@@ -6170,11 +6170,11 @@ export function apply(ctx: Context, config: Config): void {
    * ---------------------------------------------------------------------- */
   const travelTimers: Partial<Record<WorkBuddyRegion, ReturnType<typeof setTimeout>>> = {}
   const travelRunning: Partial<Record<WorkBuddyRegion, boolean>> = {}
-  // Set by stopTravel when this plugin instance is disposed. An in-flight
-  // travelTick cannot be cancelled mid-request, so its finally and every later
-  // scheduleTravel must observe this flag and never re-arm the clock after
-  // disposal (the review blocker: a disposed instance kept sending requests).
-  let travelDisposed = false
+  // One lifetime per plugin instance. Disposal cancels manual and scheduled
+  // batches, including the current account, and prevents timer re-arming.
+  // A settings toggle controls only the clock, not this lifetime.
+  const travelLifetime = new AbortController()
+  const travelSignal = travelLifetime.signal
   const TRAVEL_REGIONS: readonly WorkBuddyRegion[] = ['cn']
 
   function travelEnabled(region: WorkBuddyRegion): boolean {
@@ -6186,17 +6186,18 @@ export function apply(ctx: Context, config: Config): void {
   async function runTravelBatch(region: WorkBuddyRegion, targets: readonly TravelTarget[]): Promise<TravelRow[]> {
     const store = stacks[region].store
     return runTravelAll(targets, {
+      signal: travelSignal,
       credentialFor: id => store.credentialForUse(id),
-      readStatus: credential => client.fetchTravelStatus(credential as WorkBuddyCredential),
-      readLocations: credential => client.fetchTravelConfig(credential as WorkBuddyCredential),
-      depart: (credential, locationId) => client.departTravel(credential as WorkBuddyCredential, locationId),
-      claim: (credential, recordId) => client.claimTravel(credential as WorkBuddyCredential, recordId),
+      readStatus: credential => client.fetchTravelStatus(credential as WorkBuddyCredential, travelSignal),
+      readLocations: credential => client.fetchTravelConfig(credential as WorkBuddyCredential, travelSignal),
+      depart: (credential, locationId) => client.departTravel(credential as WorkBuddyCredential, locationId, travelSignal),
+      claim: (credential, recordId) => client.claimTravel(credential as WorkBuddyCredential, recordId, travelSignal),
       isNoBuddy: isTravelNoBuddyError,
     })
   }
 
   async function travelTick(region: WorkBuddyRegion): Promise<void> {
-    if (travelDisposed || travelRunning[region] === true) return
+    if (travelSignal.aborted || travelRunning[region] === true) return
     travelRunning[region] = true
     try {
       if (!travelEnabled(region)) return
@@ -6217,18 +6218,18 @@ export function apply(ctx: Context, config: Config): void {
       // timer armed during the off window would fire on the disabled early
       // return and leave a ghost registration that makes the next enable skip
       // scheduling forever.
-      if (!travelDisposed && travelEnabled(region) && travelTimers[region] === undefined) {
+      if (!travelSignal.aborted && travelEnabled(region) && travelTimers[region] === undefined) {
         scheduleTravel(region, TRAVEL_IDLE_MS)
       }
     }
   }
 
   function scheduleTravel(region: WorkBuddyRegion, delayMs: number): void {
-    if (travelDisposed) return
+    if (travelSignal.aborted) return
     const existing = travelTimers[region]
     if (existing !== undefined) clearTimeout(existing)
     const timer = setTimeout(() => {
-      if (travelDisposed) return
+      if (travelSignal.aborted) return
       // Clear the registration as soon as the timer fires, BEFORE any running
       // guard can return: a fired handle is not a pending timer, and leaving it
       // registered would make `travelTick`'s finally skip re-arming.
@@ -6240,7 +6241,7 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   function syncTravel(): void {
-    if (travelDisposed) return
+    if (travelSignal.aborted) return
     for (const region of TRAVEL_REGIONS) {
       if (travelEnabled(region)) {
         if (travelTimers[region] === undefined) scheduleTravel(region, 0)
@@ -6255,7 +6256,7 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   function stopTravel(): void {
-    travelDisposed = true
+    travelLifetime.abort()
     for (const timer of Object.values(travelTimers)) clearTimeout(timer)
     for (const region of Object.keys(travelTimers) as WorkBuddyRegion[]) delete travelTimers[region]
   }

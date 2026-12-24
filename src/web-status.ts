@@ -2677,16 +2677,15 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       kind: 'exact',
       path: WORKBUDDY_POOL_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
-        // Both actions are writes: check-in claims a reward on the user's real
-        // account, and a test spends real credits. So POST + loopback, the same
-        // guards the card's other mutations carry.
+        // Pool actions can claim rewards, start trips, spend real credits or
+        // remove a sign-in. Apply the card's POST + loopback mutation guards.
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
         if (!requireLoopback(req, res, deps)) return
         const region = requestRegion(req, res)
         if (region === undefined) return
         const action = poolActionOf(req.url ?? '/')
         if (action === undefined) {
-          return json(res, 400, { error: 'action must be checkin, test, or remove' })
+          return json(res, 400, { error: 'action must be checkin, test, remove, growth-redeem, growth-activity, or travel' })
         }
         const pool = deps.pool
         if (pool === undefined) {

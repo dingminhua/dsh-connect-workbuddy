@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   advanceTravel,
   pickTravelLocation,
@@ -171,6 +171,21 @@ describe('advanceTravel state machine (issue #463)', () => {
     expect(state.locationReads).toBe(0)
     expect(state.departs).toEqual([])
     expect(state.claims).toEqual([])
+  })
+
+  it('idle with unknown quota stops before config and does not claim the quota is spent', async () => {
+    const { ops: impl, state } = ops({}, [{ state: 'idle', rewardCredit: 0 }])
+    const result = await advanceTravel(CRED, impl)
+    expect(state.order).toEqual(['status'])
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain('quota')
+  })
+
+  it('an unknown quota after a claim preserves the reward without dispatching', async () => {
+    const { ops: impl, state } = ops({}, [ARRIVED, { state: 'idle', rewardCredit: 0 }])
+    const result = await advanceTravel(CRED, impl)
+    expect(state.order).toEqual(['status', 'claim', 'status'])
+    expect(result).toMatchObject({ status: 'claimed', credit: 5 })
   })
 
   it('arrived claims first, re-reads status, then departs when the quota allows it', async () => {
@@ -364,6 +379,41 @@ describe('runTravelAll batch', () => {
     }
   }
 
+  it.each([
+    ['credential', ['credential']],
+    ['status', ['credential', 'status']],
+    ['claim', ['credential', 'status', 'claim']],
+    ['recheck', ['credential', 'status', 'claim', 'recheck']],
+    ['locations', ['credential', 'status', 'claim', 'recheck', 'locations']],
+    ['depart', ['credential', 'status', 'claim', 'recheck', 'locations', 'depart']],
+    ['gap', ['credential', 'status', 'claim', 'recheck', 'locations', 'depart', 'credential', 'gap']],
+  ] as const)('stops the batch when disposed during %s', async (at, expected) => {
+    const controller = new AbortController()
+    const calls: string[] = []
+    function record(step: string): void {
+      calls.push(step)
+      if (step === at) controller.abort()
+    }
+    const rows = await runTravelAll(
+      [{ accountId: 'a', accountName: 'Alpha' }, { accountId: 'b', accountName: 'Beta' }],
+      deps({
+        signal: controller.signal,
+        credentialFor: async () => { record('credential'); return CRED },
+        readStatus: async () => {
+          const recheck = calls.includes('claim')
+          record(recheck ? 'recheck' : 'status')
+          return recheck ? status() : ARRIVED
+        },
+        claim: async () => { record('claim'); return { rewardCredit: 5 } },
+        readLocations: async () => { record('locations'); return LOCATIONS },
+        depart: async () => { record('depart'); return TRAVELING },
+        wait: async () => { record('gap') },
+      }),
+    )
+    expect(calls).toEqual(expected)
+    if (calls.includes('claim')) expect(rows[0]?.credit).toBe(5)
+  })
+
   it('isolates a missing credential and continues with the remaining accounts', async () => {
     const rows = await runTravelAll(
       [{ accountId: 'a', accountName: 'Alpha' }, { accountId: 'b', accountName: 'Beta' }],
@@ -394,6 +444,26 @@ describe('runTravelAll batch', () => {
     )
     expect(rows[0]).toMatchObject({ accountId: 'a', status: 'failed' })
     expect(rows[0]?.message).toContain('vault locked')
+  })
+
+  it('clears a pending inter-account timer immediately on disposal', async () => {
+    const controller = new AbortController()
+    const batch = deps({ signal: controller.signal })
+    delete batch.wait
+    vi.useFakeTimers()
+    try {
+      const pending = runTravelAll(
+        [{ accountId: 'a', accountName: 'Alpha' }, { accountId: 'b', accountName: 'Beta' }],
+        batch,
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(1)
+      controller.abort()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(await pending).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('pauses between accounts with the shared politeness gap', async () => {

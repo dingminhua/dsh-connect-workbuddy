@@ -181,9 +181,32 @@ describe('Buddy travel client methods (issue #463)', () => {
     vi.stubGlobal('fetch', async () => envelope({}))
     const empty = await new WorkBuddyUpstreamClient().fetchTravelStatus(credential('www.workbuddy.ai'))
     expect(empty?.state).toBe('')
-    expect(empty?.dailyLimitReached).toBe(false)
+    expect(empty?.dailyLimitReached).toBeUndefined()
     vi.stubGlobal('fetch', async () => envelopeAt(404, { code: 404, msg: 'not found' }))
     expect(await new WorkBuddyUpstreamClient().fetchTravelStatus(credential())).toBeUndefined()
+  })
+
+  it.each([undefined, null, 0, 1, 'false', 'true', false, true])('preserves only boolean daily_limit_reached (%j)', async value => {
+    vi.stubGlobal('fetch', async () => envelope({ state: 'idle', daily_limit_reached: value }))
+    const status = await new WorkBuddyUpstreamClient().fetchTravelStatus(credential())
+    expect(status?.state).toBe('idle')
+    expect(status?.dailyLimitReached).toBe(typeof value === 'boolean' ? value : undefined)
+  })
+
+  it.each(['status', 'depart'])('does not retry the bare %s path after disposal', async action => {
+    const controller = new AbortController()
+    const request = vi.fn(async () => {
+      controller.abort()
+      return envelopeAt(404, { code: 404, msg: 'not found' })
+    })
+    vi.stubGlobal('fetch', request)
+    const client = new WorkBuddyUpstreamClient()
+    if (action === 'status') {
+      expect(await client.fetchTravelStatus(credential(), controller.signal)).toBeUndefined()
+    } else {
+      await expect(client.departTravel(credential(), 1, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    }
+    expect(request).toHaveBeenCalledTimes(1)
   })
 
   it('reads travel config and drops entries without a usable id', async () => {

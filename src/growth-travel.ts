@@ -17,8 +17,8 @@
  *     Only after a successful claim do we re-read the status: still `idle` and
  *     `daily_limit_reached === false` means a second trip may depart; the
  *     server's daily quota is never bypassed.
- *   - `idle`: if `daily_limit_reached` is true the quota is spent, so stop
- *     without even reading the config. Otherwise read the destinations, pick
+ *   - `idle`: only an explicit `daily_limit_reached: false` allows departure.
+ *     A spent or unknown quota stops before reading config. Otherwise pick
  *     the first by `sort` then `id`, and depart with `location_id`.
  *   - anything else (unreadable status, empty state from a region with no
  *     Buddy module, an unknown state string): write NOTHING and report it.
@@ -74,6 +74,8 @@ export type TravelAdvance = Omit<TravelRow, 'accountId' | 'accountName'>
 
 /** The operations one account's state machine needs; injected for tests. */
 export interface TravelOps {
+  /** Shared by the manual and scheduled jobs; stop at every request boundary. */
+  signal?: AbortSignal
   readStatus(credential: { accessToken: string }): Promise<WorkBuddyTravelStatus | undefined>
   readLocations(credential: { accessToken: string }): Promise<readonly WorkBuddyTravelLocation[] | undefined>
   depart(credential: { accessToken: string }, locationId: number): Promise<WorkBuddyTravelStatus>
@@ -160,6 +162,7 @@ async function dispatchTrip(
   const claimedPrefix = claimedTrip ? `reward claimed (+${claimedCredit}); ` : ''
   let locations: readonly WorkBuddyTravelLocation[] | undefined
   try {
+    ops.signal?.throwIfAborted()
     locations = await ops.readLocations(credential)
   } catch (error: unknown) {
     return failure(`${claimedPrefix}travel config unreadable: ${String(error)}`, claimedTrip ? claimedCredit : undefined)
@@ -173,6 +176,7 @@ async function dispatchTrip(
   }
   let departed: WorkBuddyTravelStatus
   try {
+    ops.signal?.throwIfAborted()
     departed = await ops.depart(credential, target.id)
   } catch (error: unknown) {
     if (ops.isNoBuddy?.(error) === true) {
@@ -211,6 +215,7 @@ export async function advanceTravel(
 ): Promise<TravelAdvance> {
   let status: WorkBuddyTravelStatus | undefined
   try {
+    ops.signal?.throwIfAborted()
     status = await ops.readStatus(credential)
   } catch (error: unknown) {
     return failure(`travel status unreadable: ${String(error)}`)
@@ -226,6 +231,7 @@ export async function advanceTravel(
   if (status.state === 'arrived') {
     let claim: WorkBuddyTravelClaimResult | undefined
     try {
+      ops.signal?.throwIfAborted()
       claim = await ops.claim(credential, status.recordId)
     } catch (error: unknown) {
       // Do NOT dispatch on a failed claim: the reward would be overwritten.
@@ -242,6 +248,7 @@ export async function advanceTravel(
     // the claim. If the re-read fails, stop with the claimed reward reported.
     let after: WorkBuddyTravelStatus | undefined
     try {
+      ops.signal?.throwIfAborted()
       after = await ops.readStatus(credential)
     } catch {
       after = undefined
@@ -253,16 +260,17 @@ export async function advanceTravel(
         message: 'could not re-read status for the next trip',
       }
     }
-    if (after.state === 'idle' && !after.dailyLimitReached) {
+    if (after.state === 'idle' && after.dailyLimitReached === false) {
       return dispatchTrip(credential, ops, claim.rewardCredit, true)
     }
     return { status: 'claimed', credit: claim.rewardCredit }
   }
 
   if (status.state === 'idle') {
-    if (status.dailyLimitReached) {
+    if (status.dailyLimitReached === true) {
       return { status: 'skipped', reason: 'daily-limit-reached', message: 'daily travel quota already used' }
     }
+    if (status.dailyLimitReached !== false) return failure('daily travel quota is unknown; no trip dispatched')
     return dispatchTrip(credential, ops, 0, false)
   }
 
@@ -276,10 +284,24 @@ export async function advanceTravel(
   )
 }
 
+/** Release the inter-account timer immediately on plugin disposal. */
+function waitForGap(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(finish, ms)
+    function finish(): void {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', finish)
+      resolve()
+    }
+    signal?.addEventListener('abort', finish, { once: true })
+  })
+}
+
 /**
  * Advance every target, one account at a time. Never throws: each missing
  * credential, transport error or business failure becomes that account's own
- * row so the batch keeps going.
+ * row so the batch keeps going. Disposal stops the whole batch, even if an
+ * in-flight credential lookup or request ignores cancellation and resolves.
  */
 export async function runTravelAll(
   targets: readonly TravelTarget[],
@@ -288,6 +310,7 @@ export async function runTravelAll(
   const rows: TravelRow[] = []
   let issued = 0
   for (const target of targets) {
+    if (deps.signal?.aborted) break
     const base = { accountId: target.accountId, accountName: target.accountName }
     let credential
     try {
@@ -296,12 +319,14 @@ export async function runTravelAll(
       rows.push({ ...base, status: 'failed', message: String(error) })
       continue
     }
+    if (deps.signal?.aborted) break
     if (credential === undefined) {
       rows.push({ ...base, status: 'failed', message: 'no stored credential for this account' })
       continue
     }
     if (issued > 0) {
-      await (deps.wait ?? (async (ms: number) => { await new Promise<void>(resolve => setTimeout(resolve, ms)) }))(TRAVEL_BATCH_GAP_MS)
+      await (deps.wait ?? waitForGap)(TRAVEL_BATCH_GAP_MS, deps.signal)
+      if (deps.signal?.aborted) break
     }
     issued += 1
     try {

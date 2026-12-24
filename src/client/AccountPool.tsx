@@ -1691,7 +1691,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
             autoCheckinStatus,
           )
         : null,
-      // CREDENTIAL RENEWAL: a PEER of the reward jobs, not a sub-option of
+      // CREDENTIAL RENEWAL: a PEER of the three reward jobs, not a sub-option of
       // any of them. The reward jobs all target consumer accounts (an enterprise
       // account has no check-in — that is exactly what `enterprise` in the auth
       // store means), while renewal is about keeping a credential sendable, which

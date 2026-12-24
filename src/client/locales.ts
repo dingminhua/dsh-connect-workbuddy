@@ -533,7 +533,7 @@ export const en = {
   // comes first — stated in days here because that is what a user can reason
   // about, and the ratio only matters for a token that is not 28 days long.
   'row.poolRefreshCredentials': 'Refresh credentials close to expiry',
-  'row.poolRefreshCredentialsHint': 'Applies to plugin-owned sessions and legacy unknown-source records. On: a renewable login within 5 days of expiry, or within a quarter of its own lifetime (whichever comes first), is refreshed ahead of time whenever used; the background pass checks renewable pool members. Desktop and imported credentials are read-only and never refreshed. Off: no early refresh; an expired renewable login is refreshed on demand next time it is used.',
+  'row.poolRefreshCredentialsHint': 'Only plugin-owned sessions can be refreshed. Legacy records without proof of plugin ownership stay read-only. On: a renewable login within 5 days of expiry, or within a quarter of its own lifetime (whichever comes first), is refreshed ahead of time whenever used; the background pass checks renewable pool members. Desktop and imported credentials are read-only and never refreshed. Off: no early refresh; an expired renewable login is refreshed on demand next time it is used.',
   // Growth center (issue #286) — both switches opt-in, both regions.
   'row.poolGrowthRedeem': 'Redeem growth rewards automatically',
   'row.poolGrowthRedeemHint': 'On: once a day the plugin redeems any streak tier the gateway marks available, for each pooled account. Locked tiers are skipped, so repeat runs write nothing. Available in both regions.',
@@ -565,7 +565,7 @@ export const en = {
   'row.poolLogGrowthActivityBatchDone': 'Active-today run finished',
   // Cat travel (issue #463) — CN only, opt-in, default off.
   'row.poolGrowthTravel': 'Advance cat travel automatically',
-  'row.poolGrowthTravelHint': 'On: every 30 minutes the plugin checks Buddy travel for each pooled CN account. A traveling trip is left untouched; a finished trip is claimed first, then dispatched again only when the server daily quota allows it. A failed claim never dispatches, and an account without a Buddy yet is skipped. CN only.',
+  'row.poolGrowthTravelHint': 'On: every 30 minutes the plugin checks Buddy travel for each pooled CN account. A traveling trip is left untouched; a finished trip is claimed first. An idle Buddy departs only if the server confirms quota remains. A failed claim never dispatches, and an account without a Buddy yet is skipped. CN only.',
   'row.poolTravelRun': 'Run cat travel',
   'row.poolTravelRunning': 'Checking…',
   'row.poolTravelRunHint': 'Check and advance cat travel for every checked CN account now (claim a finished trip or dispatch an idle Buddy), regardless of the automatic switch.',
@@ -1455,7 +1455,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 「登录」而不是「凭据」：卡片其他地方（「登录有效期至」「它保留自己的登录
   // 状态」）就是这么称呼这件事的，用户更能直接想到过期会发生什么。
   'row.poolRefreshCredentials': '自动刷新即将过期的登录',
-  'row.poolRefreshCredentialsHint': '作用于插件扫码持有的登录与来源未知的旧版记录。开启：可续期登录距到期不足 5 天、或不足自身寿命四分之一（取更早者）时，使用该账号会提前刷新；后台轮次只检查可续期的池成员。桌面端与导入凭据只读，不会续期。关闭：不会提前刷新；可续期登录真正过期后，下次使用时才按需刷新一次。',
+  'row.poolRefreshCredentialsHint': '只刷新插件持有的登录，无法确认归属的旧版记录只读。开启：可续期登录距到期不足 5 天、或不足自身寿命四分之一（取更早者）时，使用该账号会提前刷新；后台轮次只检查可续期的池成员。桌面端与导入凭据只读，不会续期。关闭：不会提前刷新；可续期登录真正过期后，下次使用时才按需刷新一次。',
   // 成长中心（issue #286）：两个开关均默认关闭，两个区都可用。
   'row.poolGrowthRedeem': '自动兑换成长奖励',
   'row.poolGrowthRedeemHint': '开启：插件每天为池内每个账号兑换上游标记为可领的连签档位，已锁的档位跳过，因此重复运行不会重复写。国内版与国际版均可用。',
@@ -1486,7 +1486,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.poolLogGrowthActivityBatchDone': '今日活跃点亮完成',
   // 猫猫旅行（issue #463）——仅国内版、默认关闭。
   'row.poolGrowthTravel': '自动猫猫旅行',
-  'row.poolGrowthTravelHint': '开启：插件每 30 分钟检查一次池内国内版账号的猫猫旅行。旅行中只读不改；回程后先领奖励，只有服务端今日名额未用完才再次派出。领取失败不会派出，尚未领养 Buddy 的账号会跳过。仅国内版可用。',
+  'row.poolGrowthTravelHint': '开启：插件每 30 分钟检查一次池内国内版账号的猫猫旅行。旅行中只读不改；回程后先领奖励，仅在待命且服务端确认今日还有名额时派出。领取失败不会派出，尚未领养 Buddy 的账号会跳过。仅国内版可用。',
   'row.poolTravelRun': '派猫旅行',
   'row.poolTravelRunning': '处理中…',
   'row.poolTravelRunHint': '立即检查并推进勾选的国内版账号的猫猫旅行（回程领奖或待命派出），不受自动开关影响。',

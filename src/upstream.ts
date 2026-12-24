@@ -476,7 +476,8 @@ export interface WorkBuddyTravelStatus {
   arriveAtMs?: number
   serverNowMs?: number
   durationHours?: number
-  dailyLimitReached: boolean
+  /** Missing or malformed means unknown, never permission to depart. */
+  dailyLimitReached?: boolean
   rewardCredit: number
   letterTitle?: string
 }
@@ -562,6 +563,7 @@ function parseTravelStatus(data: Record<string, unknown>): WorkBuddyTravelStatus
   const arriveAtMs = travelSecondsToMs(data['arrive_at'])
   const serverNowMs = travelSecondsToMs(data['server_now'])
   const durationHours = travelNumber(data['duration_hours'])
+  const dailyLimitReached = data['daily_limit_reached']
   return {
     state: typeof data['state'] === 'string' ? data['state'] : '',
     ...recordId === undefined ? {} : { recordId },
@@ -571,7 +573,7 @@ function parseTravelStatus(data: Record<string, unknown>): WorkBuddyTravelStatus
     ...arriveAtMs === undefined ? {} : { arriveAtMs },
     ...serverNowMs === undefined ? {} : { serverNowMs },
     ...durationHours === undefined ? {} : { durationHours },
-    dailyLimitReached: data['daily_limit_reached'] === true,
+    ...typeof dailyLimitReached === 'boolean' ? { dailyLimitReached } : {},
     rewardCredit: travelNumber(data['reward_credit']) ?? 0,
     ...letter !== undefined && typeof letter['title'] === 'string' && letter['title'] !== ''
       ? { letterTitle: letter['title'] }
@@ -7249,15 +7251,20 @@ export class WorkBuddyUpstreamClient {
   private async readGrowthData(
     credential: WorkBuddyCredential,
     barePath: string,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown> | undefined> {
     const base = billingBase(credential, this.cnBaseOf())
     for (const path of [`/v2${barePath}`, barePath]) {
+      if (signal?.aborted) return undefined
       let response: Response
       try {
+        const headers = billingHeaders(credential, await this.wireIdentity(credential))
+        if (signal?.aborted) return undefined
+        const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
         response = await fetch(`${base}${path}`, {
           method: 'GET',
-          headers: billingHeaders(credential, await this.wireIdentity(credential)),
-          signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
+          headers,
+          signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
         })
       } catch {
         // A transport fault on the first spelling is retried on the second;
@@ -7396,16 +7403,21 @@ export class WorkBuddyUpstreamClient {
     credential: WorkBuddyCredential,
     barePath: string,
     body: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
+    signal?.throwIfAborted()
     const base = billingBase(credential, this.cnBaseOf())
     const headers = billingHeaders(credential, await this.wireIdentity(credential))
     let lastResponse: Response | undefined
     for (const path of [`/v2${barePath}`, barePath]) {
+      // Identity lookup and the first response can both outlive the plugin.
+      signal?.throwIfAborted()
+      const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
       const response = await fetch(`${base}${path}`, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
+        signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
       })
       if (response.status === 404) {
         // Do NOT parse the 404 body before falling back: an edge/proxy often
@@ -7440,8 +7452,8 @@ export class WorkBuddyUpstreamClient {
   }
 
   /** Current Buddy trip, or undefined when neither growth spelling answered. */
-  async fetchTravelStatus(credential: WorkBuddyCredential): Promise<WorkBuddyTravelStatus | undefined> {
-    const data = await this.readGrowthData(credential, '/activity/growth/buddy/travel/status')
+  async fetchTravelStatus(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<WorkBuddyTravelStatus | undefined> {
+    const data = await this.readGrowthData(credential, '/activity/growth/buddy/travel/status', signal)
     return data === undefined ? undefined : parseTravelStatus(data)
   }
 
@@ -7450,8 +7462,8 @@ export class WorkBuddyUpstreamClient {
    * picks for itself). Undefined means unreadable; an empty list is a valid
    * answer that the runner reports as "no destination".
    */
-  async fetchTravelConfig(credential: WorkBuddyCredential): Promise<readonly WorkBuddyTravelLocation[] | undefined> {
-    const data = await this.readGrowthData(credential, '/activity/growth/buddy/travel/config')
+  async fetchTravelConfig(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<readonly WorkBuddyTravelLocation[] | undefined> {
+    const data = await this.readGrowthData(credential, '/activity/growth/buddy/travel/config', signal)
     if (data === undefined) return undefined
     const raw = data['locations']
     if (!Array.isArray(raw)) return []
@@ -7465,12 +7477,12 @@ export class WorkBuddyUpstreamClient {
 
   /**
    * Dispatch the Buddy to one destination. The caller must only call this when
-   * it has read an `idle` status and the server did not report the daily limit
-   * reached. Throws {@link WorkBuddyTravelNoBuddyError} for the known
+   * it has read an `idle` status with explicit `daily_limit_reached: false`.
+   * Throws {@link WorkBuddyTravelNoBuddyError} for the known
    * `no active buddy` refusal so the batch can treat it as a benign skip.
    */
-  async departTravel(credential: WorkBuddyCredential, locationId: number): Promise<WorkBuddyTravelStatus> {
-    const data = await this.writeTravelData(credential, '/activity/growth/buddy/travel/depart', { location_id: locationId })
+  async departTravel(credential: WorkBuddyCredential, locationId: number, signal?: AbortSignal): Promise<WorkBuddyTravelStatus> {
+    const data = await this.writeTravelData(credential, '/activity/growth/buddy/travel/depart', { location_id: locationId }, signal)
     return parseTravelStatus(data)
   }
 
@@ -7479,9 +7491,9 @@ export class WorkBuddyUpstreamClient {
    * carried one (the community reference does), and an empty body otherwise so
    * an older gateway that ignores the field still accepts the call.
    */
-  async claimTravel(credential: WorkBuddyCredential, recordId?: number): Promise<WorkBuddyTravelClaimResult | undefined> {
+  async claimTravel(credential: WorkBuddyCredential, recordId?: number, signal?: AbortSignal): Promise<WorkBuddyTravelClaimResult | undefined> {
     const body = recordId !== undefined && Number.isFinite(recordId) && recordId > 0 ? { record_id: recordId } : {}
-    const data = await this.writeTravelData(credential, '/activity/growth/buddy/travel/claim', body)
+    const data = await this.writeTravelData(credential, '/activity/growth/buddy/travel/claim', body, signal)
     // ISSUE #463 review: an empty data object is NOT a confirmed claim. Only an
     // explicit reward number (0 is a real value) or the idempotent replay flag
     // confirms the reward was claimed; anything else must stop the state
