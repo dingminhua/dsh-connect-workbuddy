@@ -15,7 +15,7 @@
  *    re-read — and, worse, one that just hit its limit green.
  */
 import { describe, expect, it } from 'vitest'
-import { availabilityLine, availabilityMark, stateTone, testRowOf, withTestRow } from '../src/client/account-state.ts'
+import { availabilityLine, availabilityMark, outcomeText, stateTone, testRowOf, withTestRow } from '../src/client/account-state.ts'
 import type {
   WorkBuddyWebPoolAccount,
   WorkBuddyWebPoolTestRow,
@@ -28,6 +28,10 @@ const t: Translate = (key, params) => {
   if (params === undefined || params === null) return key
   return [key, ...Object.entries(params).map(([k, v]) => `${k}=${String(v)}`)].join('|')
 }
+
+it('labels model-tier as a plan limitation, not a credential failure', () => {
+  expect(outcomeText(t, 'model-tier')).toBe('row.probeModelTier')
+})
 
 /** A signed-in document carrying a pool block, which is what the panel reads. */
 function usageWith(accounts: readonly WorkBuddyWebPoolAccount[]): WorkBuddyWebUsage {

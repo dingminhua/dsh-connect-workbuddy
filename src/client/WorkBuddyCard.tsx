@@ -629,6 +629,7 @@ function probeResultView(
     // #379: `warn`, not `bad` — the model id is retired upstream, every account
     // would get the same answer, and the remedy is to pick a live test model.
     case 'model-not-found': return { text: t('row.probeModelNotFound'), tone: 'warn' }
+    case 'model-tier': return { text: t('row.probeModelTier'), tone: 'warn' }
     case 'not-found': return { text: t('row.probeNotFound'), tone: 'bad' }
     case 'unavailable': return { text: t('row.probeUnavailable'), tone: 'bad' }
     case 'skipped': return { text: t('row.probeSkipped'), tone: 'warn' }

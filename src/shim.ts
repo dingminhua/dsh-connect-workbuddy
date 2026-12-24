@@ -335,6 +335,7 @@ const KIND_STATUS: Readonly<Record<UpstreamErrorKind, number>> = {
   // distinction lives in `code`/`type`, not in a relabelled status. See
   // KIND_HOST_CODE for why the host must not read this as an account limit.
   model_busy: 429,
+  model_tier: 400,
   session_dead: 401,
   policy_reject: 403,
   account_restricted: 403,
@@ -1304,6 +1305,8 @@ function failoverReasonText(failure: WorkBuddyChatResult): string {
       // text feeds only ever appears when the plugin DID switch accounts — which
       // it no longer does for this kind.
       return '该模型当前繁忙（不是账号问题）'
+    case 'model_tier':
+      return '账号套餐不含该模型（不是 API 密钥无效）'
     case 'session_dead':
       return '登录已失效'
     case 'policy_reject':
@@ -1933,7 +1936,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     // `model_not_found` joins them for the same reason as `model_busy`: every
     // account asks for the SAME retired model id and gets the same 11102, so
     // rotating only spends one real request per account to learn nothing (#379).
-    return kind !== 'client' && kind !== 'model_busy' && kind !== 'channel_reject'
+    return kind !== 'client' && kind !== 'model_busy' && kind !== 'model_tier' && kind !== 'channel_reject'
       && kind !== 'model_queue' && kind !== 'gateway_auth' && kind !== 'model_not_found'
   }
 

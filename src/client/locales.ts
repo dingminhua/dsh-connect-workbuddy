@@ -312,6 +312,7 @@ export const en = {
   // #379: a saved catalog can retain a retired id; 11102 is the upstream saying
   // the model is no longer served, for every account alike.
   'row.probeModelNotFound': '✗ Model no longer served upstream (11102) — pick a live test model; this account is fine',
+  'row.probeModelTier': 'This account plan does not include the model (not an API-key failure)',
   'row.probeUnavailable': '✗ The upstream could not be reached — no usable answer came back',
   'row.probeSkipped': 'Skipped: desktop/import credentials are read-only; use the WorkBuddy app or plugin OAuth',
   'row.probeFailed': '✗ Test failed',
@@ -1253,6 +1254,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.probeNotFound': '✗ 上游不认识这个模型',
   // #379：目录快照可能留着已下线的 id；11102 是上游说该模型不再接入，对所有账号一样。
   'row.probeModelNotFound': '✗ 该模型上游已下线（11102）——请换一个在用的测试模型，账号本身没问题',
+  'row.probeModelTier': '账号套餐不含该模型（不是 API 密钥失效）',
   'row.probeUnavailable': '✗ 连不上上游——上游没有给出可用答复',
   'row.probeSkipped': '已跳过：桌面/导入凭据只读，请在 WorkBuddy 客户端操作或改用插件 OAuth',
   'row.probeFailed': '✗ 测试失败',
