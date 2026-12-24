@@ -22,15 +22,20 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   await rm(home, { recursive: true, force: true })
 })
 
-async function takeLease(account = 'beta'): Promise<string> {
+async function takeTicket(account = 'beta') {
   const result = await guard.enter('model', account)
   if (!('lease' in result) || !result.lease) throw new Error('Expected a half-open lease')
-  return result.lease
+  return result
+}
+
+async function takeLease(account = 'beta'): Promise<string> {
+  return (await takeTicket(account)).lease
 }
 
 describe('CN cascade guard', () => {
@@ -146,6 +151,43 @@ describe('CN cascade guard', () => {
     expect(await guard.limit('model', 'alpha', time, 'chat')).toBe(time + 5 * minute)
     await guard.finish('model', stale, true)
     expect(await guard.check('model')).toBe(time + 5 * minute)
+  })
+
+  it('retains a failed heartbeat locally, republishes on recovery and stops on abort', async () => {
+    await guard.limit('model', 'alpha', minute, 'chat')
+    time = 5 * minute
+    const ticket = await takeTicket()
+    const controller = new AbortController()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    ticket.keepAlive(controller.signal)
+    vi.spyOn(peers, 'writeFileAtomic').mockRejectedValueOnce(new Error('storage full'))
+    time += minute
+    vi.advanceTimersByTime(minute)
+    expect(await guard.check('model')).toBe(time + 2 * minute)
+    time += minute
+    vi.advanceTimersByTime(minute)
+    await guard.check('model')
+    const peer = createCascadeGuard({ now })
+    expect(await peer.check('model')).toBe(time + 2 * minute)
+    controller.abort()
+    expect(vi.getTimerCount()).toBe(0)
+    await guard.finish('model', ticket.lease, false)
+    expect(await peer.check('model')).toBeUndefined()
+  })
+
+  it('stops a delayed heartbeat rather than extending a replacement lease', async () => {
+    await guard.limit('model', 'alpha', minute, 'chat')
+    time = 5 * minute
+    const ticket = await takeTicket()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    ticket.keepAlive(new AbortController().signal)
+    time += 2 * minute // owner stalled past expiry; another process recovered the lease
+    const peer = createCascadeGuard({ now })
+    expect(await peer.enter('model', 'other')).toHaveProperty('lease')
+    time += minute
+    vi.advanceTimersByTime(minute)
+    expect(await guard.check('model')).toBe(time + minute)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('honors published limits even when acquiring the writer lock fails', async () => {

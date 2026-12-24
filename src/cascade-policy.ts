@@ -22,9 +22,11 @@ export function chatPoolView(
     const row = confirmed && probe.modelId && probe.modelId !== model ? rest : member
     const until = resets.get(member.account.id) ?? 0
     const why = poolExclusionOf(row, now, floor)
-    if (confirmed && why === 'rate-limited' && poolExclusionOf(rest, now, floor) === undefined) {
+    // A second exclusion (credit floor, expired credential, etc.) cannot erase a
+    // known cooldown: with no usable member, that would re-enable the saved fallback.
+    if (confirmed && why === 'rate-limited') {
       earliest = Math.min(earliest, Math.max(until, probe.retryAtMs ?? probe.atMs + POOL_UNKNOWN_COOLDOWN_MS))
-    } else if (why === undefined && until > now) {
+    } else if (until > now) {
       earliest = Math.min(earliest, until)
     } else if (why === undefined) available = true
     return until > now ? [] : [row]

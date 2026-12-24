@@ -2083,8 +2083,10 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         return { ok: false, kind: 'soft_rate', status: 429, message: '' }
       }
       let success = false
+      let stopRenewing: (() => void) | undefined
       try {
         if (signal.aborted) return { ok: false, kind: 'server', status: 0, message: 'cancelled before send' }
+        if (ticket.lease) stopRenewing = ticket.keepAlive(signal)
         const reply = await client.chatStream(target, body, signal, sessionConversationId)
         success = reply.ok && !signal.aborted
         if (!reply.ok && reply.kind === 'soft_rate' && businessCodeOf(reply.message) === 6004) {
@@ -2094,6 +2096,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         }
         return reply
       } finally {
+        stopRenewing?.()
         if (ticket.lease) await guard.finish(requestModelId, ticket.lease, success)
       }
     }

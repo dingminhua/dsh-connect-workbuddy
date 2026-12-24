@@ -11,8 +11,12 @@
  * 400 and walking the pool would only multiply the wait before the user sees an
  * error they must act on anyway.
  */
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { rankPool } from '../src/account-pool.ts'
+import { createCascadeGuard } from '../src/cascade-guard.ts'
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { workbuddyAccountId } from '../src/auth.ts'
 import type { WorkBuddyCredential, WorkBuddyCredentialStore } from '../src/auth.ts'
@@ -704,6 +708,49 @@ describe('the pool decides who serves the FIRST attempt', () => {
 })
 
 describe('CN cascade guard', () => {
+  it('keeps a slow half-open send exclusive across instances until response headers arrive', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'wb-prefill-'))
+    vi.stubEnv('DSH_HOME', home)
+    const minute = 60_000
+    let time = 0
+    const now = () => time
+    const guard = createCascadeGuard({ now })
+    const peer = createCascadeGuard({ now })
+    const started = Promise.withResolvers<void>()
+    const headers = Promise.withResolvers<WorkBuddyChatResult>()
+    try {
+      await guard.limit('model', 'alpha', minute, 'chat')
+      time = 5 * minute
+      shim = createWorkBuddyShim({
+        store: storeWith([]), catalog: new WorkBuddyCatalog(), cascadeGuard: () => guard,
+        client: { chatStream: async () => { started.resolve(); return headers.promise } },
+      })
+      await shim.ready
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      const request = chat(shim, '{"model":"model","messages":[]}')
+      await started.promise
+      // Cross more than two original leases. Drain the owner's serialized file writes
+      // before the independent guard reads the shared sidecar.
+      for (let i = 0; i < 5; i++) {
+        time += minute
+        vi.advanceTimersByTime(minute)
+        await guard.check('model')
+      }
+      const contender = await peer.enter('model', 'beta')
+      headers.resolve(ok())
+      expect((await request).status).toBe(200)
+      if (!('until' in contender)) throw new Error('A second half-open send was admitted')
+      expect(contender.until).toBeGreaterThan(time)
+      expect(await peer.enter('model', 'beta')).toEqual({})
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      headers.resolve(ok())
+      vi.useRealTimers()
+      vi.unstubAllEnvs()
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('passes the local deadline and marker through the real provider adapter without an upstream retry', async () => {
     const catalog = new WorkBuddyCatalog()
     const model = 'deepseek-v4.1-flash'

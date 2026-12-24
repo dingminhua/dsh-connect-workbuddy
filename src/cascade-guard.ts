@@ -17,7 +17,10 @@ interface Gate {
   resets: Record<string, number>
 }
 type Models = Record<string, Gate>
-type Entry = { until: number } | { lease?: string }
+type Entry =
+  | { until: number }
+  | { lease?: never }
+  | { lease: string, keepAlive: (signal: AbortSignal) => () => void }
 
 // Fixed opaque keys, including for arbitrary model ids. No messages or credentials on disk.
 function key(id: string): string {
@@ -65,7 +68,10 @@ function mergePending(models: Models, pending: Models): void {
   for (const [id, local] of Object.entries(pending)) {
     const gate = models[id] ??= local
     gate.until = Math.max(gate.until, local.until)
-    if (!gate.lease && local.lease) gate.lease = local.lease
+    if (local.lease) {
+      gate.lease ??= local.lease
+      if (gate.lease.id === local.lease.id) gate.lease.until = Math.max(gate.lease.until, local.lease.until)
+    }
     for (const field of ['hits', 'resets'] as const) {
       for (const [account, stamp] of Object.entries(local[field])) {
         gate[field][account] = Math.max(gate[field][account] ?? 0, stamp)
@@ -143,6 +149,31 @@ export function createCascadeGuard({ now = Date.now, warn }: { now?: () => numbe
     return task
   }
 
+  // A prefill can outlive the crash-recovery TTL. Renew only while this send is
+  // in flight, never holding the file lock over the network or reviving a lost lease.
+  function keepAlive(modelId: string, lease: string, signal: AbortSignal): () => void {
+    let renewing = false
+    const timer = setInterval(() => {
+      if (renewing) return
+      renewing = true
+      void access(modelId, true, (gate, at) => {
+        if (signal.aborted || gate.lease?.id !== lease) return false
+        gate.lease.until = at + LEASE
+        return true
+      }).then(active => {
+        renewing = false
+        if (!active) stop()
+      }, stop)
+    }, LEASE / 2)
+    timer.unref()
+    function stop() {
+      clearInterval(timer)
+      signal.removeEventListener('abort', stop)
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    return stop
+  }
+
   return {
     async check(modelId: string, accountId?: string): Promise<number | undefined> {
       return access(modelId, false, (gate, at) => blocked(gate, at, accountId))
@@ -169,8 +200,9 @@ export function createCascadeGuard({ now = Date.now, warn }: { now?: () => numbe
         const until = blocked(gate, at, accountId)
         if (until !== undefined) return { until }
         if (!gate.until) return {}
-        gate.lease = { id: randomUUID(), until: at + LEASE }
-        return { lease: gate.lease.id }
+        const lease = randomUUID()
+        gate.lease = { id: lease, until: at + LEASE }
+        return { lease, keepAlive: signal => keepAlive(modelId, lease, signal) }
       })
     },
 
