@@ -1215,6 +1215,9 @@ export async function writePoolPreferences(
   region: WorkBuddyWebRegion,
   preferences: {
     enabled: boolean
+    /** CN only. Omission leaves the stored switch untouched. */
+    cascadeGuard?: boolean
+    autoWaitForReset?: boolean
     targetModelId: string
     /**
      * Tokens each probe sends, or `undefined` to leave the host's default.
@@ -1313,6 +1316,10 @@ export async function writePoolPreferences(
   if (preferences.refreshCredentials !== undefined) {
     slot['refreshCredentials'] = preferences.refreshCredentials
   }
+  if (region === 'cn') {
+    if (preferences.cascadeGuard !== undefined) slot.cascadeGuard = preferences.cascadeGuard
+    if (preferences.autoWaitForReset !== undefined) slot.autoWaitForReset = preferences.autoWaitForReset
+  }
   const merged = nextRegionPool(scope.getSnapshot().value, region, slot)
   const next = merged[region] as Record<string, unknown>
   await writeField(scope, 'regions', region, next, readBack => {
@@ -1355,6 +1362,10 @@ export async function writePoolPreferences(
     if (preferences.growthActivity !== undefined && pool['growthActivity'] !== preferences.growthActivity) return false
     if (preferences.refreshCredentials !== undefined && pool['refreshCredentials'] !== preferences.refreshCredentials) return false
     if (preferences.autoCheckin !== undefined && pool['autoCheckin'] !== preferences.autoCheckin) return false
+    if (region === 'cn') {
+      if (preferences.cascadeGuard !== undefined && pool.cascadeGuard !== preferences.cascadeGuard) return false
+      if (preferences.autoWaitForReset !== undefined && pool.autoWaitForReset !== preferences.autoWaitForReset) return false
+    }
     // Everything compared above matched. Returning `undefined` here (which is
     // what a trailing `if` without a final `return` would do) reads as "did not
     // land" and would leave the draft on screen after a successful save.

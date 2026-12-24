@@ -57,7 +57,7 @@ import type {
   WorkBuddyPoolCheckinRow,
   WorkBuddyPoolTestRow,
 } from './account-pool-run.ts'
-import { fastDetailOf, regionOfStatusUrl, regionsMapOf, transferActionOf } from './status-paths.ts'
+import { fastDetailOf, preserveCascadeSwitches, regionOfStatusUrl, regionsMapOf, transferActionOf } from './status-paths.ts'
 import type { WorkBuddyCreditPosition } from './status-paths.ts'
 import { toWebCatalogDegradation } from './status-paths.ts'
 import type { RosterSeenReadout } from './roster-seen-store.ts'
@@ -748,6 +748,8 @@ export interface WorkBuddyPoolDeps {
   /** The region's stored preferences, resolved from the Host config. */
   preferences(region: WorkBuddyRegion): {
     enabled: boolean
+    cascadeGuard?: boolean
+    autoWaitForReset?: boolean
     targetModelId: string
     /** Per-account override of `targetModelId` (issue #61). */
     /**
@@ -2236,6 +2238,11 @@ async function workBuddyWebPool(
 
   return {
     enabled: preferences.enabled,
+    // Saved switches, not runtime gates: disabling the pool must not reset either preference.
+    ...region === 'cn' ? {
+      cascadeGuard: preferences.cascadeGuard !== false,
+      autoWaitForReset: preferences.autoWaitForReset === true,
+    } : {},
     // #376: the safety line, so the card's draft starts from the saved value.
     ...preferences.creditFloor === undefined || preferences.creditFloor === 0
       ? {} : { creditFloor: preferences.creditFloor },
@@ -3022,13 +3029,22 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
             // remains possible. Deliberately not deeper than the slot: a nested
             // map such as `contextBudgets` is sent whole by its owner, and
             // recursing further would make it impossible to remove an entry.
+            // Exception: an older card cannot send the two CN cooldown flags.
+            // Carry just those forward from the Host, never a stale page mirror.
             const merged: Record<string, unknown> = { ...current }
             for (const [key, slot] of Object.entries(incoming)) {
               const prior = current[key]
-              merged[key] = isPlainRecord(prior) && isPlainRecord(slot)
-                ? { ...prior, ...slot }
-                : slot
-            }          // A region slot must never be persisted without a model directory
+              if (!isPlainRecord(prior) || !isPlainRecord(slot)) {
+                merged[key] = slot
+                continue
+              }
+              const next = { ...prior, ...slot }
+              if (field === 'regions' && key === 'cn' && isPlainRecord(slot.pool)) {
+                next.pool = preserveCascadeSwitches(prior.pool, slot.pool)
+              }
+              merged[key] = next
+            }
+            // A region slot must never be persisted without a model directory
             // (issue #32). The merge above preserves an OMITTED `lastCatalog`, but
             // it cannot invent one: on a profile where no write ever succeeded yet
             // (`current` has no `cn` key at all), a partial payload such as

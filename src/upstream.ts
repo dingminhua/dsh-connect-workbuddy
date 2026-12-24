@@ -500,6 +500,8 @@ export type WorkBuddyChatResult =
       status: number
       kind: UpstreamErrorKind
       message: string
+      /** The gateway may give a 429 a delay in addition to the reset in its body. */
+      retryAfter?: string
       /** Structured fields lifted from a JSON failure body, when there were any. */
       detail?: UpstreamErrorDetail | undefined
       /**
@@ -518,11 +520,8 @@ export type WorkBuddyChatResult =
 /**
  * Chat answer that also carries the response headers.
  *
- * Used by the model probe, whose whole point is to ask "is this usable right
- * now, and if not, when?" — and the only place an upstream ever names a
- * cooldown is the `Retry-After` header, which {@link WorkBuddyChatResult}
- * deliberately does not surface. Returning a separate shape keeps the ordinary
- * chat path (and its callers) untouched.
+ * Used by the model probe, which needs the raw body and headers even on
+ * success. A chat failure only propagates Retry-After for a rate limit.
  */
 export interface WorkBuddyProbeAnswer {
   ok: boolean
@@ -860,7 +859,7 @@ const SESSION_DEAD_MARKERS: readonly string[] = ['Offline user session not found
  * contain `11140` by coincidence, which is why the fallback anchors on the
  * quoted key and a digit boundary rather than the bare digits.
  */
-function businessCodeOf(body: string): number | undefined {
+export function businessCodeOf(body: string): number | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(body) as unknown
@@ -6246,10 +6245,12 @@ export class WorkBuddyUpstreamClient {
       // demote-and-fallback never ran for the most common failure path (#429).
       this.onGatewayAuth?.(provenanceOf(credential), credential)
     }
+    const retryAfter = kind === 'soft_rate' ? response.headers.get('retry-after') : null
     return {
       ok: false,
       status: response.status,
       kind,
+      ...retryAfter === null ? {} : { retryAfter },
       message: text,
       detail: parseUpstreamErrorDetail(text),
       provenance: provenanceOf(credential),

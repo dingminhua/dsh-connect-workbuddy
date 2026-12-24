@@ -831,6 +831,20 @@ export function nextRegionModels(
 }
 
 /**
+ * An older card replaces the pool without knowing these two CN switches.
+ * Keep only omitted switches, not arbitrary nested keys: an explicit false
+ * must win, and owners of maps must still be able to remove entries.
+ */
+export function preserveCascadeSwitches(previous: unknown, pool: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(previous)) return pool
+  const next = { ...pool }
+  for (const key of ['cascadeGuard', 'autoWaitForReset'] as const) {
+    if (next[key] === undefined && typeof previous[key] === 'boolean') next[key] = previous[key]
+  }
+  return next
+}
+
+/**
  * Build the next `regions` settings value for a POOL-PREFERENCES save.
  *
  * Same reasoning as {@link nextRegionModels}: the pool is one field of a slot
@@ -841,9 +855,10 @@ export function nextRegionPool(
   region: WorkBuddyWebRegion,
   pool: Record<string, unknown>,
 ): Record<string, unknown> {
+  const slot = regionSlotOf(value, region)
   return nextRegionSlots(regionsMapOf(value), region, {
-    ...regionSlotOf(value, region),
-    pool,
+    ...slot,
+    pool: region === 'cn' ? preserveCascadeSwitches(slot.pool, pool) : pool,
   })
 }
 
@@ -2620,6 +2635,9 @@ export interface WorkBuddyWebMultiplierRefresh {
 
 export interface WorkBuddyWebPool {
   enabled: boolean
+  /** Saved CN preferences, independent of whether the pool is currently running. */
+  cascadeGuard?: boolean // absent means on
+  autoWaitForReset?: boolean // absent means off
   /** Credit safety line (#376); absent/0 means the feature is off. */
   creditFloor?: number
   /**

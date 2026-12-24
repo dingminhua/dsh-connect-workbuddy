@@ -285,6 +285,60 @@ describe('the mounted plugin: promises the UI makes', () => {
       else process.env['DSH_HOME'] = previousDshHome
     })
 
+    it('does not let a batch test send while the model is cooling', async () => {
+      const authFile = await writeAuthFixture(root)
+      const id = await discoverAccountId(authFile)
+      await promoteFirstFixtureToPlugin(id)
+      const spy = vi.spyOn(Shim, 'createWorkBuddyShim')
+      const probe = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'probeChat').mockResolvedValue({
+        ok: true, status: 200, retryAfter: null, response: new Response(),
+      })
+      const credits = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'fetchCredits').mockResolvedValue({ total: 1, expiringSoon: 0, packages: [] })
+      try {
+        await mount({ authFile, regions: { cn: { enabled: true,
+          lastCatalog: [{ id: 'free', name: 'Free', contextWindow: 1000, maxTokens: 100, creditMultiplier: 0 }],
+          pool: { enabled: true, memberAccountIds: [id] },
+        } } })
+        const guard = spy.mock.calls[0]![0].cascadeGuard!()!
+        const test = () => call(WORKBUDDY_POOL_PATH, { method: 'POST', url: `${WORKBUDDY_POOL_PATH}?region=cn&action=test` })
+        expect((await test()).status).toBe(200)
+        expect(probe).toHaveBeenCalledTimes(1)
+        await guard.limit('free', 'other', Date.now() + 60_000, 'chat')
+        expect((await test()).status).toBe(200)
+        expect(probe).toHaveBeenCalledTimes(1)
+        expect((await readPoolProbes('cn'))[id]?.outcome).toBe('ok')
+      } finally {
+        credits.mockRestore()
+        probe.mockRestore()
+        spy.mockRestore()
+      }
+    })
+
+    it('CN cascade: blocks the saved fallback, but does not freeze another model or region', async () => {
+      const authFile = await writeAuthFixture(root)
+      const [id] = await discoverAccountIds(authFile)
+      const spy = vi.spyOn(Shim, 'createWorkBuddyShim')
+      try {
+        const pool = { enabled: true, memberAccountIds: [id] }
+        await mount({ authFile, regions: { cn: { enabled: true, pool }, global: { enabled: true, pool } } })
+        const cn = spy.mock.calls[0]![0]
+        expect(cn.cascadeGuard?.()).toBeDefined()
+        expect(spy.mock.calls[1]![0].cascadeGuard?.()).toBeUndefined()
+        const reset = Date.now() + 90_000
+        await writePoolProbes('cn', { [id!]: {
+          outcome: 'rate-limited', atMs: Date.now(), retryAtMs: reset, modelId: 'model-a', message: '{"code":6004}',
+        } })
+        expect(await cn.prepareAccount!(undefined, 'model-a')).toBe(reset)
+        expect(await cn.prepareAccount!(undefined, 'model-b')).toBeUndefined()
+        expect(await cn.failoverAccount!([], 'model-a')).toBeUndefined()
+        expect(await cn.failoverAccount!([], 'model-b')).toBeDefined()
+        pool.enabled = false
+        expect(cn.cascadeGuard?.()).toBeUndefined()
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
     it('reconciles depleted members before a request without opening a status card, sharing concurrent reads', async () => {
       const authFile = await writeAuthFixture(root)
       await writeSecondAuthFixture(root)
@@ -1993,11 +2047,11 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     const host = stripLiterals(await sourceOf('index.ts'))
     const shim = stripLiterals(await sourceOf('shim.ts'))
 
-    expect(shim, 'the shim never asks who should serve').toContain('prepareAccount?.(controller.signal)')
+    expect(shim, 'the shim never asks who should serve').toContain('prepareAccount?.(controller.signal, requestModelId)')
     // Asked BEFORE the credential is resolved: that ordering is what keeps token
     // refresh in one place instead of on the routing path.
     expect(
-      shim.indexOf('await prepareAccount?.(controller.signal)'),
+      shim.indexOf('await prepareAccount?.(controller.signal, requestModelId)'),
       'the pool is asked after the credential was already resolved',
     ).toBeLessThan(shim.indexOf('await store.resolve()'))
 
@@ -2021,8 +2075,13 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     // The request path must not fetch credits per member: that is a network call
     // on the hot path, and one page of chat would become N extra requests.
     expect(selection, 'the request path fetches credits').not.toContain('client.fetchCredits')
+    const from = host.indexOf('async function chatCandidates(')
+    expect(from).toBeGreaterThan(-1)
+    const candidates = host.slice(from, host.indexOf('\n  }', host.indexOf('> {', from)))
+    expect(candidates).toContain('localPoolMembers(region)')
+    expect(candidates).not.toContain('poolMembersOf')
     expect(selection, 'routing does not use the local-only member builder')
-      .toContain('localPoolMembers')
+      .toContain('chatCandidates(region, modelId)')
     // The FAILOVER path is on the request path too — worse, it runs while the
     // user is already waiting on a request that just failed. It used the
     // credits-fetching `poolMembersOf`, so one failed chat turned into N extra
@@ -2035,7 +2094,7 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     expect(failover, 'the failover path fetches credits per member')
       .not.toContain('poolMembersOf')
     expect(failover, 'failover does not use the local-only member builder')
-      .toContain('localPoolMembers')
+      .toContain('chatCandidates(region, modelId)')
     // And the card must report the same decision the router makes, or the panel
     // and the traffic disagree.
     expect(host, 'the card does not share the routing decision')
@@ -2465,7 +2524,7 @@ describe('request recovery regression boundaries', () => {
       })
       const options = shim.mock.calls[0]![0]
       phase = 'recovery'
-      pending = options.prepareAccount!()
+      pending = options.prepareAccount!().then(() => undefined)
       await waitFor(async () => release !== undefined, 'older recovery read')
       // Ensure the newer reading is temporally distinct, including coarse clocks.
       await new Promise(resolve => setTimeout(resolve, 10))

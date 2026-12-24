@@ -5,6 +5,7 @@ import type { WorkBuddyCredential, WorkBuddyCredentialStore } from '../src/auth.
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyShim } from '../src/shim.ts'
+import { captureWorkBuddyCredits, recordWorkBuddyCooldown, workBuddyCreditRequestId } from '../src/turn-credit-capture.ts'
 
 let shim: WorkBuddyShim | undefined
 afterEach(async () => {
@@ -45,6 +46,27 @@ async function collect(stream: AsyncIterable<StreamChunk>): Promise<StreamChunk[
   for await (const chunk of stream) chunks.push(chunk)
   return chunks
 }
+
+it('recovers only missing local cooldown facts, scoped to the originating stream', async () => {
+  const bothStarted = Promise.withResolvers<void>()
+  let count = 0
+  const run = (ms: number, message = '[wb-cn-cooldown]', native = {}) => collect(captureWorkBuddyCredits(async function* () {
+    const id = workBuddyCreditRequestId()
+    recordWorkBuddyCooldown(id, ms)
+    if (++count === 2) bothStarted.resolve()
+    await bothStarted.promise
+    yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message, ...native } } }
+  }, false))
+  const [a, b] = await Promise.all([run(300_000), run(600_000)])
+  for (const [events, delay] of [[a, 300_000], [b, 600_000]] as const) {
+    expect(events[0]).toMatchObject({ reason: { failure: { status: 429, providerRetryAfterMs: delay } } })
+  }
+  const other = await run(30_000, 'model busy')
+  expect(other[0]).not.toHaveProperty('reason.failure.providerRetryAfterMs')
+  expect(other[0]).not.toHaveProperty('reason.failure.status')
+  const native = await run(30_000, undefined, { status: 429, providerRetryAfterMs: 120_000 })
+  expect(native[0]).toHaveProperty('reason.failure.providerRetryAfterMs', 120_000)
+})
 
 it('returns settled credits to the originating model request when two streams overlap', async () => {
   const catalog = new WorkBuddyCatalog()

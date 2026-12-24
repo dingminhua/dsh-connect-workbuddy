@@ -18,6 +18,7 @@
   "exclude": [
     "src/client",
     "tests/pool-render-helpers.tsx",
+    "tests/cascade-ui.spec.tsx",
     "tests/settings-jump.spec.tsx",
     "tests/pool-render.spec.tsx",
     "tests/account-tools-placement.spec.tsx",
