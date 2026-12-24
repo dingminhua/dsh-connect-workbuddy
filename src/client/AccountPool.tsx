@@ -990,10 +990,11 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
             } else if (row.status === 'skipped') {
               // Read-only or upstream-unsupported account: neutral wording,
               // nothing is wrong with the account itself.
-              const skipped = t('row.poolLogCheckinSkipped', {
-                accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
-              })
-              appendLog(row.message === undefined || row.message === '' ? skipped : `${skipped}：${row.message}`, 'info')
+              appendLog(row.message === undefined || row.message === ''
+                ? t('row.poolLogCheckinSkipped', {
+                    accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
+                  })
+                : row.message, 'info')
             } else {
               appendLog(t('row.poolLogCheckinFailed', {
                 accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,

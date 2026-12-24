@@ -36,7 +36,7 @@ export interface WorkBuddyPoolCheckinRow {
   streakDays?: number
   /** The upstream's own words on failure, redacted by the caller. */
   message?: string
-  reason?: 'read-only'
+  reason?: 'read-only' | 'unsupported'
 }
 
 /** One account's test outcome. */
@@ -159,7 +159,7 @@ async function checkinOne(
       // enterpriseId is only a hint: personal accounts can carry a stale or
       // upstream-assigned value. The activity status is authoritative (#504).
       if (credential.enterpriseId !== undefined && credential.enterpriseId !== '') {
-        return { ...base, status: 'skipped', message: 'enterprise accounts have no daily check-in' }
+        return { ...base, status: 'skipped', message: 'enterprise accounts have no daily check-in', reason: 'unsupported' }
       }
       return { ...base, status: 'failed', message: 'check-in activity is not active' }
     }

@@ -61,8 +61,9 @@ jobs:
   # The pi-ai generation matrix.
   #
   # WHY THE MAIN JOB IS NOT ENOUGH. `pnpm-workspace.yaml` pins the pi-ai that
-  # the workspace installs, and since 5.23.0 that pin is 1.3.0 — the version the
-  # current host bundles. A single pin can only ever exercise ONE generation,
+  # the workspace installs. The main baseline is DSH 0.4.0-alpha.1 with pi-ai
+  # 1.11.0; this matrix deliberately keeps 1.1/1.3 to exercise the other
+  # dispositions. A single pin can only ever exercise ONE generation,
   # and this plugin's behaviour around thinking blocks depends on which
   # generation is loaded:
   #
@@ -93,7 +94,7 @@ jobs:
   # level assertion against a REAL 1.x api catches it.
   #
   # Verified to bite: with the modern-branch fix reverted, the 1.x legs fail 4
-  # body tests while the main job (which the workspace pin puts on 1.3.0 today)
+  # body tests while the matrix's 1.3.0 leg
   # stays green; with the disposition probe inverted, the 1.3.0 leg fails the 5
   # premise tests.
   #
@@ -108,7 +109,7 @@ jobs:
   # (`flattened`), i.e. the generation the plugin's repair was written for.
   # Dropping it would leave the repair's own regression protection unexercised.
   # Both are inside the declared peer range and both can coexist with the
-  # 0.2.2 `dsh-llm-pi-ai` (its `^1.3.0` dependency is overridden here on
+  # 0.3/0.4 `dsh-llm-pi-ai` lines (their pi-ai dependency is overridden here on
   # purpose — `providers/all` exports `getAllBuiltinModels` in both, which is
   # the only symbol that package imports from it at load time).
   test-pi-ai-next:

@@ -429,6 +429,8 @@ describe('outcomeOfFailure', () => {
 
   it('classifies 11158 as model-tier instead of a credential failure', () => {
     expect(outcomeOfFailure(400, '{"code":11158,"msg":"model not included"}')).toBe('model-tier')
+    expect(outcomeOfFailure(401, '{"code":11158,"msg":"model not included"}')).toBe('model-tier')
+    expect(outcomeOfFailure(403, '{"code":11158,"msg":"model not included"}')).toBe('model-tier')
   })
 })
 

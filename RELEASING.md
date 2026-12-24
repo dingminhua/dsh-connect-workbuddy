@@ -100,7 +100,7 @@ git -C ../deepseek-harness tag -l 'dsh-v0.5.*'
 - [ ] `devDependencies` 的 `dsh-*` 与 `peerDependencies` **逐条相等**（同一个用例会强制这一点）
 - [ ] `pnpm-workspace.yaml` 的 `overrides` 整块指向同一条宿主线，**没有逐包挑版本**残留
 - [ ] 上界仍是 `<0.5.0-0`；0.3.0-rc.1 与 0.4.0-alpha.1 已在真机复核（alpha.1：gate、真实 Loader、Web 设置/模型页、pi-ai 1.11；完整测试在 0.4.0-alpha.1 开发基线全绿），下一线 0.5 未复核，不得只改数字
-- [ ] 上界带 `-0` 后缀（写成 `<0.4.0` 等于不挡：DSH 至今全部 tag 都是预发布，围栏会静默失效）
+- [ ] 上界带 `-0` 后缀（写成 `<0.5.0` 等于不挡：DSH 至今全部 tag 都是预发布，围栏会静默失效）
 - [ ] 宿主共享包（至少 `@deepseek-ai/schemastery`）不得出现在 `dependencies` / `optionalDependencies`；只保留 peer + devDependency，避免 profile 副本遮蔽宿主（#447）
 - [ ] 两条 README 的「受支持的宿主范围」表与 `package.json` 三者一致
 - [ ] 若本次放宽了上界，已在 `CHANGELOG.md` 说明**依据**（哪些包、如何复核），而不是只写「支持新版本」
