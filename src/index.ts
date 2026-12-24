@@ -4511,13 +4511,14 @@ export function apply(ctx: Context, config: Config): void {
         const state = stored === undefined || stored.day !== localDayKey(nowMs)
           ? emptyAutoCheckinState(localDayKey(nowMs))
           : stored
-        const all: GrowthTarget[] = (await poolMemberAccounts(region))
-          .filter(account => isRenewableCredentialOwner(account.credentialOwner ?? 'desktop'))
-          .map(account => ({
+        const accounts = await poolMemberAccounts(region)
+        const all: GrowthTarget[] = accounts.map(account => ({
           accountId: account.id,
           accountName: account.accountName,
         }))
-        const rows = await runGrowthBatch(cap, region, all)
+        const rows = await runGrowthBatch(cap, region, accounts
+          .filter(account => isRenewableCredentialOwner(account.credentialOwner ?? 'desktop'))
+          .map(account => ({ accountId: account.id, accountName: account.accountName })))
         // #378: a REDEEM that found no unlocked tier is `skipped`, not done —
         // the gateway's "today" is only counted after the activation tick, which
         // runs on its own timer and can land seconds after this one. Marking it
@@ -4526,6 +4527,18 @@ export function apply(ctx: Context, config: Config): void {
         // Activity's `skipped` means "already active today" — that IS achieved,
         // so it stays settled.
         const settledIds = settledGrowthIds(rows, cap)
+        // Manual batches must explain every checked account, including read-only
+        // ones; filtering them out silently made the button look broken (#501).
+        // Append after settling so a synthetic skip is never marked done today.
+        rows.push(...accounts
+          .filter(account => !isRenewableCredentialOwner(account.credentialOwner ?? 'desktop'))
+          .map(account => ({
+            accountId: account.id,
+            accountName: account.accountName,
+            status: 'skipped' as const,
+            message: 'desktop/import credential is read-only; run growth actions in the WorkBuddy app or use plugin OAuth',
+            reason: 'read-only' as const,
+          })))
         // The card still shows a stable "已兑换/已点亮 X/Y" count: fold only the
         // genuinely settled accounts, never a skipped redeem.
         const folded = foldGrowthAttempt(state, settledIds, all.length, nowMs)
@@ -4536,9 +4549,14 @@ export function apply(ctx: Context, config: Config): void {
         return rows.map(row => ({
           accountId: row.accountId,
           accountName: row.accountName,
-          status: row.status === 'done' ? 'claimed' : row.status === 'skipped' ? 'already' : 'failed',
+          status: row.status === 'done'
+            ? 'claimed'
+            : row.status === 'skipped' && row.reason === 'read-only'
+              ? 'skipped'
+              : row.status === 'skipped' ? 'already' : 'failed',
           ...row.credit === undefined ? {} : { credit: row.credit },
           ...row.message === undefined ? {} : { message: row.message },
+          ...row.reason === undefined ? {} : { reason: row.reason },
         }))
       },
       checkin: async region => {

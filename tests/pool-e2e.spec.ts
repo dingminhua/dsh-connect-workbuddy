@@ -683,6 +683,34 @@ describe('the mounted plugin: defects found by driving the real code (now fixed)
     expect(body).toContain('quotaRefreshOf(')
   })
 
+  it('shows a skipped row for manual growth batches under read-only credentials (#501)', async () => {
+    const authFile = await writeAuthFixture(root)
+    const accountId = await discoverAccountId(authFile)
+    await mount({
+      authFile,
+      regions: { cn: { enabled: true, pool: { enabled: true, memberAccountIds: [accountId] } } },
+    })
+    const { status, body } = await call(WORKBUDDY_POOL_PATH, {
+      method: 'POST',
+      url: `${WORKBUDDY_POOL_PATH}?region=cn&action=growth-redeem`,
+    })
+    expect(status).toBe(200)
+    expect(body['rows']).toEqual([expect.objectContaining({
+      accountId,
+      status: 'skipped',
+      message: expect.stringContaining('read-only'),
+      reason: 'read-only',
+    })])
+  })
+
+  it('keeps the read-only reason in the client growth skip log (#501)', async () => {
+    const source = await sourceOf('client/AccountPool.tsx')
+    const at = source.indexOf("row.status === 'skipped'")
+    expect(at).toBeGreaterThan(-1)
+    const block = source.slice(at, source.indexOf('} else {', at))
+    expect(block).toContain('row.message')
+  })
+
   it('skips single-model chat and speed probes for desktop credentials without any upstream request', async () => {
     const authFile = await writeAuthFixture(root)
     await mount({ authFile, regions: { cn: { enabled: true } } })

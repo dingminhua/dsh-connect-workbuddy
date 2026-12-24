@@ -87,6 +87,7 @@ describe('checkinAllAccounts', () => {
     ], deps)
 
     expect(rows.map(row => row.status)).toEqual(['skipped', 'skipped', 'claimed'])
+    expect(rows[0]?.reason).toBe('read-only')
     expect(deps.calls).toEqual(['status:a', 'claim:a'])
     expect(rows[0]?.message).toContain('read-only')
   })
@@ -110,21 +111,33 @@ describe('checkinAllAccounts', () => {
     expect(rows[0]?.streakDays).toBe(7)
   })
 
-  it('skips an enterprise account without spending a request on it (issue #124)', async () => {
-    // The enterprise gateway has no consumer check-in: it answers 10001 for
-    // every member. Spending two requests to learn a predictable refusal, and
-    // then showing it as a failure in a column that never applies, is worse
-    // than saying "not offered here".
+  it('does not pre-skip an enterprise hint when upstream says check-in is active (#504)', async () => {
+    // enterpriseId is not an authoritative capability flag: personal accounts
+    // can carry a stale or upstream-assigned value. Ask the activity status.
     const deps = runner()
     const rows = await checkinAllAccounts([
       { accountId: 'a', accountName: 'Alpha', credentialOwner: 'plugin' },
       { accountId: 'b', accountName: 'Beta', enterprise: true, credentialOwner: 'plugin' },
       { accountId: 'c', accountName: 'Gamma', credentialOwner: 'plugin' },
     ], deps)
-    expect(rows.map(row => row.status)).toEqual(['claimed', 'skipped', 'claimed'])
-    // Nothing was asked about b — not even its credential.
-    expect(deps.calls.filter(call => call.endsWith(':b'))).toEqual([])
-    expect(rows[1]?.message).toContain('enterprise')
+    expect(rows.map(row => row.status)).toEqual(['claimed', 'claimed', 'claimed'])
+    expect(deps.calls).toContain('status:b')
+    expect(deps.calls).toContain('claim:b')
+  })
+
+  it('reports enterprise unsupported only when the activity is inactive (#504)', async () => {
+    const enterprise = { ...credential('b'), enterpriseId: 'ent-1' }
+    const fetchStatus = vi.fn(async () => ({ active: false }) as never)
+    const deps = runner({
+      credentialFor: async () => enterprise,
+      fetchCheckinStatus: fetchStatus,
+    })
+    const rows = await checkinAllAccounts([
+      { accountId: 'b', accountName: 'Beta', enterprise: true, credentialOwner: 'plugin' },
+    ], deps)
+    expect(rows[0]?.status).toBe('skipped')
+    expect(rows[0]?.message).toContain('enterprise')
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
   })
 
   it('does not charge the batch gap for a skipped row', async () => {
@@ -132,7 +145,7 @@ describe('checkinAllAccounts', () => {
     let waits = 0
     const deps = { ...runner(), wait: async () => { waits += 1 } }
     await checkinAllAccounts([
-      { accountId: 'b', accountName: 'Beta', enterprise: true, credentialOwner: 'plugin' },
+      { accountId: 'b', accountName: 'Beta', credentialOwner: 'desktop' },
       { accountId: 'a', accountName: 'Alpha', credentialOwner: 'plugin' },
       { accountId: 'c', accountName: 'Gamma', credentialOwner: 'plugin' },
     ], deps)
@@ -225,14 +238,16 @@ describe('checkinAllAccounts', () => {
 describe('testAllAccounts', () => {
   it('never chats through desktop/import credentials and does not store the skip', async () => {
     const deps = runner()
+    const seen: string[] = []
     const rows = await testAllAccounts([
       { accountId: 'desktop-1', accountName: 'Desktop', credentialOwner: 'desktop' },
       { accountId: 'import-1', accountName: 'Import', credentialOwner: 'import' },
       { accountId: 'a', accountName: 'Plugin', credentialOwner: 'plugin' },
-    ], 'hy3', deps)
+    ], 'hy3', deps, row => seen.push(row.accountId))
 
     expect(rows.map(row => row.result.outcome)).toEqual(['skipped', 'skipped', 'ok'])
     expect(deps.calls).toEqual(['probe:a:hy3'])
+    expect(seen).toEqual(['desktop-1', 'import-1', 'a'])
     expect(rows[0]?.result.message).toContain('chat probe skipped')
     expect(probeUpdatesOf(rows)).not.toHaveProperty('desktop-1')
     expect(probeUpdatesOf(rows)).not.toHaveProperty('import-1')
