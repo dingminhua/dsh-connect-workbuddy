@@ -25,21 +25,24 @@ import { describe, expect, it } from 'vitest'
  * `@changfenhuang/dsh-genui` 四个组合包都因此**没有出现在实时组合里**
  * （`listConfigs` 共 203 条，其中无一条来自它们；同 profile 内 peer 全通过的包全部在场）。
  *
- * ## 为什么是 `<0.4.0-0` 而不是 `<0.4.0`
+ * ## 为什么是 `<0.5.0-0` 而不是 `<0.5.0`
  *
  * `0.3.0-rc.1` 已在真机上完成兼容复核（React 19 客户端、`SlotCore` 迁到
- * `/client`、`dsh-client-ui-settings-plugins` 停发、pi-ai 1.9 目录），所以这一版
- * 把上界从 `<0.3.0-0` 推到 `<0.4.0-0`：放行已验证的 0.3 线，继续挡住下一线。
+ * `/client`、`dsh-client-ui-settings-plugins` 停发、pi-ai 1.9 目录），`0.4.0-alpha.1`
+ * 已在官方 npm 宿主上实测（gate、真实 Loader、Web 设置/模型页、pi-ai 1.11），
+ * 所以这一版把上界从 `<0.4.0-0` 推到 `<0.5.0-0`：放行已验证的 0.4 线，继续挡住下一线。
  *
  * DSH 至今的 tag **全部是预发布**（`-alpha.N` / `-rc.N`），从未发过 GA。所以：
  *
- *   - `<0.4.0`   只挡 `0.4.0` GA —— 而 GA 永远不来 —— 上界**永不生效**，
- *                同时静默放行 `0.4.0-alpha.1` / `0.4.0-rc.1` 整条从未验证过的线。
+ *   - `<0.5.0`   只挡 `0.5.0` GA —— 而 GA 永远不来 —— 上界**永不生效**，
+ *                同时静默放行 `0.5.0-alpha.1` / `0.5.0-rc.1` 整条从未验证过的线。
  *                这正是今天这个缺陷的形状：**看起来是围栏，实际不挡任何东西。**
- *   - `<0.4.0-0` 显式挡掉 `0.4.0-0`（含）以上的一切预发布与 GA，围栏真的会响。
+ *   - `<0.5.0-0` 显式挡掉 `0.5.0-0`（含）以上的一切预发布与 GA，围栏真的会响。
  *
- * `-0` 是 semver 里"该版本线的最小可能预发布"，因此 `<0.4.0-0` 的意思是
- * 「0.4.0 线一个都不放」。这与同作者同架构的 `dsh-connect-trae` 2.3.0 的处置一致
+ * `-0` 是 semver 里"该版本线的最小可能预发布"，因此 `<0.5.0-0` 的意思是
+ * 「0.5.0 线一个都不放」。0.4.0-alpha.1 已在本机官方 npm 宿主上实测（gate、真实
+ * Loader、Web 设置/模型页），所以上界从 `<0.4.0-0` 推到 `<0.5.0-0`——放行已验证的
+ * 0.4 线，继续挡住下一线。这与同作者同架构的 `dsh-connect-trae` 2.3.0 的处置一致
  * （其 `docs/DSH_0.2.0_RC1_IMPACT_CHECK.md` §4 记录了同一处判断）。
  *
  * ## 这些用例为什么读文件而不是导入
@@ -70,7 +73,7 @@ function manifest(): {
  * 写成常量而不是就地拼字符串，是为了让「上界该是多少」这件事只有一个出处：
  * 改这里就等于改口径，而下面的用例会同时盯住声明与实际边界行为。
  */
-const UPPER_BOUND = '<0.4.0-0'
+const UPPER_BOUND = '<0.5.0-0'
 const LOWER_BOUND = '>=0.1.7-rc.1'
 
 /** 每个声明了 `dsh-*` peer 的包名与其范围。 */
@@ -230,9 +233,9 @@ describe('declared DSH host line', () => {
     }
   })
 
-  it('admits the verified 0.2 and 0.3 lines, including their GA releases', () => {
+  it('admits the verified 0.2, 0.3 and 0.4-alpha lines, including their GA releases', () => {
     // 回归本体：`0.2.0` 曾被 `<0.2.0` 挡在门外——「GA 放不进来」的悬崖。
-    // 现在上界推到了 `<0.4.0-0`，0.3 线也是声明内的支持范围（rc.1 已真机复核）。
+    // 现在上界推到了 `<0.5.0-0`，0.4.0-alpha.1 已真机复核，0.4 线随之进入声明范围。
     //
     // 关键：对**声明里的那条范围**求值，而不是对测试自己另写的字面量求值。
     // 否则清单与断言各自漂移也能全绿。
@@ -242,7 +245,7 @@ describe('declared DSH host line', () => {
     // 旧比较器判 true，才让这条错误夹具一直是绿的。它们现在归到下面的
     // 「已知预发布悬崖」用例里，作为应被记录的偏差。
     const declared = declaredRange()
-    for (const host of ['0.1.7-rc.1', '0.1.7-rc.2', '0.2.0', '0.2.1', '0.2.99', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0']) {
+    for (const host of ['0.1.7-rc.1', '0.1.7-rc.2', '0.2.0', '0.2.1', '0.2.99', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0']) {
       expect(
         satisfiesRange(host, declared, { includePrerelease: true }),
         `${host} in ${JSON.stringify(declared)} (DSH gate semantics)`,
@@ -251,7 +254,7 @@ describe('declared DSH host line', () => {
   })
 
   it('records the known 0.2.x-prerelease cliff rather than hiding it', () => {
-    // 已知偏差，**不是**通过项：现声明 `>=0.1.7-rc.1 <0.4.0-0` 在 npm semver
+    // 已知偏差，**不是**通过项：现声明 `>=0.1.7-rc.1 <0.5.0-0` 在 npm semver
     // 下**不**放行 `0.2.1-rc.1` 这类序号 > 0.2.0 的预发布（元组上没有预发布
     // 比较符）。这条用例把这个事实**钉成期望值**，于是：
     //   - 若有人把范围改对（例如逐补丁追加 rc 窗口），这条会变红，提醒同步
@@ -269,23 +272,25 @@ describe('declared DSH host line', () => {
     // 闸门确实校验，只是用 `includePrerelease` 放过。本用例钉的「裸 semver 判
     // false」始终成立，错的只是对**为什么没被拦**的归因，现已按实测订正。
     //
-    // 范围本身仍不改：`includePrerelease` 会放行 0.2.x/0.3.x 的 rc，而
-    // `<0.4.0-0` 挡住下一线（见下一条用例）。
+    // 范围本身仍不改：`includePrerelease` 会放行 0.2.x/0.3.x/0.4.x 的预发布，而
+    // `<0.5.0-0` 挡住下一线（见下一条用例）。
     const declared = declaredRange()
     expect(satisfiesRange('0.2.1-rc.1', declared)).toBe(false)
     expect(satisfiesRange('0.2.0-rc.1', declared)).toBe(false)
     // 0.3 线同样受预发布悬崖影响：裸 semver 判 false，宿主闸门判 true。
     expect(satisfiesRange('0.3.0-rc.1', declared)).toBe(false)
+    // 0.4 线同样受预发布悬崖影响：裸 semver 判 false，宿主闸门判 true。
+    expect(satisfiesRange('0.4.0-alpha.1', declared)).toBe(false)
     // GA 是被放行的 —— 这正是「等 GA」策略成立的前提。
     expect(satisfiesRange('0.2.1', declared)).toBe(true)
     expect(satisfiesRange('0.3.0', declared)).toBe(true)
   })
 
   it('the upper bound actually stops the next line, prereleases included', () => {
-    // 这条是 `<0.4.0-0` 与 `<0.4.0` 的唯一区别，也是每次放宽上界后最重要的一条：
+    // 这条是 `<0.5.0-0` 与 `<0.5.0` 的唯一区别，也是每次放宽上界后最重要的一条：
     // DSH 至今的 tag 全部是预发布，所以「只挡 GA」的上界等于不挡。
     const declared = declaredRange()
-    for (const host of ['0.4.0-0', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0', '0.5.0-rc.1']) {
+    for (const host of ['0.5.0-0', '0.5.0-alpha.1', '0.5.0-rc.1', '0.5.0', '0.6.0-rc.1']) {
       expect(
         satisfiesRange(host, declared, { includePrerelease: true }),
         `${host} must be blocked by ${JSON.stringify(declared)}`,
@@ -294,6 +299,10 @@ describe('declared DSH host line', () => {
     // 0.3 线已经过复核，必须放行（rc 按宿主闸门的 includePrerelease 口径）。
     expect(satisfiesRange('0.3.0-rc.1', declared, { includePrerelease: true })).toBe(true)
     expect(satisfiesRange('0.3.0', declared, { includePrerelease: true })).toBe(true)
+    // 0.4.0-alpha.1 已在官方 npm 宿主上实测，整条 0.4 线随之进入声明范围。
+    expect(satisfiesRange('0.4.0-alpha.1', declared, { includePrerelease: true })).toBe(true)
+    expect(satisfiesRange('0.4.0-rc.1', declared, { includePrerelease: true })).toBe(true)
+    expect(satisfiesRange('0.4.0', declared, { includePrerelease: true })).toBe(true)
   })
 
   it('still refuses hosts older than the declared baseline', () => {
@@ -352,7 +361,7 @@ describe('engines.dsh declares the host line for markets that read it', () => {
    * 为什么单独声明 engines.dsh：
    *
    * 宿主闸门与市场（dsh-market）对 engines.dsh 用 includePrerelease 求值，并在它
-   * 存在时**只**看它、忽略 dsh-* peer。只在 peer 里写 `>=0.1.7-rc.1 <0.4.0-0`
+   * 存在时**只**看它、忽略 dsh-* peer。只在 peer 里写 `>=0.1.7-rc.1 <0.5.0-0`
    * 时，默认 semver（不开 includePrerelease）会判 `0.3.0-rc.1` 不兼容，因为
    * 预发布版本仅在同一 major.minor.patch 元组上有预发布比较符时才被放行——
    * 这正是一些市场把本插件判成“不兼容”、进而从发现列表里移除它的原因。
@@ -364,20 +373,22 @@ describe('engines.dsh declares the host line for markets that read it', () => {
     expect(manifest().engines?.dsh).toBe(`${LOWER_BOUND} ${UPPER_BOUND}`)
   })
 
-  it('admits the verified 0.3 prerelease line via engines.dsh under both semver modes', () => {
+  it('admits the verified 0.3 and 0.4-alpha prerelease lines via engines.dsh under both semver modes', () => {
     const declared = manifest().engines?.dsh
     if (declared === undefined) throw new Error('engines.dsh must be declared')
-    // 宿主/市场口径：includePrerelease 放行 0.3.0-rc.1。
+    // 宿主/市场口径：includePrerelease 放行 0.3.0-rc.1 与 0.4.0-alpha.1。
     expect(satisfiesRange('0.3.0-rc.1', declared, { includePrerelease: true })).toBe(true)
+    expect(satisfiesRange('0.4.0-alpha.1', declared, { includePrerelease: true })).toBe(true)
     // 裸 semver 对这条范围判 false 是已知事实（预发布悬崖），这里记录它，
     // 避免有人误以为“加了 engines.dsh 默认 semver 就会放行”。
     expect(satisfiesRange('0.3.0-rc.1', declared)).toBe(false)
+    expect(satisfiesRange('0.4.0-alpha.1', declared)).toBe(false)
   })
 
-  it('still blocks the unverified 0.4 line via engines.dsh', () => {
+  it('still blocks the unverified 0.5 line via engines.dsh', () => {
     const declared = manifest().engines?.dsh
     if (declared === undefined) throw new Error('engines.dsh must be declared')
-    for (const host of ['0.4.0-0', '0.4.0-rc.1', '0.4.0']) {
+    for (const host of ['0.5.0-0', '0.5.0-alpha.1', '0.5.0-rc.1', '0.5.0', '0.6.0-0']) {
       expect(
         satisfiesRange(host, declared, { includePrerelease: true }),
         `${host} must be blocked by ${JSON.stringify(declared)}`,

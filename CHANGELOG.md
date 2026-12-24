@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- 支持 DeepSeek Harness `0.4.0-alpha.1`：官方 npm 宿主闸门放行，隔离 profile 安装与真实 Loader 启动通过，Web 设置页（WorkBuddy 与 Command Code 提供方卡）与 Models 页正常渲染；开发/测试基线整体升到 alpha.1（cordis 4.2.2-alpha.3、schemastery 3.20.2-alpha.3、pi-ai 1.11.0）。peer 上界从 `<0.4.0-0` 推到 `<0.5.0-0`，0.3.0 线继续保留；0.4 其余版本与 0.5 线未逐版实测，0.5.0-0 起仍被范围拒绝。详见 [docs/DSH-0.4.0-ALPHA1-FOLLOWUP.md](docs/DSH-0.4.0-ALPHA1-FOLLOWUP.md)。
+
 ## 5.43.1 (2026-12-22)
 
 ### Fixes
