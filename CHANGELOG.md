@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## 5.43.2 (2026-12-24)
 
 ### Features
 
 - 支持 DeepSeek Harness `0.4.0-alpha.1`：官方 npm 宿主闸门放行，隔离 profile 安装与真实 Loader 启动通过，Web 设置页（WorkBuddy 与 Command Code 提供方卡）与 Models 页正常渲染；开发/测试基线整体升到 alpha.1（cordis 4.2.2-alpha.3、schemastery 3.20.2-alpha.3、pi-ai 1.11.0）。peer 上界从 `<0.4.0-0` 推到 `<0.5.0-0`，0.3.0 线继续保留；0.4 其余版本与 0.5 线未逐版实测，0.5.0-0 起仍被范围拒绝。详见 [docs/DSH-0.4.0-ALPHA1-FOLLOWUP.md](docs/DSH-0.4.0-ALPHA1-FOLLOWUP.md)。
+
+### Fixes
+
+- 只读凭据的批量测试、成长与签到不再静默：skipped 行会流式返回并显示 Host 原因，成长手动批次保留只读账号行且不会误标今日完成；签到能力改为以上游活动状态为权威，enterpriseId 为提示字段，不再提前判死个人账号（#501、#504 / PR #508）。
+- 上游业务码 `11158` 归类为模型套餐限制而非 API 密钥失效：probe 与聊天显示可操作文案，不触发换号、不记录账号失败、不冷却或排除账号；HTTP 400/401/403 与 requestId 假阳性均有回归覆盖（#503 / PR #509、PR #513）。
+- billion-context 等本地字节闸拒绝不再泛称 WorkBuddy 上游参数错误：明确请求未到达上游并给出 `imageRequestBudgetMiB: 5` 或新开会话建议，同时保留宿主救援标记；只有明确本地证据才使用强归因，通用上游 byte-limit 不会被误报（#498 / PR #510、PR #512）。
+- 自动签到不再按 enterprise 字段预过滤个人账号；上游确认不支持后才记入当日 unsupported 集合，避免真企业账号每 30 秒空转。checkin skipped 日志优先显示 Host 原因，不再叠加“企业账号”前缀（PR #513）。
 
 ## 5.43.1 (2026-12-22)
 
