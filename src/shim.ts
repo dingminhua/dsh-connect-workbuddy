@@ -43,6 +43,7 @@ import {
   isConversationIdGateBody,
   isContextTooLongBody,
   isBodyOversizeRefusal,
+  isLocalBodyOversizeRefusal,
   BODY_OVERSIZE_MARKER,
   isToolSchemaRejectBody,
   toolSchemaRejectAdvice,
@@ -2390,7 +2391,8 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         : rawShortfall
       const why = shortfall === undefined ? '' : `：${shortfall.message}`
       const transientPoolFailure = shortfall?.transient === true && result.kind === 'hard_credit'
-      const localOversize = isBodyOversizeRefusal(result.message)
+      const localOversize = isLocalBodyOversizeRefusal(result.message)
+      const bodyOversize = isBodyOversizeRefusal(result.message)
       const responseKind = transientPoolFailure ? 'server' : result.kind
       const responseStatus = transientPoolFailure ? 502 : KIND_STATUS[result.kind]
       const failureHeadline = transientPoolFailure
@@ -2710,7 +2712,6 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       // The upstream's own sentence is still the receipt right after it (see
       // `receipt` above), so nothing is rewritten or disguised: the marker is an
       // ADDITIONAL clause, and the real cause stays readable.
-      const bodyOversize = localOversize
       const overflow = isContextTooLongBody(result.message)
         ? `${CONTEXT_OVERFLOW_MARKER}。`
         : bodyOversize
