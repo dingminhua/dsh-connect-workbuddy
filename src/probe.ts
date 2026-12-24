@@ -449,6 +449,7 @@ export function cooldownOf(input: {
 export function outcomeOfFailure(status: number, body: string): WorkBuddyProbeOutcome {
   if (status === 401 || status === 403) {
     const kind = classifyUpstreamError(status, body)
+    if (kind === 'model_tier') return 'model-tier'
     if (kind === 'policy_reject') return 'policy-rejected'
     if (kind === 'account_restricted') return 'account-restricted'
     // ISSUE #305: `session_dead` (business JSON carrying 12153 /

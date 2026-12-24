@@ -125,9 +125,11 @@ export interface AutoCheckinState {
    * while leaving the successful accounts alone.
    */
   doneAccountIds: readonly string[]
+  /** Accounts upstream explicitly marked unsupported today; not pending. */
+  unsupportedAccountIds?: readonly string[]
   /**
-   * How many accounts were IN SCOPE on the last tick (members minus enterprise
-   * members).
+   * How many accounts were IN SCOPE on the last tick (members minus
+   * upstream-confirmed unsupported accounts).
    *
    * Recorded HERE rather than recomputed by the card, because the card's poll
    * cannot afford to enumerate the credential store, and because membership can
@@ -151,7 +153,7 @@ export interface AutoCheckinState {
 
 /** A state for a day with nothing done yet. */
 export function emptyAutoCheckinState(day: string): AutoCheckinState {
-  return { day, doneAccountIds: [], scopeSize: 0, failures: 0 }
+  return { day, doneAccountIds: [], unsupportedAccountIds: [], scopeSize: 0, failures: 0 }
 }
 
 /**
@@ -172,6 +174,8 @@ export function foldAttempt(
   scopeSize: number = previous.scopeSize,
 ): AutoCheckinState {
   const done = new Set(previous.doneAccountIds)
+  const unsupported = new Set(previous.unsupportedAccountIds ?? [])
+  let newlyUnsupported = 0
   let progressed = false
   const failures: string[] = []
   for (const row of rows) {
@@ -182,17 +186,21 @@ export function foldAttempt(
       }
       continue
     }
-    // `skipped` is not a failure: an enterprise member has no consumer check-in,
-    // so it will never succeed and must not keep the backoff spinning. It is
-    // also not "done" — it is simply out of scope, and leaving it out of both
-    // sets keeps the card's "N of M" honest.
+    // `skipped` is not a failure. An upstream-confirmed unsupported account is
+    // remembered separately so it does not keep the 30s pending loop alive;
+    // read-only skips are already filtered before this batch.
+    if (row.status === 'skipped' && row.reason === 'unsupported' && !unsupported.has(row.accountId)) {
+      unsupported.add(row.accountId)
+      newlyUnsupported += 1
+    }
     if (row.status === 'failed') failures.push(row.message ?? row.accountId)
   }
   const nextFailures = progressed ? 0 : previous.failures + (failures.length > 0 ? 1 : 0)
   return {
     day: previous.day,
     doneAccountIds: [...done],
-    scopeSize,
+    unsupportedAccountIds: [...unsupported],
+    scopeSize: Math.max(0, scopeSize - newlyUnsupported),
     failures: nextFailures,
     lastAttemptAtMs: nowMs,
     ...failures.length === 0 ? {} : { lastError: failures[0] },
@@ -310,17 +318,17 @@ export function checkinReadingFresh(atMs: number, nowMs: number, ttlMs: number):
 /**
  * The accounts an attempt should address, in the pool's own order.
  *
- * Only members that are not already done. Enterprise members are dropped HERE
- * rather than left to the batch runner: the runner would report them `skipped`
- * on every attempt, and while that is harmless it also means every tick would
- * look like it had work to do. Filtering up front keeps "pending" meaningful.
+ * Only members that are not already done or upstream-confirmed unsupported.
+ * `enterprise` is only a hint: the batch asks the activity status first, then
+ * remembers a confirmed unsupported result so it does not loop every 30s.
  */
 export function pendingTargets<T extends { accountId: string, enterprise?: boolean, credentialOwner?: WorkBuddyCredentialOwner }>(
   targets: readonly T[],
   state: AutoCheckinState,
 ): T[] {
   const done = new Set(state.doneAccountIds)
-  return targets.filter(target => target.enterprise !== true
-    && !done.has(target.accountId)
+  const unsupported = new Set(state.unsupportedAccountIds ?? [])
+  return targets.filter(target => !done.has(target.accountId)
+    && !unsupported.has(target.accountId)
     && (target.credentialOwner === undefined || isRenewableCredentialOwner(target.credentialOwner)))
 }

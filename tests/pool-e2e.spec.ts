@@ -711,6 +711,15 @@ describe('the mounted plugin: defects found by driving the real code (now fixed)
     expect(block).toContain('row.message')
   })
 
+  it('shows the host check-in skip reason without an enterprise prefix (#504)', async () => {
+    const source = await sourceOf('client/AccountPool.tsx')
+    const actionAt = source.indexOf("} else if (action === 'checkin')")
+    const at = source.indexOf("row.status === 'skipped'", actionAt)
+    const block = source.slice(at, source.indexOf('} else {', at))
+    expect(block).toContain(': row.message')
+    expect(block).not.toContain('`${skipped}：${row.message}`')
+  })
+
   it('skips single-model chat and speed probes for desktop credentials without any upstream request', async () => {
     const authFile = await writeAuthFixture(root)
     await mount({ authFile, regions: { cn: { enabled: true } } })
