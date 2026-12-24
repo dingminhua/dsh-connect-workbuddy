@@ -82,6 +82,8 @@ interface PoolLogEntry {
 /** The preferences the card edits as a draft. */
 export interface PoolPreferences {
   enabled: boolean
+  cascadeGuard: boolean
+  autoWaitForReset: boolean
   targetModelId: string
   /**
    * Tokens each test probe sends; `0` means the host's measured default.
@@ -422,6 +424,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
 
   const saved: PoolPreferences = {
     enabled: pool?.enabled ?? false,
+    cascadeGuard: pool?.cascadeGuard !== false,
+    autoWaitForReset: pool?.autoWaitForReset === true,
     // Read the RAW stored preference from the settings scope, not the Host's
     // resolved `pool.targetModelId`.
     //
@@ -497,6 +501,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
   const poolRunning = saved.enabled
   const dirty = draftRegion === region && draft !== null && (
     draft.enabled !== saved.enabled
+    || draft.cascadeGuard !== saved.cascadeGuard
+    || draft.autoWaitForReset !== saved.autoWaitForReset
     || draft.targetModelId !== saved.targetModelId
     || draft.probeInputTokens !== saved.probeInputTokens
     // By content, key-sorted: a re-picked model is a change, and so is a
@@ -1729,6 +1735,30 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
         ),
         h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolGrowthActivityHint')),
       ),
+      // Keep the saved choices editable even while inactive, so a user can
+      // configure the pool and its cooldown policy in a single Save.
+      region === 'cn' ? ([
+        ['cascadeGuard', 'row.poolCascadeGuard', 'row.poolCascadeGuardHint'],
+        ['autoWaitForReset', 'row.poolAutoWaitForReset', 'row.poolAutoWaitForResetHint'],
+      ] as const).flatMap(([field, label, hint]) => [
+        h('div', { className: 'dsm-workbuddy-pool-switchrow', key: field },
+          h('label', { className: 'sw' },
+            h('input', {
+              type: 'checkbox',
+              'aria-label': t(label),
+              checked: active[field],
+              disabled: !canEditPool || saving,
+              onChange: (event: { currentTarget: { checked: boolean } }) => {
+                const next = event.currentTarget.checked
+                editDraft(current => ({ ...current, [field]: next }))
+              },
+            }),
+            h('span', { className: 'sw-track' }),
+          ),
+          h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t(label)),
+        ),
+        h('p', { className: 'dsm-workbuddy-pool-note', key: hint }, t(hint)),
+      ]) : null,
     ),
 
     // "In use" and "in the pool" are orthogonal, and the row cannot say both

@@ -435,6 +435,26 @@ describe('shim DSML recovery', () => {
     expect(visibleText(body)).toContain(unrecoverableBlock())
   })
 
+  it('does not turn a markup-only recovery 6004 into another account attempt', async () => {
+    let sent = 0
+    let limited = 0
+    let switched = 0
+    shim = createWorkBuddyShim({
+      store, catalog: new WorkBuddyCatalog(),
+      client: { chatStream: async () => ++sent === 1
+        ? { ok: true, response: streamOf([contentFrame(unrecoverableBlock()), contentFrame('', 'stop'), 'data: [DONE]\n\n']) }
+        : { ok: false, status: 429, kind: 'soft_rate', message: '{"code":6004}' } },
+      cascadeGuard: () => ({
+        check: async () => undefined, enter: async () => ({}), finish: async () => {},
+        limit: async () => { limited++; return Date.now() + 300_000 },
+      }),
+      failoverAccount: async () => { switched++; return undefined },
+    })
+    await shim.ready
+    expect(visibleText(await post(shim, bodyWithTools()))).toContain(MARK)
+    expect({ sent, limited, switched }).toEqual({ sent: 2, limited: 1, switched: 0 })
+  })
+
   it('shows the original text when the retry cannot start', async () => {
     shim = makeShim((_body, call) => call === 1
       ? { ok: true, response: streamOf([contentFrame(unrecoverableBlock()), contentFrame('', 'stop'), 'data: [DONE]\n\n']) }

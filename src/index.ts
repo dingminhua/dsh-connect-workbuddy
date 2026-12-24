@@ -152,6 +152,9 @@ import type {
 } from './cli-bridge/services.ts'
 import { recordBodyReport, type WorkBuddyBodyReportHandle, type WorkBuddyUsageCounts } from './body-report.ts'
 import { cooldownOf, outcomeOfFailure, parseUpstreamResetAt, probeModel, redactUpstreamText, resolveProbeInputTokens } from './probe.ts'
+import { createCascadeGuard } from './cascade-guard.ts'
+import { chatPoolView, rateResetAt } from './cascade-policy.ts'
+import { registerCascadeWait } from './cascade-wait.ts'
 import { measureTps } from './tps.ts'
 import type { UpstreamErrorKind, WorkBuddyCatalogRead } from './upstream.ts'
 import {
@@ -207,7 +210,7 @@ import type { GrowthCapability } from './growth-state-store.ts'
 import { createFileRosterSeenStore } from './roster-seen-store.ts'
 import type { RosterSeenStore } from './roster-seen-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { WorkBuddyUpstreamClient, APP_VERSION, knownRegionOf, regionOf, growthHostOf, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
+import { WorkBuddyUpstreamClient, APP_VERSION, businessCodeOf, knownRegionOf, regionOf, growthHostOf, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
@@ -666,7 +669,7 @@ export interface WorkBuddyPoolPreferences {
    * Whether the pool is active for this region — which now means the
    * FAILOVER switch, not a credit ranking.
    *
-   * Opt-in: default false. While on, a chat request that fails upstream is
+   * Opt-in: default false. While on, an eligible failed chat request is
    * retried against the other usable members of this region's pool, in order,
    * until one serves it or none is left (see `src/shim.ts`). While off the
    * plugin behaves exactly as it did before the pool existed: the account the
@@ -682,6 +685,10 @@ export interface WorkBuddyPoolPreferences {
    * started ranking on every request; what never changes is the saved choice.)
    */
   enabled?: boolean
+  /** CN only: stop failover on confirmed 6004 and coordinate across sessions. */
+  cascadeGuard?: boolean
+  /** Opt in to one cancellable retry after a guarded cooldown (at most five hours). */
+  autoWaitForReset?: boolean
   /** Model id to test; `''` means auto-pick a free model from this region. */
   targetModelId?: string
   /**
@@ -1116,7 +1123,9 @@ const modelConfig = z.object({
  * one "Save" press overwrite results the timer had just written.
  */
 const poolConfig = z.object({
-  enabled: z.boolean().default(false).description('Whether this region\'s account pool is active (opt-in). While on, a failed chat request is retried against the other usable pool members before the error is reported.'),
+  enabled: z.boolean().default(false).description('Whether this region\'s account pool is active (opt-in). While on, an eligible failed chat request is retried against the other usable pool members before the error is reported.'),
+  cascadeGuard: z.boolean().default(true).description('CN pool: pause this model across sessions after a confirmed 6004 instead of replaying the request.'),
+  autoWaitForReset: z.boolean().default(false).description('CN cascade guard: wait up to 5 hours and retry once (opt-in).'),
   targetModelId: z.string().default('').description('Model id to test; empty means pick a zero-multiplier model from this region\'s catalog'),
   /**
    * Sizing of the test probe, as a token count the user picks from a fixed set.
@@ -2143,6 +2152,12 @@ export function apply(ctx: Context, config: Config): void {
   const settingsNs = settingsNamespaceOf(ctx)
 
   const stacks = {} as Record<WorkBuddyRegion, WorkBuddyRegionStack>
+  const cascade = createCascadeGuard({ warn: text => ctx.logger.warn(text) })
+  function guardFor(region: WorkBuddyRegion) {
+    if (region !== 'cn') return undefined
+    const pool = regionStateOf(current(), region).pool
+    return pool?.enabled && pool.cascadeGuard !== false ? cascade : undefined
+  }
   /**
    * Per-region credit accumulators (issue #320), HOISTED out of the loop below
    * so the usage route — built once, after the loop — can read every region's
@@ -2337,11 +2352,13 @@ export function apply(ctx: Context, config: Config): void {
       // renders "could not produce a useful summary", so this is the only route
       // the observation takes to a surface the user can see.
       reportRefusal: report => { recordRefusal(report) },
-      prepareAccount: async signal => {
+      cascadeGuard: () => guardFor(region),
+      cascadeRetryAt: async modelId => (await chatCandidates(region, modelId)).retryAt,
+      prepareAccount: async (signal, modelId) => {
         await refreshDepletedPoolCredits(region, signal)
-        if (!signal?.aborted) await applyPoolSelection(region, signal)
+        if (!signal?.aborted) return applyPoolSelection(region, signal, modelId)
       },
-      failoverAccount: triedAccountIds => failoverAccountFor(region, triedAccountIds),
+      failoverAccount: (tried, modelId) => failoverAccountFor(region, tried, modelId),
       // Asked only after a request has ALREADY failed and the pool found nowhere
       // to go, so the reply can say why instead of only that it tried. It runs at
       // most once per failed request — never on a request that succeeded.
@@ -2591,6 +2608,7 @@ export function apply(ctx: Context, config: Config): void {
 
   let current = () => config
   let invalidateCatalog = (): void => {}
+  registerCascadeWait(ctx, () => !!guardFor('cn') && regionStateOf(current(), 'cn').pool?.autoWaitForReset === true)
 
   /**
    * Issue #332: the plugin opt-in also points the host's `web.searchProvider`
@@ -4142,7 +4160,7 @@ export function apply(ctx: Context, config: Config): void {
       const quotaRefreshAtMs = await quotaRefreshOf(region, credential)
       const results = []
       for (const modelId of modelIds) {
-        results.push(await probeModel({
+        results.push(await guardedProbe(region, {
           client,
           credential,
           modelId,
@@ -4844,6 +4862,7 @@ export function apply(ctx: Context, config: Config): void {
   const failoverAccountFor = async (
     region: WorkBuddyRegion,
     triedAccountIds: readonly string[],
+    modelId?: string,
   ): Promise<WorkBuddyCredential | undefined> => {
     if (!poolPreferencesOf(current(), region).enabled) return undefined
     await ensurePoolCredits(region)
@@ -4856,7 +4875,7 @@ export function apply(ctx: Context, config: Config): void {
     // `tried` and skipped below. Passing it would protect an account this
     // request has just abandoned.
     const prefs = poolPreferencesOf(current(), region)
-    for (const row of rankPool(await localPoolMembers(region), Date.now(), prefs.orderAccountIds, undefined, prefs.creditFloor)) {
+    for (const row of rankPool((await chatCandidates(region, modelId)).members, Date.now(), prefs.orderAccountIds, undefined, prefs.creditFloor)) {
       // `excludedBy` carries the reason a measurement rules an account out.
       // Skipping on it is what makes "try until none is usable" mean usable
       // rather than merely "not yet tried": re-hitting an account the upstream
@@ -4992,6 +5011,38 @@ export function apply(ctx: Context, config: Config): void {
         ...account.credentialIssuedAtMs === undefined ? {} : { tokenIssuedAtMs: account.credentialIssuedAtMs },
       }
     })
+  }
+
+  /** Routing uses the actual outgoing model, not the UI's last probe target. */
+  async function chatCandidates(region: WorkBuddyRegion, modelId?: string): Promise<{
+    members: WorkBuddyPoolMember[], retryAt?: number
+  }> {
+    const members = await localPoolMembers(region)
+    const guard = modelId && guardFor(region)
+    if (!guard || !modelId) return { members }
+    const resets = await guard.accountResets(modelId, members.map(m => m.account.id))
+    return chatPoolView(members, modelId, resets, Date.now(), poolPreferencesOf(current(), region).creditFloor)
+  }
+
+  /** A test may extend its own clock, never the pool backoff. A skipped test is not a measurement. */
+  async function guardedProbe(
+    region: WorkBuddyRegion, input: Parameters<typeof probeModel>[0], stopped?: Set<string>,
+  ): ReturnType<typeof probeModel> {
+    const guard = guardFor(region)
+    const { modelId, credential } = input
+    if (!guard) return probeModel(input)
+    const id = workbuddyAccountId(credential)
+    if (stopped?.has(modelId) || !await guard.canProbe(modelId, id)) {
+      return { modelId, outcome: 'skipped', status: 0, message: '国内池冷却或等待对话恢复，已跳过本次测试。' }
+    }
+    const result = await probeModel(input)
+    if (result.outcome === 'rate-limited' && result.message && businessCodeOf(result.message) === 6004) {
+      stopped?.add(modelId)
+      const now = Date.now()
+      const retryAt = Math.max(result.retryAtMs ?? 0, parseUpstreamResetAt(result.message) ?? 0)
+      await guard.limit(modelId, id, retryAt > now ? retryAt : rateResetAt(result.message, undefined, now), 'probe')
+    }
+    return result
   }
 
   /** Merge fresh balance readings into memory and the shared pool file (#411). */
@@ -5192,7 +5243,7 @@ export function apply(ctx: Context, config: Config): void {
   const recordAccountFailure = async (
     region: WorkBuddyRegion,
     accountId: string,
-    failure: { status: number, kind: UpstreamErrorKind, message: string, modelId?: string },
+    failure: { status: number, kind: UpstreamErrorKind, message: string, modelId?: string, retryAtMs?: number },
   ): Promise<void> => {
     if (!poolPreferencesOf(current(), region).enabled) return
     if (failure.kind === 'client') return
@@ -5255,7 +5306,7 @@ export function apply(ctx: Context, config: Config): void {
     // request re-picking this account, short enough to heal quickly.
     const retryAtMs = transport
       ? Date.now() + TRANSPORT_COOLDOWN_MS
-      : cooled.retryAtMs
+      : failure.retryAtMs ?? cooled.retryAtMs
     const message = failure.message === '' ? '' : redactUpstreamText(failure.message)
     await writePoolProbes(region, {
       [accountId]: {
@@ -5295,7 +5346,7 @@ export function apply(ctx: Context, config: Config): void {
    * request still goes out (to the user's account when the pool is off, which is
    * the safe default).
    */
-  const applyPoolSelection = async (region: WorkBuddyRegion, signal?: AbortSignal): Promise<void> => {
+  const applyPoolSelection = async (region: WorkBuddyRegion, signal?: AbortSignal, modelId?: string): Promise<void | number> => {
     const store = stacks[region].store
     if (!poolPreferencesOf(current(), region).enabled) {
       store.setRotatedAccount(undefined)
@@ -5317,17 +5368,16 @@ export function apply(ctx: Context, config: Config): void {
       }
     }
     const prefs = poolPreferencesOf(current(), region)
+    const { members, retryAt } = await chatCandidates(region, modelId)
+    if (retryAt !== undefined) return retryAt
     const winner = rankPool(
-      await localPoolMembers(region),
+      members,
       Date.now(),
       prefs.orderAccountIds,
       incumbent,
       prefs.creditFloor,
     ).find(row => row.excludedBy === undefined)
-    // Nobody usable is NOT "no account": clearing the override hands the REQUEST
-    // to the saved selection, and the failure is then reported honestly instead of
-    // being masked by a pool with nothing better to offer. (The card does not
-    // present that fallback as healthy — see `servingAccountIsExcluded`.)
+    // Retain the legacy saved-selection fallback only outside known rate cooldowns.
     store.setRotatedAccount(winner?.account.id)
     if ((winner?.account.id ?? '') !== (incumbent ?? '')) {
       void writePoolRotation(region, winner?.account.id ?? '', Date.now())
@@ -5472,6 +5522,8 @@ export function apply(ctx: Context, config: Config): void {
     const probeInputTokens = pool?.probeInputTokens
     return {
       enabled: pool?.enabled === true,
+      cascadeGuard: region === 'cn' && pool?.cascadeGuard !== false,
+      autoWaitForReset: region === 'cn' && pool?.autoWaitForReset === true,
       targetModelId: pool?.targetModelId ?? '',
       // Passed through as a plain copy: the config value is a live cosmokit
       // reference on the 0.1.7 line, and handing that to a route would let a
@@ -5559,6 +5611,8 @@ export function apply(ctx: Context, config: Config): void {
    */
   function poolRunnerDeps(region: WorkBuddyRegion): WorkBuddyPoolRunnerDeps {
     const store = stacks[region].store
+    // Scope the stop to this batch. Tests never advance the chat backoff.
+    const stopped = new Set<string>()
     return {
       credentialFor: accountId => store.credentialForUse(accountId),
       fetchCheckinStatus: credential => client.fetchCheckinStatus(credential),
@@ -5585,14 +5639,14 @@ export function apply(ctx: Context, config: Config): void {
         const inputTokens = resolveProbeInputTokens(
           poolPreferencesOf(current(), region).probeInputTokens,
         )
-        return probeModel({
+        return guardedProbe(region, {
           client,
           credential,
           modelId,
           nowMs: Date.now(),
           inputTokens,
           ...quotaRefreshAtMs === undefined ? {} : { quotaRefreshAtMs },
-        })
+        }, stopped)
       },
     }
   }

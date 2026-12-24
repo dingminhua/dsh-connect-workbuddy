@@ -703,6 +703,68 @@ describe('the pool decides who serves the FIRST attempt', () => {
   })
 })
 
+describe('CN cascade guard', () => {
+  it('passes the local deadline and marker through the real provider adapter without an upstream retry', async () => {
+    const catalog = new WorkBuddyCatalog()
+    const model = 'deepseek-v4.1-flash'
+    catalog.set([{ id: model, name: 'Fixture', contextWindow: 100_000, maxTokens: 2048 }])
+    const store = storeWith([])
+    const until = Date.now() + 300_000
+    const send = vi.fn(async () => ok())
+    shim = createWorkBuddyShim({
+      catalog, store, client: { chatStream: send },
+      cascadeGuard: () => ({
+        check: async () => until, enter: async () => ({}),
+        finish: async () => {}, limit: async () => until,
+      }),
+    })
+    await shim.ready
+    const { createWorkBuddyAdapter, WORKBUDDY_PROVIDER } = await import('../src/adapter.ts')
+    const { adapter } = createWorkBuddyAdapter({ shim, store, catalog })
+    const chunks = []
+    for await (const chunk of adapter.stream({ provider: WORKBUDDY_PROVIDER, model, messages: [] })) chunks.push(chunk)
+    expect(send).not.toHaveBeenCalled()
+    const finish = chunks.find(chunk => chunk.type === 'finish')
+    expect(finish?.reason).toMatchObject({ kind: 'error', failure: {
+      code: 'RATE_LIMIT', message: expect.stringContaining('[wb-cn-cooldown]'), status: 429,
+    } })
+    if (finish?.reason.kind !== 'error') throw new Error('missing cooldown failure')
+    expect(finish.reason.failure.providerRetryAfterMs).toBeGreaterThanOrEqual(until - Date.now())
+    expect(finish.reason.failure.providerRetryAfterMs).toBeLessThanOrEqual(300_000)
+  })
+
+  it('never replays a confirmed 6004 on a second account, even for five concurrent turns', async () => {
+    const other = credentialFor('other')
+    const sent: string[] = []
+    const failover = vi.fn(async () => other)
+    const limit = vi.fn(async () => Date.now() + 300_000)
+    const guard = {
+      check: async () => undefined,
+      enter: async () => ({}),
+      finish: async () => {},
+      limit,
+    }
+    shim = createWorkBuddyShim({
+      store: storeWith([other]),
+      client: {
+        chatStream: async (c: WorkBuddyCredential) => {
+          sent.push(workbuddyAccountId(c))
+          return c === other ? ok() : { ...RATE_LIMITED, message: '{"code":6004}' }
+        },
+      } as unknown as WorkBuddyUpstreamClient,
+      catalog: new WorkBuddyCatalog(),
+      cascadeGuard: () => guard,
+      failoverAccount: failover,
+    })
+    await shim.ready
+    const replies = await Promise.all(Array.from({ length: 5 }, () => chat(shim!, '{"model":"test","messages":[]}')))
+    expect(sent).toEqual(Array(5).fill(SELECTED_ID))
+    expect(limit).toHaveBeenCalledTimes(5)
+    expect(failover).not.toHaveBeenCalled()
+    expect(replies.every(r => r.status === 429 && r.body.includes('[wb-cn-cooldown]'))).toBe(true)
+  })
+})
+
 describe('live failures are reported so the NEXT request avoids them', () => {
   const RATE_LIMIT_BODY = '{"code":6004,"msg":"您的使用量已超出频率限制，将在 2026-10-02 05:23:27 UTC+8 重置，您也可以切换其他模型继续使用。"}'
 
