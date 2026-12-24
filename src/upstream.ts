@@ -1372,6 +1372,20 @@ export function isBodyOversizeRefusal(text: string): boolean {
 }
 
 /**
+ * A byte-limit refusal explicitly attributed to a LOCAL gateway, not merely a
+ * generic upstream body limit. Only this stronger evidence may tell the user
+ * the request never reached WorkBuddy (#510 review).
+ */
+export function isLocalBodyOversizeRefusal(text: string): boolean {
+  if (!isBodyOversizeRefusal(text)) return false
+  const lower = text.toLowerCase()
+  return /refus(?:ed|al)[^.\n]{0,80}locally/u.test(lower)
+    || /local[^.\n]{0,60}(?:byte|request[- ]body)/u.test(lower)
+    || lower.includes('silent-direct')
+    || lower.includes('local gateway')
+}
+
+/**
  * Wording that identifies the CHANNEL half of `11128` (the other halves being
  * `conversation id missing` and `first message is not system prompt`).
  *

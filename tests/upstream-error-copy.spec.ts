@@ -533,4 +533,14 @@ describe('issue #498: a local byte-gate refusal must not blame the WorkBuddy ups
     expect(message).toContain('新开会话')
     expect(message).toContain('prompt is too long')
   })
+
+  it('does not attribute a generic upstream byte limit to a local gateway', async () => {
+    const body = 'request body limit exceeded: serialized body exceeded its byte ceiling'
+    shim = mount({ result: failure(400, 'client', body) })
+    await shim.ready
+    const { message } = await messageOf(shim)
+    expect(message).not.toContain('本地网关')
+    expect(message).not.toContain('请求未到达 WorkBuddy')
+    expect(message).toContain('prompt is too long')
+  })
 })
