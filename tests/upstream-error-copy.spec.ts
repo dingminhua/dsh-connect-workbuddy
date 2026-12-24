@@ -517,3 +517,20 @@ describe('issue #258: a body-size refusal is marked as recoverable overflow', ()
     expect(message).not.toContain('prompt is too long')
   })
 })
+
+describe('issue #498: a local byte-gate refusal must not blame the WorkBuddy upstream', () => {
+  it('names the local gate and gives the image-budget/new-session recovery path', async () => {
+    const body = 'prompt is too long (request body exceeded the local byte limit). '
+      + 'billion-context refused this request locally: it is not attributed to a bili-managed session '
+      + 'and its body (10,015,717 B) is larger than the silent-direct byte ceiling (8,388,608 B)'
+    shim = mount({ result: failure(400, 'client', body) })
+    await shim.ready
+    const { status, message } = await messageOf(shim)
+    expect(status).toBe(400)
+    expect(message).toContain('本地网关在发往 WorkBuddy 前按字节上限拒绝')
+    expect(message).toContain('请求未到达 WorkBuddy')
+    expect(message).toContain('imageRequestBudgetMiB')
+    expect(message).toContain('新开会话')
+    expect(message).toContain('prompt is too long')
+  })
+})

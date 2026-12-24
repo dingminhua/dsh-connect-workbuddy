@@ -2390,11 +2390,14 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         : rawShortfall
       const why = shortfall === undefined ? '' : `：${shortfall.message}`
       const transientPoolFailure = shortfall?.transient === true && result.kind === 'hard_credit'
+      const localOversize = isBodyOversizeRefusal(result.message)
       const responseKind = transientPoolFailure ? 'server' : result.kind
       const responseStatus = transientPoolFailure ? 502 : KIND_STATUS[result.kind]
       const failureHeadline = transientPoolFailure
         ? `池内账号暂时不可用，请稍后重试（最后尝试账号返回 ${hostErrorCode(result.kind) ?? result.kind}）`
-        : failoverReasonText(result)
+        : localOversize
+          ? '本地网关在发往 WorkBuddy 前按字节上限拒绝（不是 WorkBuddy 上游错误）'
+          : failoverReasonText(result)
       // Emit what the reply is about to say BEFORE the branches, so the model
       // card can show "this model was refused on `off`" even when the caller
       // (compaction, for one) swallows the reply text (issue #83).
@@ -2707,13 +2710,16 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       // The upstream's own sentence is still the receipt right after it (see
       // `receipt` above), so nothing is rewritten or disguised: the marker is an
       // ADDITIONAL clause, and the real cause stays readable.
-      const bodyOversize = isBodyOversizeRefusal(result.message)
+      const bodyOversize = localOversize
       const overflow = isContextTooLongBody(result.message)
         ? `${CONTEXT_OVERFLOW_MARKER}。`
         : bodyOversize
           ? `${BODY_OVERSIZE_MARKER}。`
           : ''
-      const body = `${overflow}${advice === '' ? receipt : `${receipt.replace(/[。.]$/u, '')}。${advice}`}`
+      const oversizeAdvice = localOversize
+        ? '。请求未到达 WorkBuddy；可把 `imageRequestBudgetMiB` 设为 5 后重试，或新开会话继续'
+        : ''
+      const body = `${overflow}${advice === '' ? receipt : `${receipt.replace(/[。.]$/u, '')}。${advice}`}${oversizeAdvice}`
       // ISSUE #316: which credential this request used. Only for kinds where the
       // question "was it this file or another copy of the same account" is live —
       // a `gateway_auth` edge refusal, and a credential rejection. Adding it to
