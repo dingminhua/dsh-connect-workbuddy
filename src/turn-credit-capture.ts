@@ -1,4 +1,4 @@
-/** Carry settled credits from each loopback request back to its owning model stream. */
+/** Carry settled credits and local cooldowns back to the owning model stream. */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -8,6 +8,7 @@ export const WORKBUDDY_CREDIT_HEADER = 'x-dsh-workbuddy-credit-request'
 interface Capture {
   readonly id: string
   credits?: number
+  cooldownMs?: number
 }
 
 const current = new AsyncLocalStorage<Capture>()
@@ -26,6 +27,24 @@ export function recordWorkBuddyCredit(id: string | string[] | undefined, credit:
   if (Number.isFinite(total)) capture.credits = total
 }
 
+/** pi-ai 1.1/1.3 do not expose the HTTP response to the host adapter. Keep the
+ * exact local Retry-After on this request, never inferred from localized text. */
+export function recordWorkBuddyCooldown(id: string | string[] | undefined, delayMs: number): void {
+  const capture = typeof id === 'string' ? pending.get(id) : undefined
+  if (capture) capture.cooldownMs = delayMs
+}
+
+function withCooldown(chunk: StreamChunk, delayMs: number | undefined): StreamChunk {
+  if (delayMs === undefined || chunk.type !== 'finish' || chunk.reason.kind !== 'error') return chunk
+  const { failure } = chunk.reason
+  if (failure.code !== 'RATE_LIMIT' || !failure.message.includes('[wb-cn-cooldown]')) return chunk
+  return { ...chunk, reason: { ...chunk.reason, failure: {
+    ...failure,
+    status: failure.status ?? 429,
+    providerRetryAfterMs: failure.providerRetryAfterMs ?? delayMs,
+  } } }
+}
+
 /**
  * Include WorkBuddy accounting in the normal message usage. A null amount
  * records a WorkBuddy call with no reported charge. Hold usage until finish or
@@ -33,6 +52,7 @@ export function recordWorkBuddyCredit(id: string | string[] | undefined, credit:
  */
 export async function* captureWorkBuddyCredits(
   stream: () => AsyncIterable<StreamChunk>,
+  accountUsage = true,
 ): AsyncIterable<StreamChunk> {
   const capture: Capture = { id: randomUUID() }
   const iterator = current.run(capture, () => stream()[Symbol.asyncIterator]())
@@ -51,8 +71,8 @@ export async function* captureWorkBuddyCredits(
         }
         if (done) break
       }
-      if (result.value.type === 'usage') usage = result.value
-      else yield result.value
+      if (accountUsage && result.value.type === 'usage') usage = result.value
+      else yield withCooldown(result.value, capture.cooldownMs)
     }
   } finally {
     pending.delete(capture.id)

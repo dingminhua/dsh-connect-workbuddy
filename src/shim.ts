@@ -26,7 +26,7 @@ import { preferredAccountName, workbuddyAccountId } from './auth.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyRefusalReport } from './off-thinking.ts'
 import { usageOfChunk } from './body-report.ts'
-import { recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
+import { recordWorkBuddyCooldown, recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
 import type { WorkBuddyStreamSummary, WorkBuddyUsageCounts } from './body-report.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { DsmlStreamBuffer } from './dsml-recovery.ts'
@@ -486,6 +486,16 @@ function writeJson(
   res.end(payload)
 }
 
+/** Keep account deadlines separate from the model-wide backoff. */
+function writeCascadePause(req: IncomingMessage, res: ServerResponse, pause: CascadePause): void {
+  const seconds = Math.max(1, Math.ceil((pause.until - Date.now()) / 1000))
+  recordWorkBuddyCooldown(req.headers[WORKBUDDY_CREDIT_HEADER], seconds * 1000)
+  writeOpenAIError(res, 429, 'soft_rate', pauseMessage(pause), undefined, {
+    'x-should-retry': 'false',
+    'retry-after': String(seconds),
+  })
+}
+
 /**
  * Write a JSON error the way an OpenAI-compatible client expects.
  *
@@ -494,14 +504,6 @@ function writeJson(
  * must not be disguised as one. The upstream failure path passes an explicit
  * `code` so the host classifies it correctly — see {@link KIND_HOST_CODE}.
  */
-/** Keep account deadlines separate from the model-wide backoff. */
-function writeCascadePause(res: ServerResponse, pause: CascadePause): void {
-  writeOpenAIError(res, 429, 'soft_rate', pauseMessage(pause), undefined, {
-    'x-should-retry': 'false',
-    'retry-after': String(Math.max(1, Math.ceil((pause.until - Date.now()) / 1000))),
-  })
-}
-
 function writeOpenAIError(
   res: ServerResponse,
   status: number,
@@ -1986,14 +1988,14 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       const earliest = requestModelId ? await options.cascadeRetryAt?.(requestModelId).catch(() => undefined) : undefined
       return Math.max(until, earliest ?? 0)
     }
-    if (hold !== undefined) return writeCascadePause(res, { until: await retryAt(hold) })
+    if (hold !== undefined) return writeCascadePause(req, res, { until: await retryAt(hold) })
     // A deadline is a routing decision, not a selection error. Never fall back
     // to the saved credential when every candidate is known to be cooling.
     const until = await prepareAccount?.(controller.signal, requestModelId).catch(error => {
       logger?.warn('dsh-connect-workbuddy: pool account selection failed', error)
     })
     if (controller.signal.aborted) return
-    if (typeof until === 'number') return writeCascadePause(res, { until })
+    if (typeof until === 'number') return writeCascadePause(req, res, { until })
 
     let credential: WorkBuddyCredential
     try {
@@ -2402,7 +2404,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     }
     reportFailures()
     if (pause) {
-      return writeCascadePause(res, { ...pause, until: await retryAt(pause.until) })
+      return writeCascadePause(req, res, { ...pause, until: await retryAt(pause.until) })
     }
 
     if (!result.ok) {
