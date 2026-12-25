@@ -30,6 +30,10 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./acp": {
+      "types": "./lib/acp.d.ts",
+      "default": "./lib/acp.js"
+    },
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
