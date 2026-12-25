@@ -47,6 +47,7 @@ import {
   isContextTooLongBody,
   isBodyOversizeRefusal,
   isLocalBodyOversizeRefusal,
+  isLocalContextPricedRefusal,
   BODY_OVERSIZE_MARKER,
   isToolSchemaRejectBody,
   toolSchemaRejectAdvice,
@@ -2452,6 +2453,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       const why = shortfall === undefined ? '' : `：${shortfall.message}`
       const transientPoolFailure = shortfall?.transient === true && result.kind === 'hard_credit'
       const localOversize = isLocalBodyOversizeRefusal(result.message)
+      const localContextPriced = isLocalContextPricedRefusal(result.message)
       const bodyOversize = isBodyOversizeRefusal(result.message)
       const responseKind = transientPoolFailure ? 'server' : result.kind
       const responseStatus = transientPoolFailure ? 502 : KIND_STATUS[result.kind]
@@ -2459,7 +2461,9 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         ? `池内账号暂时不可用，请稍后重试（最后尝试账号返回 ${hostErrorCode(result.kind) ?? result.kind}）`
         : localOversize
           ? '本地网关在发往 WorkBuddy 前按字节上限拒绝（不是 WorkBuddy 上游错误）'
-          : failoverReasonText(result)
+          : localContextPriced
+            ? '本地网关在发往 WorkBuddy 前按保守文本计价拒绝（不是 WorkBuddy 上游错误）'
+            : failoverReasonText(result)
       // Emit what the reply is about to say BEFORE the branches, so the model
       // card can show "this model was refused on `off`" even when the caller
       // (compaction, for one) swallows the reply text (issue #83).
@@ -2779,7 +2783,9 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
           : ''
       const oversizeAdvice = localOversize
         ? '。请求未到达 WorkBuddy；可把 `imageRequestBudgetMiB` 设为 5 后重试，或新开会话继续'
-        : ''
+        : localContextPriced
+          ? '。请求未到达 WorkBuddy；请压缩或精简历史正文、修正宿主声明的模型窗口后重启，或新开会话继续（调整 `imageRequestBudgetMiB` 对本类拒绝无效）'
+          : ''
       const body = `${overflow}${advice === '' ? receipt : `${receipt.replace(/[。.]$/u, '')}。${advice}`}${oversizeAdvice}`
       // ISSUE #316: which credential this request used. Only for kinds where the
       // question "was it this file or another copy of the same account" is live —

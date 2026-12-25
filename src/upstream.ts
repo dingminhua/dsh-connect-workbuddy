@@ -1528,6 +1528,20 @@ export function isBodyOversizeRefusal(text: string): boolean {
 }
 
 /**
+ * A local billion-context refusal priced by CONSERVATIVE TEXT TOKENS, not by
+ * bytes (issue #519). Keyed on the exact gateway error code so we do NOT widen
+ * the byte matcher into generic token-overflow territory — the host still owns
+ * `isContextOverflow` for token wording. The code means the local gateway
+ * refused before calling WorkBuddy, so the user needs local actions (trim /
+ * compress history, fix the host's declared window, or start a fresh session),
+ * not an account swap or `imageRequestBudgetMiB`.
+ */
+export function isLocalContextPricedRefusal(text: string): boolean {
+  return text.includes('"code":"bili_gate_oversize_refusal_unattributed"')
+    || text.includes("'code':'bili_gate_oversize_refusal_unattributed'")
+}
+
+/**
  * A byte-limit refusal explicitly attributed to a LOCAL gateway, not merely a
  * generic upstream body limit. Only this stronger evidence may tell the user
  * the request never reached WorkBuddy (#510 review).

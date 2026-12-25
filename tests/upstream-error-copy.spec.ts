@@ -26,7 +26,7 @@ import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyCredential } from '../src/auth.ts'
-import { classifyUpstreamError, parseUpstreamErrorDetail } from '../src/upstream.ts'
+import { classifyUpstreamError, isLocalBodyOversizeRefusal, isLocalContextPricedRefusal, parseUpstreamErrorDetail } from '../src/upstream.ts'
 import type { WorkBuddyChatResult, WorkBuddyUpstreamClient } from '../src/upstream.ts'
 
 let shim: WorkBuddyShim | undefined
@@ -542,5 +542,34 @@ describe('issue #498: a local byte-gate refusal must not blame the WorkBuddy ups
     expect(message).not.toContain('本地网关')
     expect(message).not.toContain('请求未到达 WorkBuddy')
     expect(message).toContain('prompt is too long')
+  })
+})
+
+describe('issue #519: local conservative-token refusal must not blame WorkBuddy or the image budget', () => {
+  const BILI_TOKEN_PRICED = JSON.stringify({
+    error: {
+      type: 'server_error',
+      code: 'bili_gate_oversize_refusal_unattributed',
+      message: "billion-context refused this request locally: it is not attributed to any bili-managed session, and its core text is priced over the model's context window (conservative text pricing — every declared byte of prompt mass counts as text) — sending it directly to the provider can only be rejected (every retry re-sends the same oversized history). If the model's real window is larger than the client host declared, fix the host's model declaration and restart. Otherwise, route the conversation through a bili-managed session so it can be compressed, or trim/remove the oversized content, or start a fresh session.",
+      retryable: false,
+    },
+  })
+
+  it('names the local gateway and gives token-priced recovery actions', async () => {
+    shim = mount({ result: failure(422, 'client', BILI_TOKEN_PRICED) })
+    await shim.ready
+    const { status, message } = await messageOf(shim)
+    expect(status).toBe(400)
+    expect(message).toContain('本地网关在发往 WorkBuddy 前按保守文本计价拒绝')
+    expect(message).toContain('请求未到达 WorkBuddy')
+    expect(message).toContain('新开会话')
+    expect(message).toContain('imageRequestBudgetMiB')
+    expect(message).toContain('对本类拒绝无效')
+  })
+
+  it('does not widen the byte matcher to generic token wording', () => {
+    expect(isLocalContextPricedRefusal(BILI_TOKEN_PRICED)).toBe(true)
+    expect(isLocalContextPricedRefusal('request body limit exceeded: token count is too high')).toBe(false)
+    expect(isLocalBodyOversizeRefusal(BILI_TOKEN_PRICED)).toBe(false)
   })
 })
