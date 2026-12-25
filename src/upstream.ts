@@ -833,6 +833,36 @@ const PRODUCT_UA = 'WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0'
 const APP_CHANNEL_UA = 'WorkBuddy/5.8.3'
 
 /**
+ * The WorkBuddy AI 5.13.x desktop client's `/v3/config` identity (issue #528).
+ *
+ * The global gateway answers a DIFFERENT roster per client channel. The two
+ * legacy UAs this plugin used (`CLI/2.63.2 CodeBuddy/2.63.2` and
+ * `WorkBuddy/5.8.3`) return older rosters that merge into 44 rows — fourteen
+ * of which the installed 5.13.4 desktop app no longer lists. The app itself
+ * sends `WorkBuddy/<app> workbuddy-ai/<app> CLI/<cli>` with `X-Domain:
+ * www.workbuddy.ai`; that single document's `agents[cli].models` is the real
+ * selector (33 rows, 30 after display-name de-duplication).
+ *
+ * `WORKBUDDY_GLOBAL_APP_VERSION` overrides the app version segment when a
+ * user's installed build differs from the fallback; the CLI segment stays
+ * pinned to the version bundled with 5.13.x.
+ */
+export const GLOBAL_DESKTOP_APP_VERSION = '5.13.4'
+export const GLOBAL_DESKTOP_CLI_VERSION = '2.185.0'
+export const WORKBUDDY_GLOBAL_APP_VERSION_ENV = 'WORKBUDDY_GLOBAL_APP_VERSION'
+export const WORKBUDDY_GLOBAL_CATALOG_UA_ENV = 'WORKBUDDY_GLOBAL_CATALOG_UA'
+
+export function globalDesktopCatalogUA(env: NodeJS.ProcessEnv = process.env): string {
+  const override = (env[WORKBUDDY_GLOBAL_CATALOG_UA_ENV] ?? '').trim()
+  if (override !== '') return override
+  const version = (env[WORKBUDDY_GLOBAL_APP_VERSION_ENV] ?? '').trim() || GLOBAL_DESKTOP_APP_VERSION
+  return `WorkBuddy/${version} workbuddy-ai/${version} CLI/${GLOBAL_DESKTOP_CLI_VERSION}`
+}
+
+/** How the global `/v3/config` roster is read. */
+export type GlobalCatalogMode = 'desktop' | 'legacy'
+
+/**
  * The CLI channel's product identity, used to read the SECOND global document.
  *
  * Deliberately not a reference to {@link CLIENT_UA} even though the strings are
@@ -6042,6 +6072,45 @@ export function selectCliModels(
 }
 
 /**
+ * De-duplicate a roster by display name, keeping the cheapest variant.
+ *
+ * The WorkBuddy AI 5.13.4 client does exactly this on `agents[cli].models`:
+ * variants such as `hy4.1-flash-paid` / `hy4.1-flash-free` or
+ * `kimi-k3.2-flash-paid` / `kimi-k3.2-flash` share a display name, and the
+ * client shows one row with the lower `credits` multiplier (issue #528).
+ *
+ * `keepIds` (issue #32: never withdraw a model the user is running) wins over
+ * price inside its name group; the rest of the group still collapses to the
+ * cheapest. Ties keep the first occurrence, so the upstream's ordering is
+ * preserved for equal-price variants.
+ */
+export function dedupeByNameKeepingCheapest(
+  models: readonly WorkBuddyUpstreamModel[],
+  keepIds: readonly string[] = [],
+): WorkBuddyUpstreamModel[] {
+  const kept = new Set(keepIds)
+  const byName = new Map<string, WorkBuddyUpstreamModel>()
+  const order: string[] = []
+  for (const model of models) {
+    const key = model.name
+    const current = byName.get(key)
+    if (current === undefined) {
+      byName.set(key, model)
+      order.push(key)
+      continue
+    }
+    const currentKept = kept.has(current.id)
+    const modelKept = kept.has(model.id)
+    const currentPrice = current.creditMultiplier ?? Number.POSITIVE_INFINITY
+    const modelPrice = model.creditMultiplier ?? Number.POSITIVE_INFINITY
+    if (modelKept && !currentKept || (modelKept === currentKept && modelPrice < currentPrice)) {
+      byName.set(key, model)
+    }
+  }
+  return order.map(name => byName.get(name)!)
+}
+
+/**
  * Merge two rosters by model id, keeping the PRIMARY entry for every id both
  * documents publish.
  *
@@ -6215,6 +6284,13 @@ export class WorkBuddyUpstreamClient {
   private readonly cnBaseOf: () => string
   /** Edge-auth failure observer; the host uses it to demote one file (#404). */
   private readonly onGatewayAuth: WorkBuddyGatewayAuthObserver | undefined
+  /**
+   * Global catalog strategy (issue #528). Defaults to `legacy` for standalone
+   * constructions (unit tests that pin the two-channel merge contract); the
+   * mounted plugin passes `desktop` by default so its roster matches the
+   * installed WorkBuddy AI client.
+   */
+  private readonly globalCatalogMode: GlobalCatalogMode
 
   constructor(
     private readonly onFallback?: (message: string) => void,
@@ -6239,9 +6315,12 @@ export class WorkBuddyUpstreamClient {
       cnBase?: () => string
       /** Observe an edge-auth 401 for one credential file (#404). */
       onGatewayAuth?: WorkBuddyGatewayAuthObserver
+      /** Global `/v3/config` catalog mode; the plugin passes its configured value. */
+      globalCatalogMode?: GlobalCatalogMode
     } = {},
   ) {
     this.onGatewayAuth = options.onGatewayAuth
+    this.globalCatalogMode = options.globalCatalogMode ?? 'legacy'
     this.cnBaseOf = options.cnBase === undefined ? () => '' : options.cnBase
     this.baseIdentity = resolveWireIdentity(identity)
     this.deviceProfiles = options.deviceProfiles
@@ -6554,11 +6633,38 @@ export class WorkBuddyUpstreamClient {
     const timeout = signal ?? AbortSignal.timeout(JSON_TIMEOUT_MS)
     const global = regionOf(credential.domain) === 'global'
     if (global) {
+      if (this.globalCatalogMode === 'desktop') {
+        /**
+         * Issue #528: one request with the installed WorkBuddy AI client's own
+         * UA, taking ONLY `agents[cli].models` and de-duplicating by display
+         * name (keeping the cheapest credits variant). The two legacy UA reads
+         * returned older rosters that merged into 44 rows, fourteen of which
+         * the 5.13.4 client no longer lists. `auto` remains excluded by the
+         * router filter (a separate decision from this roster fix).
+         */
+        const response = await fetch(`${globalBase(credential.domain)}${GLOBAL_CONFIG_PATH}`, {
+          headers: {
+            'Authorization': `Bearer ${credential.accessToken}`,
+            'Accept': 'application/json',
+            ...catalogIdentityHeaders(credential),
+            'X-Product': 'SaaS',
+            'X-Requested-With': 'XMLHttpRequest',
+            'Connection': 'close',
+            'X-Domain': 'www.workbuddy.ai',
+            'User-Agent': globalDesktopCatalogUA(),
+          },
+          signal: timeout,
+        })
+        const envelope = await this.readEnvelopeFor(response, credential)
+        if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
+        const data = typeof envelope.data === 'object' && envelope.data !== null
+          ? envelope.data as Record<string, unknown>
+          : {}
+        const cliRoster = selectCliModels(data['models'], data['agents'], keepModelIds)
+        return { models: withPromos(dedupeByNameKeepingCheapest(cliRoster, keepModelIds), data) }
+      }
       /**
-       * Read the global product configuration ONCE per client channel, then
-       * merge. Both reads are the same endpoint and differ ONLY in
-       * `User-Agent`, which is the header that selects the channel; both are
-       * read-only GETs that spend no credits.
+       * Legacy two-channel read, kept as an explicit rollback option.
        *
        * Neither document is a superset of the other (see
        * {@link mergeModelRosters}), so reading one of them is what left the
@@ -6760,7 +6866,9 @@ export class WorkBuddyUpstreamClient {
      * no image model" for an account whose app offers one. CN keeps
      * {@link PRODUCT_UA} untouched; there it is the correct app channel.
      */
-    const mediaChannelUA = regionOf(credential.domain) === 'global' ? APP_CHANNEL_UA : PRODUCT_UA
+    const mediaChannelUA = regionOf(credential.domain) === 'global'
+      ? this.globalCatalogMode === 'desktop' ? globalDesktopCatalogUA() : APP_CHANNEL_UA
+      : PRODUCT_UA
     const readMedia = async (path: string): Promise<readonly WorkBuddyMediaModel[]> => {
       const response = await fetch(`${chatBase(credential, this.cnBaseOf())}${path}`, {
         headers: {

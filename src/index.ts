@@ -941,6 +941,13 @@ export interface Config {
    */
   wireProfile?: 'conservative' | 'balanced'
   /**
+   * Global `/v3/config` catalog strategy (issue #528). `desktop` (default)
+   * uses the installed WorkBuddy AI 5.13.x UA and its `agents[cli].models`,
+   * de-duplicated by display name. `legacy` restores the older two-channel
+   * merge for rollback.
+   */
+  globalCatalogMode?: 'desktop' | 'legacy'
+  /**
    * How often the card refreshes its account table, in milliseconds.
    *
    * One of 60000 / 300000 / 600000 / 1800000 / 3600000; absent reads as 5
@@ -1637,6 +1644,11 @@ export const Config: z<Config> = z.object({
       .default('balanced')
       .description('Outbound identity profile. "balanced" (default) makes every request claim the same client (WorkBuddy product/IDE/agent headers, X-CodeBuddy-Request, Accept-Language, X-Root-Request-ID, and a per-account X-Machine-ID/X-Session-ID pair) and gives the billing routes a User-Agent plus Origin/Referer. "conservative" restores the 5.16.0 bytes exactly, including X-Product: SaaS.'),
   ) as unknown as z<'conservative' | 'balanced'>,
+  globalCatalogMode: asVolatile(
+    z.union([z.const('desktop'), z.const('legacy')])
+      .default('desktop')
+      .description('Global /v3/config catalog strategy. "desktop" (default) reads ONE document with the WorkBuddy AI 5.13.x desktop UA and takes agents[cli].models de-duplicated by display name (cheapest variant wins), matching the installed client. "legacy" restores the older two-channel CLI+app merge for rollback.'),
+  ) as unknown as z<'desktop' | 'legacy'>,
   /**
    * How often the card re-reads the usage document.
    *
@@ -2106,6 +2118,8 @@ export function apply(ctx: Context, config: Config): void {
         // 每账号覆盖值（设置里齿轮保存的那些）。请求路径按 uid 查，读盘有 5 秒
         // 缓存；保存会立刻失效那次缓存，所以改完下一条请求就生效。
         deviceProfiles,
+        // 国际版目录策略（issue #528）：默认 desktop，legacy 供回退。
+        globalCatalogMode: unwrapVolatile(config.globalCatalogMode) === 'legacy' ? 'legacy' : 'desktop',
         // 真实值档的 token 源。档位由 `deviceProfiles.mode()` 决定：真实值档只
         // 认这一个源，虚拟值档完全不碰它（见 `wireIdentity`）。
         realDevice: turing.tokens,
