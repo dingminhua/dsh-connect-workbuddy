@@ -641,7 +641,17 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
  *      half-frame left in `carry` when the upstream dies — is normalized in
  *      {@link consume}.
  */
-class RecoveryStream {
+/** True for DOMException / Error objects whose `name` is `AbortError`. */
+function isAbortErrorName(error: unknown): boolean {
+  return typeof error === 'object' && error !== null
+    && (error as { name?: unknown }).name === 'AbortError'
+}
+
+/**
+ * SSE framing + DSML recovery writer. Exported so the abort-vs-upstream-error
+ * distinction (issue #523) can be tested directly without a socket.
+ */
+export class RecoveryStream {
   private carry = ''
   private readonly decoder = new TextDecoder('utf-8')
   /** Frames received after the hold began, in arrival order. */
@@ -715,6 +725,14 @@ class RecoveryStream {
     private readonly onUsage?: (usage: WorkBuddyUsageCounts) => void,
     private readonly onStreamSummary?: (summary: WorkBuddyStreamSummary) => void,
     private readonly onCredit?: (credit: number) => void,
+    /**
+     * True when the CLIENT has gone away and aborted the upstream request
+     * (`res.on('close')` -> `controller.abort()`). A normal client disconnect
+     * makes `Readable.fromWeb(upstream.body)` reject with AbortError; that is
+     * not an upstream failure and must not be logged as a WARN on every turn
+     * (issue #523).
+     */
+    private readonly aborted?: () => boolean,
   ) {
     this.buffer = gate === undefined ? undefined : new DsmlStreamBuffer(gate)
     this.notice = notice
@@ -807,6 +825,16 @@ class RecoveryStream {
     } catch (error: unknown) {
       // The old pass-through logged the same way and let the response end with
       // a synthesized terminator; that behaviour is preserved by `finish()`.
+      //
+      // Issue #523: `res.on('close')` aborts the upstream controller when the
+      // client disconnects normally (including the host closing its own
+      // loopback response after a completed SSE stream). That surfaces here as
+      // `DOMException [AbortError]`, which was logged as a WARN on EVERY model
+      // request. When the abort was requested by the client, there is nobody to
+      // warn and nothing upstream broke — stay quiet. A genuine mid-flight
+      // upstream error while the client is still connected still warns.
+      const clientAborted = this.aborted?.() === true
+      if (clientAborted && isAbortErrorName(error)) return
       this.logger?.warn('dsh-connect-workbuddy: upstream stream failed mid-flight', error)
     }
     const tail = this.carry
@@ -2840,7 +2868,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     // upstream headers and never forwards the loopback request headers.
     const creditRequest = req.headers[WORKBUDDY_CREDIT_HEADER]
     const onCredit = creditRequest === undefined ? undefined : (credit: number) => recordWorkBuddyCredit(creditRequest, credit)
-    const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage, onStreamSummary, onCredit)
+    const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage, onStreamSummary, onCredit, () => controller.signal.aborted)
     await writer.consume(result.response.body)
 
     // The one outcome that can only be recognised AFTER the stream: the turn
@@ -2859,7 +2887,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
           // and then the retry would be the two-answers-spliced-together failure
           // the failover loop refuses to risk.
           writer.discard()
-          const retried = new RecoveryStream(res, gate, logger, undefined, undefined, onStreamSummary, onCredit)
+          const retried = new RecoveryStream(res, gate, logger, undefined, undefined, onStreamSummary, onCredit, () => controller.signal.aborted)
           await retried.consume(attempt.response.body)
           retried.finish()
           reportFailures()
