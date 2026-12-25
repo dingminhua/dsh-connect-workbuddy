@@ -69,6 +69,12 @@
 - 修复 Windows 上 WorkBuddy 更新被中止：版本化安装探测不再用 Electron patched `existsSync` 打开 `app.asar`，改为 `original-fs` 优先、stock Node 回退的真实文件系统探测，避免宿主进程持有归档句柄导致安装器无法替换文件（#467 / PR #473）。
 - 修复桌面端升级后长期 host 无法读取新凭据：at-rest 信封 keyId 与缓存密钥失配时清缓存并重取一次密钥，同 key 的损坏信封不会重复 spawn；缓存代次防止旧 inflight 结果覆盖新密钥（#472 / PR #474）。
 
+## Unreleased
+
+### Features
+
+- 账号池新增仅国内版、默认关闭的「自动猫猫旅行」：每 30 分钟检查池内账号的 Buddy 旅行并推进状态机。旅行中只读不改；回程先领奖，仅在响应明确确认领奖（数值 `reward_credit`，包含真实的 `0`，或 `already_claimed: true`；空 `data: {}` 视为未确认并停止）后复查状态。首次或再次派出都要求待命且服务端明确返回 `daily_limit_reached: false`，按 `sort` 最小（并列取 `id` 最小）选择目的地。卸载插件会取消批次中尚未执行的操作。国际版不显示开关/按钮，路由拒绝为 `travel-unsupported` 并已本地化。同步成长中心文档与英文 README 说明（#463 / PR #464）。
+
 ## 5.41.1 (2026-12-19)
 
 ### Fixes

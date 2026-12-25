@@ -287,6 +287,72 @@ describe('the account-pool route', () => {
     expect(body()['reason']).toBe('pool-unavailable')
   })
 
+  it('lists growth and travel among the supported actions on a bad request', async () => {
+    const handler = await mountPoolHandler(deps(poolDeps()))
+    const { res, status, body } = response()
+    await handler(request('POST', `${WORKBUDDY_POOL_PATH}?region=cn&action=invalid`), res)
+    expect(status()).toBe(400)
+    for (const action of ['growth-redeem', 'growth-activity', 'travel']) expect(body()['error']).toContain(action)
+  })
+
+  it('runs the manual cat-travel action on CN (issue #463)', async () => {
+    const calledRegions: string[] = []
+    const handler = await mountPoolHandler(deps(poolDeps({
+      travelSupported: region => region === 'cn',
+      travelRun: async (region) => {
+        calledRegions.push(region)
+        return [{ accountId: 'a', accountName: 'Alpha', status: 'departed', location: '咖啡馆' }]
+      },
+    })))
+    const { res, status, body } = response()
+    await handler(request('POST', `${WORKBUDDY_POOL_PATH}?region=cn&action=travel`), res)
+    expect(status()).toBe(200)
+    expect(body()['action']).toBe('travel')
+    expect(body()['rows']).toEqual([
+      { accountId: 'a', accountName: 'Alpha', status: 'departed', location: '咖啡馆' },
+    ])
+    expect(calledRegions).toEqual(['cn'])
+  })
+
+  it('refuses cat travel on a region the Host does not support, without calling the runner', async () => {
+    let called = false
+    const handler = await mountPoolHandler(deps(poolDeps({
+      travelSupported: region => region === 'cn',
+      travelRun: async () => {
+        called = true
+        return []
+      },
+    })))
+    const { res, status, body } = response()
+    await handler(request('POST', `${WORKBUDDY_POOL_PATH}?region=global&action=travel`), res)
+    expect(status()).toBe(409)
+    expect(body()['reason']).toBe('travel-unsupported')
+    expect(called).toBe(false)
+  })
+
+  it('refuses cat travel when an older Host does not report travelSupported', async () => {
+    let called = false
+    const handler = await mountPoolHandler(deps(poolDeps({
+      travelRun: async () => {
+        called = true
+        return []
+      },
+    })))
+    const { res, status, body } = response()
+    await handler(request('POST', `${WORKBUDDY_POOL_PATH}?region=cn&action=travel`), res)
+    expect(status()).toBe(409)
+    expect(body()['reason']).toBe('travel-unsupported')
+    expect(called).toBe(false)
+  })
+
+  it('answers 503 for cat travel when the Host reports support but has no travel runner', async () => {
+    const handler = await mountPoolHandler(deps(poolDeps({ travelSupported: () => true })))
+    const { res, status, body } = response()
+    await handler(request('POST', `${WORKBUDDY_POOL_PATH}?region=cn&action=travel`), res)
+    expect(status()).toBe(503)
+    expect(body()['reason']).toBe('pool-unavailable')
+  })
+
   it('resolves the free model itself rather than trusting the client', async () => {
     // The card sends no model id: which model a batch spends on is a Host
     // decision, so a stale or hand-rolled client cannot make it test a paid one.
@@ -557,6 +623,29 @@ describe('the account-pool route', () => {
     const international = response()
     await handler(request('GET', '/plugins/dsh-connect-workbuddy/usage?region=global'), international.res)
     expect((international.body() as { pool?: { checkinSupported?: boolean } }).pool?.checkinSupported).toBe(false)
+  })
+
+  it('reports travelSupported and the saved growthTravel preference in the usage document (issue #463)', async () => {
+    const handler = await mountUsage(poolDeps({
+      travelSupported: region => region === 'cn',
+      preferences: region => ({
+        enabled: true,
+        targetModelId: '',
+        memberAccountIds: ['a'],
+        growthTravel: region === 'cn',
+      }),
+    }))
+    const domestic = response()
+    await handler(request('GET', '/plugins/dsh-connect-workbuddy/usage?region=cn'), domestic.res)
+    const domesticPool = (domestic.body() as { pool?: { travelSupported?: boolean, growthTravel?: boolean } }).pool
+    expect(domesticPool?.travelSupported).toBe(true)
+    expect(domesticPool?.growthTravel).toBe(true)
+
+    const international = response()
+    await handler(request('GET', '/plugins/dsh-connect-workbuddy/usage?region=global'), international.res)
+    const internationalPool = (international.body() as { pool?: { travelSupported?: boolean, growthTravel?: boolean } }).pool
+    expect(internationalPool?.travelSupported).toBe(false)
+    expect(internationalPool?.growthTravel).toBeUndefined()
   })
 
   it('reports a failing batch as a streamed error line rather than a silent success', async () => {

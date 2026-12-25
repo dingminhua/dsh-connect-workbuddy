@@ -217,8 +217,12 @@ export function oauthActionOf(url: string): WorkBuddyOAuthAction | undefined {
   return value === 'start' || value === 'poll' ? value : undefined
 }
 
-/** The pool batch actions. `remove` is per-account and never batch-wide; the two growth actions are manual equivalents of the opt-in background jobs (issue #286). */
-export type WorkBuddyPoolAction = 'checkin' | 'test' | 'remove' | 'growth-redeem' | 'growth-activity'
+/**
+ * The pool batch actions. `remove` is per-account and never batch-wide; the
+ * two growth actions are manual equivalents of the opt-in background jobs
+ * (issue #286), and `travel` is the CN-only cat-travel button (issue #463).
+ */
+export type WorkBuddyPoolAction = 'checkin' | 'test' | 'remove' | 'growth-redeem' | 'growth-activity' | 'travel'
 
 /** Read the pool action off a request URL; unknown/absent means undefined. */
 export function poolActionOf(url: string): WorkBuddyPoolAction | undefined {
@@ -226,7 +230,7 @@ export function poolActionOf(url: string): WorkBuddyPoolAction | undefined {
   if (at === -1) return undefined
   const value = new URLSearchParams(url.slice(at + 1)).get(WORKBUDDY_POOL_ACTION_PARAM)
   return value === 'checkin' || value === 'test' || value === 'remove'
-    || value === 'growth-redeem' || value === 'growth-activity' ? value : undefined
+    || value === 'growth-redeem' || value === 'growth-activity' || value === 'travel' ? value : undefined
 }
 
 /** Query parameter naming ONE pool account a per-row request addresses. */
@@ -2648,6 +2652,12 @@ export interface WorkBuddyWebPool {
    */
   checkinSupported: boolean
   /**
+   * Whether this region offers Buddy cat travel at all (issue #463). Only CN
+   * has the travel module; the card hides the switch and the manual button
+   * when this is not true, and the Host route refuses the action.
+   */
+  travelSupported?: boolean
+  /**
    * Whether the user asked the plugin to claim the daily check-in by itself
    * (issue #191). Absent means OFF.
    *
@@ -2660,11 +2670,13 @@ export interface WorkBuddyWebPool {
   growthRedeem?: boolean
   /** Auto-light "active today" via ACP (issue #286). Absent means OFF. */
   growthActivity?: boolean
+  /** Auto-advance domestic Buddy cat travel (issue #463). Absent means OFF. */
+  growthTravel?: boolean
   /**
    * Whether the plugin refreshes this region's logins EARLY while they are close
    * to expiring. Opt-OUT: absent means ON.
    *
-   * A deliberate departure from the three opt-in switches above because a pass
+   * A deliberate departure from the opt-in switches above because a pass
    * with nothing due is a local read: no upstream request, no credit spent, and
    * no change to which account serves a request. The background pass covers
    * every renewable pool member (consumer and enterprise alike); desktop and

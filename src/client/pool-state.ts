@@ -218,6 +218,7 @@ export function poolErrorText(
     case 'no-free-model': return t('row.poolErrNoFreeModel')
     case 'target-model-stale': return t('row.poolErrStaleModel')
     case 'checkin-unsupported': return t('row.poolErrNoCheckin')
+    case 'travel-unsupported': return t('row.poolErrTravelUnsupported')
     case 'pool-unavailable': return t('row.poolErrUnavailable')
     case 'pool-failed': return t('row.poolErrFailed', { message: detail ?? '' })
     default: return undefined

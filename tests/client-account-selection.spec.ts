@@ -296,20 +296,23 @@ describe('writePoolPreferences', () => {
       ...PREFERENCES,
       growthRedeem: true,
       growthActivity: false,
+      growthTravel: true,
     })
     const pool = (document()['regions'] as Record<string, { pool?: Record<string, unknown> }>).cn?.pool
     expect(pool?.['growthRedeem']).toBe(true)
     expect(pool?.['growthActivity']).toBe(false)
+    expect(pool?.['growthTravel']).toBe(true)
   })
 
   it('leaves growth switches untouched when the caller omits them', async () => {
     const { scope, document } = scopeWith({
-      regions: { cn: { pool: { ...PREFERENCES, growthRedeem: true, growthActivity: true } } },
+      regions: { cn: { pool: { ...PREFERENCES, growthRedeem: true, growthActivity: true, growthTravel: true } } },
     })
     await writePoolPreferences(scope, 'cn', { ...PREFERENCES })
     const pool = (document()['regions'] as Record<string, { pool?: Record<string, unknown> }>).cn?.pool
     expect(pool?.['growthRedeem']).toBe(true)
     expect(pool?.['growthActivity']).toBe(true)
+    expect(pool?.['growthTravel']).toBe(true)
   })
 
   it('writes the credit safety line when supplied (#376)', async () => {

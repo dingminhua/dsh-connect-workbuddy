@@ -207,10 +207,12 @@ import {
 import type { GrowthTarget } from './growth-run.ts'
 import { readGrowthState, writeGrowthState } from './growth-state-store.ts'
 import type { GrowthCapability } from './growth-state-store.ts'
+import { runTravelAll, TRAVEL_IDLE_MS } from './growth-travel.ts'
+import type { TravelRow, TravelTarget } from './growth-travel.ts'
 import { createFileRosterSeenStore } from './roster-seen-store.ts'
 import type { RosterSeenStore } from './roster-seen-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { WorkBuddyUpstreamClient, APP_VERSION, businessCodeOf, knownRegionOf, regionOf, growthHostOf, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
+import { WorkBuddyUpstreamClient, APP_VERSION, businessCodeOf, knownRegionOf, regionOf, growthHostOf, isTravelNoBuddyError, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
@@ -781,10 +783,25 @@ export interface WorkBuddyPoolPreferences {
    */
   growthActivity?: boolean
   /**
+   * Whether the plugin advances domestic Buddy cat travel automatically
+   * (issue #463).
+   *
+   * OFF by default, like the other reward switches: claiming a trip reward and
+   * dispatching a new trip are real WRITES on the account. Only CN has the
+   * Buddy travel module — the international gateway answers an empty data
+   * object — so the card hides this switch elsewhere and the Host neither arms
+   * a timer nor accepts the manual action for global.
+   *
+   * The first phase is only the travel state machine (claim / dispatch /
+   * observe). It never adopts a Buddy, opens the energy blind box, or touches
+   * a trip that is already in flight.
+   */
+  growthTravel?: boolean
+  /**
    * Whether the plugin refreshes this region's logins EARLY while they are close
    * to expiring.
    *
-   * A PEER of the three switches above, not a sub-option of any of them. Renewal
+   * A PEER of the switches above, not a sub-option of any of them. Renewal
    * is about keeping an account usable, which is orthogonal to claiming a reward:
    * the background pass covers every renewable pool member — consumer AND
    * enterprise — and the on-use gate covers every renewable account in the
@@ -1167,6 +1184,7 @@ const poolConfig = z.object({
   autoCheckin: z.boolean().default(false).description('Claim the daily check-in automatically for the accounts checked into this pool (opt-in). Idempotent: an account already checked in today is reported, never re-claimed. Only the CN region has a daily check-in.'),
   growthRedeem: z.boolean().default(false).description('Redeem claimable streak-growth tiers automatically (opt-in, both regions). Only tiers the gateway marks available are written; a locked tier is skipped. Idempotent across repeat runs.'),
   growthActivity: z.boolean().default(false).description('Light up "active today" via one console ACP session per account per day (opt-in, both regions). Spends a small amount of credit. Idempotent: an already-active account sends no session.'),
+  growthTravel: z.boolean().default(false).description('Claim finished Buddy trips and dispatch idle Buddies again automatically (opt-in, CN only). Checked every 30 minutes. Never writes while a trip is traveling, never dispatches after a failed claim, and never bypasses the server daily quota. A Buddy not adopted yet is skipped.'),
   /**
    * Whether the plugin performs EARLY renewal of this region's credentials that
    * are close to expiry (opt-out, default on).
@@ -1196,7 +1214,7 @@ const poolConfig = z.object({
    * account became permanently `credential-rejected` after a single upstream
    * hiccup or after another client rotated its refresh token first.
    *
-   * ON BY DEFAULT, a deliberate departure from the three opt-in switches above.
+   * ON BY DEFAULT, a deliberate departure from the opt-in switches above.
    * The difference is what it spends: a pass where no credential is within its
    * margin is a local read, sends no upstream request, never spends credit, and
    * never changes which account serves a request.
@@ -4577,6 +4595,20 @@ export function apply(ctx: Context, config: Config): void {
           ...row.reason === undefined ? {} : { reason: row.reason },
         }))
       },
+      /**
+       * Manual "advance cat travel now" for every pooled CN account
+       * (issue #463). Same batch as the background timer, but ignores the
+       * opt-in switch: the user clicked, so it runs once now. Membership is
+       * still the scope. The route rejects this on non-CN before reaching here.
+       */
+      travelSupported: region => region === 'cn',
+      travelRun: async region => {
+        const all: TravelTarget[] = (await poolMemberAccounts(region)).map(account => ({
+          accountId: account.id,
+          accountName: account.accountName,
+        }))
+        return runTravelBatch(region, all)
+      },
       checkin: async region => {
         const rows = await checkinAllAccounts(
           await poolTargets(region),
@@ -5563,6 +5595,7 @@ export function apply(ctx: Context, config: Config): void {
       autoCheckin: pool?.autoCheckin === true,
       growthRedeem: pool?.growthRedeem === true,
       growthActivity: pool?.growthActivity === true,
+      growthTravel: pool?.growthTravel === true,
       // `!== false`, not `=== true`: this switch is opt-OUT, so an absent key
       // (an older profile, or one written before the field existed) must read as
       // ON. Spelling it the other way would make the Host default it off while
@@ -6235,8 +6268,121 @@ export function apply(ctx: Context, config: Config): void {
   refreshGrowthSchedules()
   ctx.effect(() => () => { stopGrowth() })
 
+  /* ---------------------------------------------------------------------- *
+   * Buddy cat travel (issue #463) — CN-only sibling of the growth jobs.
+   *
+   * Same timer shape as the growth jobs, kept separate because travel is NOT
+   * a once-a-day settlement: a trip lasts 1–4 hours and the reward must be
+   * collected before the next dispatch, so the job runs on a recurring
+   * heartbeat (the idle growth cadence, 30 minutes) for as long as the switch
+   * is on. It is gated on the opt-in switch alone, exactly like check-in and
+   * growth after #385 — pool.enabled is the routing switch, not consent for
+   * automation, and an empty member list still means no targets and no
+   * request.
+   *
+   * Only CN has the travel module: international accounts return an empty
+   * data object, so this loop never arms there and a hand-edited profile
+   * cannot make it spend requests per account on a refusal.
+   * ---------------------------------------------------------------------- */
+  const travelTimers: Partial<Record<WorkBuddyRegion, ReturnType<typeof setTimeout>>> = {}
+  const travelRunning: Partial<Record<WorkBuddyRegion, boolean>> = {}
+  // One lifetime per plugin instance. Disposal cancels manual and scheduled
+  // batches, including the current account, and prevents timer re-arming.
+  // A settings toggle controls only the clock, not this lifetime.
+  const travelLifetime = new AbortController()
+  const travelSignal = travelLifetime.signal
+  const TRAVEL_REGIONS: readonly WorkBuddyRegion[] = ['cn']
+
+  function travelEnabled(region: WorkBuddyRegion): boolean {
+    if (region !== 'cn') return false
+    return poolPreferencesOf(current(), region).growthTravel
+  }
+
+  /** One travel batch over the given targets — the ONE implementation both the timer and manual button call. */
+  async function runTravelBatch(region: WorkBuddyRegion, targets: readonly TravelTarget[]): Promise<TravelRow[]> {
+    const store = stacks[region].store
+    return runTravelAll(targets, {
+      signal: travelSignal,
+      credentialFor: id => store.credentialForUse(id),
+      readStatus: credential => client.fetchTravelStatus(credential as WorkBuddyCredential, travelSignal),
+      readLocations: credential => client.fetchTravelConfig(credential as WorkBuddyCredential, travelSignal),
+      depart: (credential, locationId) => client.departTravel(credential as WorkBuddyCredential, locationId, travelSignal),
+      claim: (credential, recordId) => client.claimTravel(credential as WorkBuddyCredential, recordId, travelSignal),
+      isNoBuddy: isTravelNoBuddyError,
+    })
+  }
+
+  async function travelTick(region: WorkBuddyRegion): Promise<void> {
+    if (travelSignal.aborted || travelRunning[region] === true) return
+    travelRunning[region] = true
+    try {
+      if (!travelEnabled(region)) return
+      const all: TravelTarget[] = (await poolMemberAccounts(region)).map(account => ({
+        accountId: account.id,
+        accountName: account.accountName,
+      }))
+      if (all.length > 0) await runTravelBatch(region, all)
+    } catch (error: unknown) {
+      ctx.logger.warn(`dsh-connect-workbuddy: travel tick failed (${region})`, error)
+    } finally {
+      travelRunning[region] = false
+      // Re-arm only when the switch is STILL on and no pending timer exists.
+      // A quick off→on can arm a fresh zero-delay timer while this tick is in
+      // flight; that timer fires (clearing its registration below), sees
+      // `travelRunning`, and returns — this line then keeps the heartbeat
+      // alive. When the tick settles while the switch is off, arm NOTHING: a
+      // timer armed during the off window would fire on the disabled early
+      // return and leave a ghost registration that makes the next enable skip
+      // scheduling forever.
+      if (!travelSignal.aborted && travelEnabled(region) && travelTimers[region] === undefined) {
+        scheduleTravel(region, TRAVEL_IDLE_MS)
+      }
+    }
+  }
+
+  function scheduleTravel(region: WorkBuddyRegion, delayMs: number): void {
+    if (travelSignal.aborted) return
+    const existing = travelTimers[region]
+    if (existing !== undefined) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      if (travelSignal.aborted) return
+      // Clear the registration as soon as the timer fires, BEFORE any running
+      // guard can return: a fired handle is not a pending timer, and leaving it
+      // registered would make `travelTick`'s finally skip re-arming.
+      if (travelTimers[region] === timer) delete travelTimers[region]
+      void travelTick(region)
+    }, delayMs)
+    timer.unref?.()
+    travelTimers[region] = timer
+  }
+
+  function syncTravel(): void {
+    if (travelSignal.aborted) return
+    for (const region of TRAVEL_REGIONS) {
+      if (travelEnabled(region)) {
+        if (travelTimers[region] === undefined) scheduleTravel(region, 0)
+        continue
+      }
+      const timer = travelTimers[region]
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        delete travelTimers[region]
+      }
+    }
+  }
+
+  function stopTravel(): void {
+    travelLifetime.abort()
+    for (const timer of Object.values(travelTimers)) clearTimeout(timer)
+    for (const region of Object.keys(travelTimers) as WorkBuddyRegion[]) delete travelTimers[region]
+  }
+
+  function refreshTravelSchedules(): void { syncTravel() }
+  refreshTravelSchedules()
+  ctx.effect(() => () => { stopTravel() })
+
   /* ----------------------------------------------------------------------
-   * Credential renewal: its own clock, as a peer of the three reward jobs.
+   * Credential renewal: its own clock, as a peer of the reward jobs.
    *
    * WHY NOT A SUB-STEP of check-in. The reward jobs all talk to APIs a consumer
    * account owns, so they deliberately skip enterprise members (`enterprise` in
@@ -6442,6 +6588,9 @@ export function apply(ctx: Context, config: Config): void {
       // The two growth switches (issue #286) are volatile siblings; re-arm or
       // disarm their timers on the same update so a toggle takes effect at once.
       refreshGrowthSchedules()
+      // The cat-travel switch (issue #463) is a volatile sibling too: toggling
+      // it arms or disarms its CN timer immediately, with no restart.
+      refreshTravelSchedules()
       // Credential renewal is a sibling too, with its own clock: same rule, the
       // switch has to bite on the next write rather than at the next restart.
       refreshCredentialSchedules()
