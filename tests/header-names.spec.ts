@@ -61,12 +61,13 @@ describe('describeRequestHeaderNames', () => {
     expect(names).toContain('X-Conversation-ID')
   })
 
-  it('reports the device pair only when the salt is actually available', () => {
+  it('reports the device pair only when the salt is actually available (balanced tier)', () => {
     // The pair is derived FROM the salt; without one there is nothing to send,
     // and reporting it anyway would make `doctor` claim an identity the request
-    // never carried.
-    expect(describeRequestHeaderNames('chat', credential)).not.toContain('X-Machine-ID')
-    const withSalt = describeRequestHeaderNames('chat', credential, { deviceSalt: SALT })
+    // never carried. The default `desktop` tier does not send the pair at all —
+    // see cn-desktop-wire.spec.ts — so this pins the balanced tier explicitly.
+    expect(describeRequestHeaderNames('chat', credential, { profile: 'balanced' })).not.toContain('X-Machine-ID')
+    const withSalt = describeRequestHeaderNames('chat', credential, { profile: 'balanced', deviceSalt: SALT })
     expect(withSalt).toContain('X-Machine-ID')
     expect(withSalt).toContain('X-Session-ID')
   })
@@ -80,9 +81,11 @@ describe('describeRequestHeaderNames', () => {
       expect(describeRequestHeaderNames(kind, credential, { deviceSalt: SALT, deviceToken: 'v3:abc' }), kind)
         .toContain('X-Device-Token')
     }
-    // refresh 不参与身份统一，永远不带。
-    expect(describeRequestHeaderNames('refresh', credential, { deviceSalt: SALT, deviceToken: 'v3:abc' }))
+    // balanced 的 refresh 不参与身份统一，永远不带；desktop 档有真 token 时会带。
+    expect(describeRequestHeaderNames('refresh', credential, { profile: 'balanced', deviceSalt: SALT, deviceToken: 'v3:abc' }))
       .not.toContain('X-Device-Token')
+    expect(describeRequestHeaderNames('refresh', credential, { deviceSalt: SALT, deviceToken: 'v3:abc' }))
+      .toContain('X-Device-Token')
   })
 
   it('never sends the token in the conservative tier', () => {
@@ -128,10 +131,20 @@ describe('describeRequestHeaderNames', () => {
     expect(names).toContain('X-Machine-ID')
   })
 
-  it('keeps refresh authenticated by its own header, not by Bearer', () => {
-    const names = describeRequestHeaderNames('refresh', credential)
+  it('keeps refresh authenticated by its own header, not by Bearer (balanced tier)', () => {
+    const names = describeRequestHeaderNames('refresh', credential, { profile: 'balanced' })
     expect(names).toContain('X-Refresh-Token')
     expect(names).not.toContain('Authorization')
+  })
+
+  it('desktop refresh carries both the old access token and the refresh token', () => {
+    // Official 5.13.x refresh sends Authorization + X-Refresh-Token together;
+    // the desktop tier mirrors that captured shape (see cn-desktop-wire.spec.ts).
+    const names = describeRequestHeaderNames('refresh', credential)
+    expect(names).toContain('X-Refresh-Token')
+    expect(names).toContain('Authorization')
+    expect(names).toContain('X-Client-Version')
+    expect(names).not.toContain('Origin')
   })
 
   it('returns names only — never a value', () => {

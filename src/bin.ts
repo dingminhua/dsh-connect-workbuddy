@@ -38,7 +38,7 @@ import { ensureDeviceSalt, readDeviceSalt } from './device-salt.ts'
 import { readDeviceTokenFile, WORKBUDDY_DEVICE_TOKEN_FILE_ENV } from './device-token.ts'
 import { readDeviceSettings } from './device-profile.ts'
 import { createTuringSdk } from './turing-sdk.ts'
-import { WorkBuddyUpstreamClient, APP_VERSION, DEFAULT_WIRE_PROFILE, describeRequestHeaderNames, isGatewayAuthRejection } from './upstream.ts'
+import { WorkBuddyUpstreamClient, CN_DESKTOP_APP_VERSION, DEFAULT_WIRE_PROFILE, describeRequestHeaderNames, isGatewayAuthRejection } from './upstream.ts'
 import { resolveCnGateway, WORKBUDDY_CN_BASE_ENV } from './cn-gateway.ts'
 import { cnGatewayProbeLines, probeCnGateways } from './cn-gateway-probe.ts'
 import type { CnGatewayProbeEntry } from './cn-gateway-probe.ts'
@@ -461,7 +461,8 @@ async function doctor(jsonOutput: boolean): Promise<number> {
   const deviceSettings = await readDeviceSettings()
   const deviceTier = deviceSettings.mode
   const turing = createTuringSdk({
-    productVersion: APP_VERSION,
+    // 与出站自称的桌面版本同源（desktop 档为 5.13.2），见 index.ts 的同处注释。
+    productVersion: CN_DESKTOP_APP_VERSION,
     // 卡片上填的目录（作者意见 #1）：doctor 与插件读同一份设置，所以排障时
     // 两边看到的目录不会一个有一个没有。
     dirSource: async () => (await readDeviceSettings()).sdkDir,

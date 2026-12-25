@@ -212,7 +212,7 @@ import type { TravelRow, TravelTarget } from './growth-travel.ts'
 import { createFileRosterSeenStore } from './roster-seen-store.ts'
 import type { RosterSeenStore } from './roster-seen-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { WorkBuddyUpstreamClient, APP_VERSION, businessCodeOf, knownRegionOf, regionOf, growthHostOf, isTravelNoBuddyError, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
+import { WorkBuddyUpstreamClient, CN_DESKTOP_APP_VERSION, businessCodeOf, knownRegionOf, regionOf, growthHostOf, isTravelNoBuddyError, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
@@ -927,19 +927,27 @@ export interface Config {
   /**
    * 出站身份档位（`docs/DEVICE-IDENTITY-AUDIT.md` 的 P1）。
    *
-   * `balanced`（默认）让每一条出站请求说同一种话：`X-Product` / `X-IDE-Name` /
+   * `desktop`（默认，2026-12-25 起）只接管国内区的 chat / refresh：对齐官方
+   * WorkBuddy 5.13.2 桌面端的三段式 UA、X-Client-* / x-stainless-* / X-Agent-*
+   * 头族、会话与链路头，不再发盐派生的 X-Machine-ID / X-Session-ID，chat 与
+   * refresh 默认走 www.workbuddy.cn。国际区与其它路径沿用 `balanced`。
+   *
+   * `balanced` 让每一条出站请求说同一种话：`X-Product` / `X-IDE-Name` /
    * `X-IDE-Type` 同值 `WorkBuddy`，加 `X-Agent-Purpose`、`X-CodeBuddy-Request`、
    * `Accept-Language`、`X-Root-Request-ID`，以及按账号派生的一对
    * `X-Machine-ID` / `X-Session-ID`；billing 域补齐 UA / Origin / Referer。
+   * 2026-12-25 之前它是默认档，现保留为回退档，字节不变。
    *
    * `conservative` 逐字节还原 5.16.0：**连 `X-Product: SaaS` 这个改名前的值也还原**，
    * 因为"回退了但没完全回退"会造出第三个从未上线过的形状，排查时最误导人。
    *
-   * 为什么默认已经是 `balanced`：P0.5 的对照实验（2026-10-31）证实这组头有效。
-   * 留这一档不是为了默认值，是为了让"某台机器上某个账号忽然不行了"能先换档排除，
-   * 而不必先回滚一个版本。
+   * 为什么改成 `desktop` 默认：国内网关在 2026-12 中下旬起对「旧 CLI UA + 5.8.3
+   * IDE 版本 + 派生设备头」的 CN chat 反复出现首条 200、随后整会话被吊销（#477）。
+   * 同期的 WorkBuddy-Switch2api、TraeWorkAssistant、workbuddy2api-panel/hub 等
+   * 实现均已把 CN chat 对齐官方 5.13.x 桌面端形态。留另外两档是为了让"换回来"
+   * 成为一个配置项而不是一次回滚发版。
    */
-  wireProfile?: 'conservative' | 'balanced'
+  wireProfile?: 'conservative' | 'balanced' | 'desktop'
   /**
    * How often the card refreshes its account table, in milliseconds.
    *
@@ -1633,10 +1641,10 @@ export const Config: z<Config> = z.object({
       .description("Route B (默认关): derive the upstream X-Conversation-ID from the HOST session id instead of the request prefix. The session id reaches the loopback shim as pi-ai session-affinity headers and is replaced by a domain-separated digest before anything is sent upstream — the real session id never leaves the process. Independent of route A; takes effect on the next request without a reload. See docs/ROUTE-B-SESSION-ID.md. No upstream cache-key or routing mechanism is asserted."),
   ) as unknown as z<boolean>,
   wireProfile: asVolatile(
-    z.union([z.const('conservative'), z.const('balanced')])
-      .default('balanced')
-      .description('Outbound identity profile. "balanced" (default) makes every request claim the same client (WorkBuddy product/IDE/agent headers, X-CodeBuddy-Request, Accept-Language, X-Root-Request-ID, and a per-account X-Machine-ID/X-Session-ID pair) and gives the billing routes a User-Agent plus Origin/Referer. "conservative" restores the 5.16.0 bytes exactly, including X-Product: SaaS.'),
-  ) as unknown as z<'conservative' | 'balanced'>,
+    z.union([z.const('conservative'), z.const('balanced'), z.const('desktop')])
+      .default('desktop')
+      .description('Outbound identity profile. "desktop" (default) mirrors the official WorkBuddy 5.13.2 desktop client on CN chat and token refresh (three-part UA, X-Client-* / x-stainless-* / X-Agent-* headers, www.workbuddy.cn, no salt-derived X-Machine-ID/X-Session-ID); other routes and the global region keep the "balanced" shape. "balanced" keeps the previous P1 headers byte-for-byte (WorkBuddy product/IDE/agent headers, X-CodeBuddy-Request, Accept-Language, X-Root-Request-ID, and a per-account X-Machine-ID/X-Session-ID pair). "conservative" restores the 5.16.0 bytes exactly, including X-Product: SaaS.'),
+  ) as unknown as z<'conservative' | 'balanced' | 'desktop'>,
   /**
    * How often the card re-reads the usage document.
    *
@@ -2035,7 +2043,9 @@ export function apply(ctx: Context, config: Config): void {
    */
   const deviceSdkEnabled = (): boolean => unwrapVolatile(config.deviceSdkEnabled) === true
   const turing = createTuringSdk({
-    productVersion: APP_VERSION,
+    // 设备 token 的 productVersion 必须与出站自称的桌面版本一致（desktop 档
+    // 的 chat 头是 5.13.2）；旧值 5.8.3 来自 PRODUCT_UA，只留给 balanced 档。
+    productVersion: CN_DESKTOP_APP_VERSION,
     dirSource: () => deviceProfiles.sdkDir(),
     // getter 而非求值后的布尔：句柄活到卸载，设置随时会变。
     get enabled() { return deviceSdkEnabled() },
