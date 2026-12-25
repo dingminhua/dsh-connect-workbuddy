@@ -1672,10 +1672,10 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       //
       // Beside the pool switch because it is the same kind of decision — "the
       // plugin may act on these accounts by itself" — and because the accounts
-      // it acts on are exactly the ones checked below it. Only on a region with
-      // a check-in at all: the international gateway has none, and offering a
-      // switch whose only outcome is a predictable refusal is worse than
-      // omitting it.
+      // it acts on are exactly the ones checked below it. Rendered whenever the
+      // Host reports a check-in capability — both the CN and international
+      // regions have one — so a Host that offers none never shows a switch whose
+      // only outcome is a predictable refusal.
       pool.checkinSupported
         ? h('div', { className: 'dsm-workbuddy-pool-auto-checkin' },
             // The SAME DOM shape as the pool switch above: a row that holds
@@ -1753,8 +1753,9 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       // GROWTH CENTER (issue #286): two opt-in background jobs, BOTH regions,
       // plus the CN-only cat-travel switch (issue #463). Same DOM shape as
       // the check-in switch, same "draft until Save" rule. Kept separate from
-      // check-in because the growth API exists in both regions — the
-      // international account has no check-in but DOES have these rewards.
+      // check-in because the growth API is its own feature set — check-in and
+      // growth rewards are reported separately by the Host and can differ by
+      // region.
       // The travel switch is rendered only when the Host reports the region
       // supports it (CN); a global card never offers a control that could only
       // be refused.

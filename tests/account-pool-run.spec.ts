@@ -47,28 +47,36 @@ function runner(
   } = {},
 ): WorkBuddyPoolRunnerDeps & { calls: string[] } {
   const calls: string[] = []
-  const checked = overrides.checked ?? {}
+  // Mutable on purpose: a successful claim flips today's check-in state, so the
+  // post-claim status re-read observes the transition the real upstream makes.
+  const checked: Record<string, boolean> = { ...overrides.checked }
+  const fetchCheckinStatus = overrides.fetchCheckinStatus ?? (async (cred: WorkBuddyCredential) => {
+    calls.push(`status:${cred.uin}`)
+    return {
+      active: true,
+      todayCheckedIn: checked[cred.uin ?? ''] === true,
+      streakDays: 1,
+      dailyCredit: 60,
+      todayCredit: 0,
+      isStreakDay: false,
+      nextStreakDay: 2,
+      streakBonusDays: 0,
+      streakBonusCredit: 0,
+    }
+  })
+  const claimDailyCheckin = overrides.claimDailyCheckin ?? (async (cred: WorkBuddyCredential) => {
+    calls.push(`claim:${cred.uin}`)
+    return { credit: 60, streakDays: 7 }
+  })
   return {
     calls,
     credentialFor: overrides.credentialFor ?? credentialsFor(['a', 'b', 'c']),
-    fetchCheckinStatus: overrides.fetchCheckinStatus ?? (async (cred: WorkBuddyCredential) => {
-      calls.push(`status:${cred.uin}`)
-      return {
-        active: true,
-        todayCheckedIn: checked[cred.uin ?? ''] === true,
-        streakDays: 1,
-        dailyCredit: 60,
-        todayCredit: 0,
-        isStreakDay: false,
-        nextStreakDay: 2,
-        streakBonusDays: 0,
-        streakBonusCredit: 0,
-      }
-    }),
-    claimDailyCheckin: overrides.claimDailyCheckin ?? (async (cred: WorkBuddyCredential) => {
-      calls.push(`claim:${cred.uin}`)
-      return { credit: 60, streakDays: 7 }
-    }),
+    fetchCheckinStatus,
+    claimDailyCheckin: async (cred: WorkBuddyCredential) => {
+      const claim = await claimDailyCheckin(cred)
+      checked[cred.uin ?? ''] = true
+      return claim
+    },
     probe: overrides.probe ?? (async (cred: WorkBuddyCredential, modelId: string) => {
       calls.push(`probe:${cred.uin}:${modelId}`)
       return { modelId, outcome: 'ok', elapsedMs: 1_000 } as WorkBuddyProbeResult
@@ -88,7 +96,8 @@ describe('checkinAllAccounts', () => {
 
     expect(rows.map(row => row.status)).toEqual(['skipped', 'skipped', 'claimed'])
     expect(rows[0]?.reason).toBe('read-only')
-    expect(deps.calls).toEqual(['status:a', 'claim:a'])
+    // status → claim → status: the successful claim is re-read to confirm it.
+    expect(deps.calls).toEqual(['status:a', 'claim:a', 'status:a'])
     expect(rows[0]?.message).toContain('read-only')
   })
 
@@ -109,6 +118,10 @@ describe('checkinAllAccounts', () => {
     expect(rows.map(row => row.status)).toEqual(['claimed', 'claimed', 'claimed'])
     expect(rows[0]?.credit).toBe(60)
     expect(rows[0]?.streakDays).toBe(7)
+    // Each claim is followed by one status readback before success is recorded.
+    for (const id of ['a', 'b', 'c']) {
+      expect(deps.calls.filter(call => call === `status:${id}`)).toHaveLength(2)
+    }
   })
 
   it('does not pre-skip an enterprise hint when upstream says check-in is active (#504)', async () => {
@@ -185,6 +198,67 @@ describe('checkinAllAccounts', () => {
     expect(rows[1]?.message).toBe('upstream 502')
   })
 
+  it('reports failed when the post-claim readback still says todayCheckedIn is false', async () => {
+    // The upstream can answer the claim with code 0 ("already claimed") without
+    // the reward actually landing. A clean claim response is not proof: only the
+    // readback may turn the row into `claimed`, otherwise the day would be
+    // remembered as done while the credits never arrived.
+    const statusReads: string[] = []
+    const deps = runner({
+      fetchCheckinStatus: async (cred: WorkBuddyCredential) => {
+        statusReads.push(cred.uin ?? '')
+        return {
+          active: true,
+          todayCheckedIn: false,
+          streakDays: 1,
+          dailyCredit: 60,
+          todayCredit: 0,
+          isStreakDay: false,
+          nextStreakDay: 2,
+          streakBonusDays: 0,
+          streakBonusCredit: 0,
+        }
+      },
+    })
+    const rows = await checkinAllAccounts([TARGETS[0] as WorkBuddyPoolTarget], deps)
+    expect(statusReads).toEqual(['a', 'a'])
+    expect(deps.calls).toEqual(['claim:a'])
+    expect(rows[0]?.status).toBe('failed')
+    expect(rows[0]?.message).toContain('not confirmed')
+    // A failed row must not carry the unearned credit/streak as if it landed.
+    expect(rows[0]?.credit).toBeUndefined()
+    expect(rows[0]?.streakDays).toBeUndefined()
+  })
+
+  it('reports failed when the post-claim status readback throws', async () => {
+    // Claim succeeded but could not be confirmed: still not a success row, so
+    // the day is not recorded as done and the next tick may verify it.
+    let reads = 0
+    const deps = runner({
+      fetchCheckinStatus: async (cred: WorkBuddyCredential) => {
+        reads += 1
+        if (reads > 1) throw new Error('readback unavailable')
+        return {
+          active: true,
+          todayCheckedIn: false,
+          streakDays: 1,
+          dailyCredit: 60,
+          todayCredit: 0,
+          isStreakDay: false,
+          nextStreakDay: 2,
+          streakBonusDays: 0,
+          streakBonusCredit: 0,
+        }
+      },
+    })
+    const rows = await checkinAllAccounts([TARGETS[0] as WorkBuddyPoolTarget], deps)
+    expect(reads).toBe(2)
+    expect(deps.calls).toEqual(['claim:a'])
+    expect(rows[0]?.status).toBe('failed')
+    expect(rows[0]?.message).toBe('readback unavailable')
+    expect(rows[0]?.credit).toBeUndefined()
+  })
+
   it('treats an inactive check-in window as failed, not as already-claimed', async () => {
     const deps = runner({
       fetchCheckinStatus: async (cred: WorkBuddyCredential) => ({
@@ -210,9 +284,9 @@ describe('checkinAllAccounts', () => {
     const deps = runner()
     await checkinAllAccounts(TARGETS, deps)
     expect(deps.calls).toEqual([
-      'status:a', 'claim:a',
-      'status:b', 'claim:b',
-      'status:c', 'claim:c',
+      'status:a', 'claim:a', 'status:a',
+      'status:b', 'claim:b', 'status:b',
+      'status:c', 'claim:c', 'status:c',
     ])
   })
 
@@ -231,7 +305,7 @@ describe('checkinAllAccounts', () => {
     const deps = runner()
     const rows = await checkinAllAccounts([TARGETS[0] as WorkBuddyPoolTarget], deps)
     expect(rows).toHaveLength(1)
-    expect(deps.calls).toEqual(['status:a', 'claim:a'])
+    expect(deps.calls).toEqual(['status:a', 'claim:a', 'status:a'])
   })
 })
 

@@ -141,6 +141,25 @@ async function writeAuthFixture(root: string): Promise<string> {
   return path
 }
 
+/** Write one international sign-in (workbuddy.ai) and return its path. */
+async function writeGlobalAuthFixture(root: string): Promise<string> {
+  const dir = join(root, 'auth-global')
+  await mkdir(dir, { recursive: true })
+  const path = join(dir, 'workbuddy-ai-desktop.info')
+  await writeFile(path, JSON.stringify({
+    account: { uid: 'uid-global-1', uin: '100000000001', nickname: 'Global Alpha', enterpriseId: '' },
+    auth: {
+      accessToken: 'token-global-alpha',
+      refreshToken: 'refresh-global-alpha',
+      tokenType: 'Bearer',
+      domain: 'www.workbuddy.ai',
+      expiresAt: Date.now() + 86_400_000,
+      refreshExpiresAt: Date.now() + 7 * 86_400_000,
+    },
+  }), 'utf8')
+  return path
+}
+
 /** Promote the first fixture account to plugin-owned for spending/write batches. */
 async function promoteFirstFixtureToPlugin(accountId: string): Promise<void> {
   const home = process.env.DSH_HOME
@@ -1360,6 +1379,9 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
     await promoteFirstFixtureToPlugin(accountId)
     let claims = 0
     let statusReads = 0
+    // A successful claim flips today's status upstream; the post-claim readback
+    // in checkinOne must observe that transition to record the account as done.
+    let checkedInToday = false
     const realFetch = globalThis.fetch
     globalThis.fetch = (async (url: unknown) => {
       const text = String(url)
@@ -1368,11 +1390,12 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
         // Not checked in today: exactly the state the poll is supposed to act on.
         return new Response(JSON.stringify({
           code: 0,
-          data: { today_checked_in: false, active: true, streak_days: 0 },
+          data: { today_checked_in: checkedInToday, active: true, streak_days: 0 },
         }), { status: 200 })
       }
       if (text.includes('daily-checkin')) {
         claims += 1
+        checkedInToday = true
         return new Response(JSON.stringify({
           code: 0,
           data: { credit: 10, streak_days: 1, is_streak_day: false },
@@ -1473,15 +1496,17 @@ describe('the automatic check-in status line does not survive midnight (#232)', 
     const accountId = await discoverAccountId(authFile)
     await promoteFirstFixtureToPlugin(accountId)
     const realFetch = globalThis.fetch
+    let checkedInToday = false
     globalThis.fetch = (async (url: unknown) => {
       const text = String(url)
       if (text.includes('checkin-activity-status')) {
         return new Response(JSON.stringify({
           code: 0,
-          data: { today_checked_in: false, active: true },
+          data: { today_checked_in: checkedInToday, active: true },
         }), { status: 200 })
       }
       if (text.includes('daily-checkin')) {
+        checkedInToday = true
         return new Response(JSON.stringify({
           code: 0,
           data: { credit: 10, streak_days: 1 },
@@ -1528,6 +1553,54 @@ describe('the automatic check-in status line does not survive midnight (#232)', 
         vi.useRealTimers()
       }
     } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+})
+
+describe('the international region offers the daily check-in (workbuddy.ai)', () => {
+  it('reports checkinSupported and reads today\'s checked-in state through the real Host', async () => {
+    const authFile = await writeGlobalAuthFixture(root)
+    // Discover the real account id first; the pool is then remounted around it.
+    const discovery = await mount({ authFile, regions: { global: { enabled: true } } })
+    const listed = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=global` })
+    const accountId = ((listed.body['accounts'] ?? []) as { id: string }[])[0]?.id
+    expect(accountId, 'fixture must produce an international account').toBeDefined()
+    await discovery.fiber.dispose()
+    context = undefined
+
+    const realFetch = globalThis.fetch
+    const requested: string[] = []
+    globalThis.fetch = (async (url: unknown) => {
+      const target = String(url)
+      requested.push(target)
+      if (target.includes('checkin-activity-status')) {
+        return new Response(JSON.stringify({
+          code: 0,
+          data: { active: true, today_checked_in: true, streak_days: 4 },
+        }))
+      }
+      return new Response(JSON.stringify({ code: 0, data: {} }))
+    }) as typeof fetch
+    let mounted: Context | undefined
+    try {
+      mounted = await mount({ authFile, regions: { global: {
+        enabled: true,
+        pool: { enabled: true, memberAccountIds: [accountId] },
+      } } })
+      const { body } = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=global` })
+      const pool = body['pool'] as {
+        checkinSupported?: boolean
+        accounts?: { accountId: string, checkedInToday?: boolean }[]
+      } | undefined
+      expect(pool?.checkinSupported, 'the international card must offer check-in').toBe(true)
+      const row = pool?.accounts?.find(account => account.accountId === accountId)
+      expect(row?.checkedInToday, 'the international row must report its checked-in state').toBe(true)
+      // The status read must follow the international credential's own billing host.
+      expect(requested.some(url => url.startsWith('https://www.workbuddy.ai/') && url.includes('checkin-activity-status'))).toBe(true)
+    } finally {
+      await mounted?.fiber.dispose()
+      context = undefined
       globalThis.fetch = realFetch
     }
   })

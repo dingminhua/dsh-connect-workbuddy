@@ -29,6 +29,10 @@ import type { WorkBuddyCheckinStatus } from './upstream.ts'
 export interface WorkBuddyPoolCheckinRow {
   accountId: string
   accountName: string
+  /**
+   * `claimed` means the post-claim status re-read confirmed `todayCheckedIn`
+   * became true — a clean claim response alone is not enough.
+   */
   status: 'claimed' | 'already' | 'failed' | 'skipped'
   /** Credits gained, when the upstream stated a figure. */
   credit?: number
@@ -101,6 +105,10 @@ export const POOL_BATCH_GAP_MS = 400
  * today is reported as `already` and NO write is attempted. A failure on one
  * account is recorded on that row and the batch continues.
  *
+ * A claim is reported as `claimed` only when the status read AFTER the claim
+ * confirms `todayCheckedIn: true`; otherwise the row is `failed`, so callers
+ * never record an unconfirmed claim as done for the day.
+ *
  * Never throws: every problem becomes a row, because a batch that aborted on
  * its first bad account would hide the state of all the others.
  */
@@ -132,7 +140,14 @@ export async function checkinAllAccounts(
   return rows
 }
 
-/** One account's check-in, reduced to its row. */
+/**
+ * One account's check-in, reduced to its row.
+ *
+ * The claim response alone is not proof the reward landed: an upstream
+ * 「already claimed」 answer can still come back as a clean success while
+ * `todayCheckedIn` stays false. Reporting `claimed` then would mark the day
+ * done with no credits received, so success is gated on a fresh status read.
+ */
 async function checkinOne(
   target: WorkBuddyPoolTarget,
   deps: WorkBuddyPoolRunnerDeps,
@@ -165,6 +180,18 @@ async function checkinOne(
     }
     if (status.todayCheckedIn) return { ...base, status: 'already' }
     const claim = await deps.claimDailyCheckin(credential)
+    // Re-read the authoritative status after claiming; the earlier reading
+    // predates the write and cannot confirm it. Only a true `todayCheckedIn`
+    // is evidence the reward was actually credited — otherwise leave the row
+    // `failed` so it is retried instead of remembered as done today.
+    const after = await deps.fetchCheckinStatus(credential)
+    if (!after.todayCheckedIn) {
+      return {
+        ...base,
+        status: 'failed',
+        message: 'check-in was not confirmed after claim (todayCheckedIn is still false)',
+      }
+    }
     return {
       ...base,
       status: 'claimed',

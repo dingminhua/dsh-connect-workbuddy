@@ -50,13 +50,13 @@ import type { WorkBuddyRegion } from './upstream.ts'
 /**
  * Regions that have a daily check-in at all.
  *
- * The CN gateway runs a consumer check-in; the international one does not. The
- * card hides the switch on a region without one, and this predicate is the
- * single place that fact is stated for the background path — the manual button
- * asks `checkinSupported` on the same rule.
+ * BOTH the CN and the international gateway run a consumer check-in, each on
+ * its own billing host. This list is the single place the background runner
+ * arms timers from; the card and the manual route ask the Host's
+ * `checkinSupported`, so the two must stay in step.
  */
 export function autoCheckinRegions(): readonly WorkBuddyRegion[] {
-  return ['cn']
+  return ['cn', 'global']
 }
 
 /**
@@ -119,7 +119,8 @@ export interface AutoCheckinState {
   /** The local day this state describes; a different day resets everything. */
   day: string
   /**
-   * Accounts confirmed done TODAY: `claimed` or `already`.
+   * Accounts confirmed done TODAY: `claimed` (whose post-claim status re-read
+   * proved `todayCheckedIn`) or `already`.
    *
    * A `failed` row is deliberately NOT recorded, so the next tick retries it
    * while leaving the successful accounts alone.

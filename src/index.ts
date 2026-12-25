@@ -761,8 +761,9 @@ export interface WorkBuddyPoolPreferences {
    * reasoning still holds — what changed is that the user can now make that
    * decision once and have it honoured.
    *
-   * Only the CN region has a check-in, so the card hides the switch elsewhere
-   * and the runner refuses to start there.
+   * Both the CN and the international regions have a daily check-in; the card
+   * shows the switch wherever the Host reports `checkinSupported`, and the
+   * runner arms one timer per region.
    */
   autoCheckin?: boolean
   /**
@@ -1177,11 +1178,13 @@ const poolConfig = z.object({
    * idempotent upstream. So the trade is "one switch" against "a 32-day streak
    * lost to a weekend".
    *
-   * Only the CN region has a check-in; the switch is hidden elsewhere and the
-   * runner refuses to start there, so a hand-edited profile cannot make the
-   * background path spend a request per account per day learning a refusal.
+   * Both the CN and the international regions have a daily check-in; the card
+   * shows the switch wherever the Host reports `checkinSupported`, and the
+   * runner arms one timer per region. Each account is still gated by the
+   * upstream activity status, so an account without an active campaign is
+   * reported rather than assumed.
    */
-  autoCheckin: z.boolean().default(false).description('Claim the daily check-in automatically for the accounts checked into this pool (opt-in). Idempotent: an account already checked in today is reported, never re-claimed. Only the CN region has a daily check-in.'),
+  autoCheckin: z.boolean().default(false).description('Claim the daily check-in automatically for the accounts checked into this pool (opt-in). Idempotent: an account already checked in today is reported, never re-claimed. Available in both the CN and international regions; a claim counts only after the post-claim status confirms todayCheckedIn.'),
   growthRedeem: z.boolean().default(false).description('Redeem claimable streak-growth tiers automatically (opt-in, both regions). Only tiers the gateway marks available are written; a locked tier is skipped. Idempotent across repeat runs.'),
   growthActivity: z.boolean().default(false).description('Light up "active today" via one console ACP session per account per day (opt-in, both regions). Spends a small amount of credit. Idempotent: an already-active account sends no session.'),
   growthTravel: z.boolean().default(false).description('Claim finished Buddy trips and dispatch idle Buddies again automatically (opt-in, CN only). Checked every 30 minutes. Never writes while a trip is traveling, never dispatches after a failed claim, and never bypasses the server daily quota. A Buddy not adopted yet is skipped.'),
@@ -4341,7 +4344,7 @@ export function apply(ctx: Context, config: Config): void {
         // Skip the read entirely when the pool is off: the card renders no pool
         // section in that state, so N upstream requests per poll would be pure
         // waste (and cost, on the upstream's side).
-        if (region !== 'cn' || !poolPreferencesOf(current(), region).enabled) return {}
+        if (!poolPreferencesOf(current(), region).enabled) return {}
         const store = stacks[region].store
         const accounts = await store.accounts()
         const entries = await Promise.all(accounts.map(async account => {
@@ -4483,10 +4486,10 @@ export function apply(ctx: Context, config: Config): void {
         return workbuddyAccountId(credential)
       },
       /**
-       * Only the CN app rewards a daily check-in; the international region has
-       * no equivalent here, so its card must not offer the action.
+       * Both the CN and the international apps reward a daily check-in, each on
+       * its own billing host, so both cards offer the action.
        */
-      checkinSupported: region => region === 'cn',
+      checkinSupported: () => true,
       /**
        * What the background check-in has settled today (issue #191).
        *

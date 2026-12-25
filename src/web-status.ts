@@ -860,7 +860,7 @@ export interface WorkBuddyPoolDeps {
    * definite "not checked in" — a claim that would contradict the check-in the
    * user just performed.
    *
-   * Only the CN region has a check-in to report; see {@link checkinSupported}.
+   * Both regions have a check-in to report; see {@link checkinSupported}.
    */
   checkedInToday?(region: WorkBuddyRegion): Promise<Readonly<Record<string, boolean>>>
   /**
@@ -936,11 +936,10 @@ export interface WorkBuddyPoolDeps {
   /**
    * Whether this region offers the daily check-in action at all.
    *
-   * The CN app rewards a daily check-in; the international region is not offered
-   * one here, so its card must not show the button and its route must refuse the
-   * action. A capability rather than a region name compared in the browser: the
-   * policy belongs in the Host, and the card should not have to know which
-   * regions happen to have the feature.
+   * Both the CN and the international apps reward a daily check-in, though the
+   * capability stays a Host answer rather than a region name compared in the
+   * browser: older Hosts may still report false, and the card follows whatever
+   * the Host offers instead of deciding the policy itself.
    */
   checkinSupported?(region: WorkBuddyRegion): boolean
   /**

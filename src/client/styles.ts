@@ -875,7 +875,7 @@ export const WORKBUDDY_CARD_CSS = `
  * whole row to be three.
  *
  * NAMED AREAS, not five anonymous tracks. Every cell declares where it goes, so
- * a cell that is absent — the international region renders no check-in — leaves
+ * a cell that is absent — a Host that reports no check-in renders none — leaves
  * its area empty instead of pulling the cells after it into the wrong columns.
  * That failure is not hypothetical: it is what made the international table
  * stack (5.20.26), where a template naming five cells over four tracks was

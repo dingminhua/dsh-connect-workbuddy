@@ -247,11 +247,11 @@ describe('pendingTargets', () => {
 })
 
 describe('autoCheckinRegions', () => {
-  it('is CN only, matching the manual button', () => {
-    // The international gateway has no consumer check-in. If this ever widens,
-    // the background runner would spend a request per account per day to learn a
-    // predictable refusal.
-    expect(autoCheckinRegions()).toEqual(['cn'])
+  it('covers both the CN and the international regions', () => {
+    // Both gateways run a consumer check-in. The background runner arms one
+    // timer per listed region; leaving global out left international accounts
+    // with no automatic check-in at all.
+    expect(autoCheckinRegions()).toEqual(['cn', 'global'])
   })
 })
 
