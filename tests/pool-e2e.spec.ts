@@ -1397,10 +1397,16 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
       // The status read came FIRST — the claim is not blind. That ordering is the
       // idempotency guarantee: a blind claim would be a second write path.
       expect(statusReads).toBeGreaterThan(0)
-      // And the card is told the day is done, so the work is observable.
-      const { body } = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
-      const pool = body['pool'] as { autoCheckinToday?: { done: number, total: number, pending: number } } | undefined
-      expect(pool?.autoCheckinToday).toMatchObject({ done: 1, total: 1, pending: 0 })
+      // The mock counts the request before the tick refreshes balances and folds
+      // the result. Wait for the card to report a scope, not just a sent request.
+      let today: { done: number, total: number, pending: number } | undefined
+      await waitFor(async () => {
+        const { body } = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
+        const pool = body['pool'] as { autoCheckinToday?: typeof today } | undefined
+        today = pool?.autoCheckinToday
+        return today !== undefined && today.total > 0
+      }, 'the automatic check-in result to reach the card')
+      expect(today).toMatchObject({ done: 1, total: 1, pending: 0 })
     } finally {
       globalThis.fetch = realFetch
     }
