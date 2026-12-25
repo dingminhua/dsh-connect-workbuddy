@@ -127,6 +127,7 @@ function signedInStore(): unknown {
     uin: '100000000001',
     nickname: 'Alpha',
     source: 'desktop',
+    owner: 'plugin',
     filePath: '/tmp/a.info',
   }
   return {
@@ -893,6 +894,7 @@ describe('the benefit claim route', () => {
       uid: 'uid-ent',
       enterpriseId: 'ent-1',
       source: 'desktop',
+      owner: 'plugin',
       filePath: '/tmp/ent.info',
     }
     const captured: CapturedEntry[] = []

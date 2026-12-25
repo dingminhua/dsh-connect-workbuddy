@@ -247,6 +247,11 @@ describe('exclusionOf', () => {
     expect(exclusionOf({ outcome: 'policy-rejected', atMs: NOW }, NOW + 1)).toBeUndefined()
   })
 
+  it('does not exclude or cool down an account for model-tier 11158', () => {
+    expect(exclusionOf({ outcome: 'model-tier', atMs: NOW }, NOW)).toBeUndefined()
+    expect(exclusionOf({ outcome: 'model-tier', atMs: NOW }, NOW + 86_400_000)).toBeUndefined()
+  })
+
   it('benches an upstream-restricted account until re-authentication (issue #127)', () => {
     // Unlike a content refusal, 11140 restricted-account is a statement about
     // THIS credential; another account is the remedy and this one must not be

@@ -313,7 +313,9 @@ export const en = {
   // #379: a saved catalog can retain a retired id; 11102 is the upstream saying
   // the model is no longer served, for every account alike.
   'row.probeModelNotFound': '✗ Model no longer served upstream (11102) — pick a live test model; this account is fine',
+  'row.probeModelTier': 'This account plan does not include the model (not an API-key failure)',
   'row.probeUnavailable': '✗ The upstream could not be reached — no usable answer came back',
+  'row.probeSkipped': 'Skipped: desktop/import credentials are read-only; use the WorkBuddy app or plugin OAuth',
   'row.probeFailed': '✗ Test failed',
   'row.probeFailedStatus': '✗ Test failed (HTTP {status})',
   'row.probeError': 'Could not run the test: {message}',
@@ -453,6 +455,24 @@ export const en = {
   // #352: the hover-only lookup for the next one-off expiry, however far out —
   // a query, not a warning, so it never turns a months-away date into a banner.
   'row.nextExpiryHint': 'Next expiry: {amount} credits on {time}',
+  // Clicking the row's credit figure opens the package breakdown. The copy
+  // names the action, the dialog title and the package rows' own facts; the
+  // packages come from the same balance reading as the figure that was clicked.
+  'row.creditDetailHint': 'View credit packages',
+  'row.creditDetailAria': 'Credit details for {accountName}',
+  'row.creditDetailTriggerAria': 'Credit details for {accountName}, balance {credit}',
+  'row.creditDetailTitle': 'Credit details',
+  'row.creditDetailAccount': 'Account: {accountName}',
+  'row.creditDetailBalance': 'Available credits',
+  'row.creditDetailPackCount': '{count} credit packages',
+  'row.creditDetailPackCountOne': '{count} credit package',
+  'row.creditDetailMonthly': 'Monthly allowance',
+  'row.creditDetailOneOff': 'One-time allowance',
+  'row.creditDetailResets': 'Resets {when}',
+  'row.creditDetailExpires': 'Expires {when}',
+  'row.creditDetailUnnamedPack': 'Credit package',
+  'row.creditDetailEmpty': 'No credit package details are available yet. Refresh and try again.',
+  'row.creditDetailClose': 'Close',
   'row.poolExcludedRateLimited': 'Rate limited',
   'row.poolExcludedExpired': 'Sign-in expired',
   'row.poolExcludedModelBusy': 'Model busy',
@@ -499,6 +519,10 @@ export const en = {
   'row.poolSettingsTitle': 'More settings',
   'row.poolSettingsHint': 'These are preferences: they take effect when you save (same as the model list). Test results are written automatically and are not affected by this button.',
   'row.poolEnabled': 'Enable the account pool',
+  'row.poolCascadeGuard': 'Pause failover on a rate limit',
+  'row.poolCascadeGuardHint': 'On by default. The first explicit 6004 in chat pauses that model across the CN pool for 5 minutes instead of trying the next account. Each additional account hit within 30 minutes raises the pause to 10, 20, 40, then 60 minutes. A limited account cannot retry before the server reset time.',
+  'row.poolAutoWaitForReset': 'Wait for cooldown and retry',
+  'row.poolAutoWaitForResetHint': 'Off by default. Requires the CN pool and the pause above. Wait at most once per step, up to 5 hours. You can cancel the wait.',
   'row.poolEnabledHint': 'On: the pool picks the account for every request, and only a failover-worthy failure moves to the next account — a malformed request, a busy model, a platform queue, or a channel-gate refusal does not (switching accounts would only burn quota for the same refusal). Off: the account you select serves every request, and a failure is reported as it is.',
   'row.poolModeAuto': 'picking automatically',
   'row.poolModeManual': 'you pick',
@@ -1255,7 +1279,9 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.probeNotFound': '✗ 上游不认识这个模型',
   // #379：目录快照可能留着已下线的 id；11102 是上游说该模型不再接入，对所有账号一样。
   'row.probeModelNotFound': '✗ 该模型上游已下线（11102）——请换一个在用的测试模型，账号本身没问题',
+  'row.probeModelTier': '账号套餐不含该模型（不是 API 密钥失效）',
   'row.probeUnavailable': '✗ 连不上上游——上游没有给出可用答复',
+  'row.probeSkipped': '已跳过：桌面/导入凭据只读，请在 WorkBuddy 客户端操作或改用插件 OAuth',
   'row.probeFailed': '✗ 测试失败',
   'row.probeFailedStatus': '✗ 测试失败（HTTP {status}）',
   'row.probeError': '无法执行测试：{message}',
@@ -1378,6 +1404,23 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // #352：悬停里查询「最近一笔将要过期的积分有多少、什么时候」，不限 72h；
   // 这是查询、不是警告，所以几个月后的日期也不会变成横幅。
   'row.nextExpiryHint': '最近到期：{amount} 积分 · {time}',
+  // 点行内积分数字打开积分包明细。文案只描述动作、弹窗标题和每个包自己的事实；
+  // 包明细来自与行内合计同一份余额读数，不另发请求。
+  'row.creditDetailHint': '查看积分包明细',
+  'row.creditDetailAria': '{accountName} 的积分详情',
+  'row.creditDetailTriggerAria': '{accountName} 的积分详情，当前积分 {credit}',
+  'row.creditDetailTitle': '积分详情',
+  'row.creditDetailAccount': '账号：{accountName}',
+  'row.creditDetailBalance': '当前积分',
+  'row.creditDetailPackCount': '由 {count} 个积分包组成',
+  'row.creditDetailPackCountOne': '由 {count} 个积分包组成',
+  'row.creditDetailMonthly': '月度额度',
+  'row.creditDetailOneOff': '一次性额度',
+  'row.creditDetailResets': '下次刷新 {when}',
+  'row.creditDetailExpires': '到期 {when}',
+  'row.creditDetailUnnamedPack': '积分包',
+  'row.creditDetailEmpty': '还没有可显示的积分包明细，刷新后再试。',
+  'row.creditDetailClose': '关闭',
   'row.poolExcludedRateLimited': '被限流',
   'row.poolExcludedExpired': '登录已过期',
   'row.poolExcludedModelBusy': '模型繁忙',
@@ -1421,6 +1464,10 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.poolSettingsTitle': '更多设置',
   'row.poolSettingsHint': '下面是偏好设置：点保存才生效（与「模型管理」一致）。测试结果由插件自动写入，不受这个保存按钮影响。',
   'row.poolEnabled': '启用账号池',
+  'row.poolCascadeGuard': '限流时暂停换号',
+  'row.poolCascadeGuardHint': '默认开启。对话首次明确返回 6004 时，国内池暂停使用该模型 5 分钟，不立即换号。30 分钟内每多一个账号触发，暂停时间依次升至 10、20、40、60 分钟。受限账号重试不得早于服务端给出的重置时间。',
+  'row.poolAutoWaitForReset': '自动等待冷却结束再重试',
+  'row.poolAutoWaitForResetHint': '默认关闭。需同时开启国内账号池和「限流时暂停换号」。每步最多等待一次，最长 5 小时，可随时取消。',
   'row.poolEnabledHint': '开启：由账号池为每次请求挑号；只有可换号的失败才换下一个——请求本身不合法、模型繁忙、平台排队、渠道校验这四类不换（换号只会为同一个拒绝白烧一次配额）。关闭：你选的账号服务每一次请求，失败如实报错。',
   'row.poolModeAuto': '自动挑号',
   'row.poolModeManual': '手动选号',

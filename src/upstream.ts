@@ -113,6 +113,8 @@ export type UpstreamErrorKind =
    * user; the second one is the actual remedy.
    */
   | 'model_busy'
+  /** The account's plan does not include this model (business code 11158). */
+  | 'model_tier'
   | 'session_dead'
   | 'policy_reject'
   /**
@@ -655,6 +657,8 @@ export type WorkBuddyChatResult =
       status: number
       kind: UpstreamErrorKind
       message: string
+      /** The gateway may give a 429 a delay in addition to the reset in its body. */
+      retryAfter?: string
       /** Structured fields lifted from a JSON failure body, when there were any. */
       detail?: UpstreamErrorDetail | undefined
       /**
@@ -673,11 +677,8 @@ export type WorkBuddyChatResult =
 /**
  * Chat answer that also carries the response headers.
  *
- * Used by the model probe, whose whole point is to ask "is this usable right
- * now, and if not, when?" — and the only place an upstream ever names a
- * cooldown is the `Retry-After` header, which {@link WorkBuddyChatResult}
- * deliberately does not surface. Returning a separate shape keeps the ordinary
- * chat path (and its callers) untouched.
+ * Used by the model probe, which needs the raw body and headers even on
+ * success. A chat failure only propagates Retry-After for a rate limit.
  */
 export interface WorkBuddyProbeAnswer {
   ok: boolean
@@ -1015,7 +1016,7 @@ const SESSION_DEAD_MARKERS: readonly string[] = ['Offline user session not found
  * contain `11140` by coincidence, which is why the fallback anchors on the
  * quoted key and a digit boundary rather than the bare digits.
  */
-function businessCodeOf(body: string): number | undefined {
+export function businessCodeOf(body: string): number | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(body) as unknown
@@ -1292,6 +1293,7 @@ export function isUndecodablePolicyBody(body: string): boolean {
  * {@link statesBusinessCode}.
  */
 const MODEL_BUSY_CODE = 14003
+const MODEL_TIER_CODE = 11158
 
 /**
  * Business code for "model service info not found" (issue #379): the upstream no
@@ -1523,6 +1525,20 @@ export function isBodyOversizeRefusal(text: string): boolean {
   // from `oversize && localRefusal` so a generic "oversized image" still does
   // not trigger a history fold.
   return lower.includes('silent-direct') && lower.includes('refus')
+}
+
+/**
+ * A byte-limit refusal explicitly attributed to a LOCAL gateway, not merely a
+ * generic upstream body limit. Only this stronger evidence may tell the user
+ * the request never reached WorkBuddy (#510 review).
+ */
+export function isLocalBodyOversizeRefusal(text: string): boolean {
+  if (!isBodyOversizeRefusal(text)) return false
+  const lower = text.toLowerCase()
+  return /refus(?:ed|al)[^.\n]{0,80}locally/u.test(lower)
+    || /local[^.\n]{0,60}(?:byte|request[- ]body)/u.test(lower)
+    || lower.includes('silent-direct')
+    || lower.includes('local gateway')
 }
 
 /**
@@ -1865,6 +1881,9 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
   // as a model fact, before the plain 400 → `client` fallback that made the pool
   // bench all accounts and report "no available account" for a dead model.
   if (statesBusinessCode(body, MODEL_NOT_FOUND_CODE)) return 'model_not_found'
+  // #503: the model exists, but this account's plan/user type does not include
+  // it. This is a model entitlement fact, not a credential failure.
+  if (statesBusinessCode(body, MODEL_TIER_CODE)) return 'model_tier'
   // BEFORE the plain status branches, for the same reason as `model_busy`: a
   // queue condition is a BUSINESS CODE and the HTTP status it rides on is
   // incidental. Measured on the OpenAI-compatible channel it arrives with 200,
@@ -5913,7 +5932,7 @@ export type WorkBuddyCatalogSource = 'app' | 'cli' | 'legacy'
  * `gpt-5.4` / `glm-5.2`, the app one carries `max-model` / `hy4free` /
  * `hy4std` (measured on a real account 2026-11-06).
  *
- * So when one read fails — a rate limit (`soft_rate` / `quota_exceeded`), a
+ * So when one read fails — a rate limit (`soft_rate`), a
  * transport error — the fallback to the OTHER document is a downgrade, not a
  * convenience: every row the refused document published is missing from the
  * answer. The fallback used to be reported only in the log, and the roster it
@@ -6383,10 +6402,12 @@ export class WorkBuddyUpstreamClient {
       // demote-and-fallback never ran for the most common failure path (#429).
       this.onGatewayAuth?.(provenanceOf(credential), credential)
     }
+    const retryAfter = kind === 'soft_rate' ? response.headers.get('retry-after') : null
     return {
       ok: false,
       status: response.status,
       kind,
+      ...retryAfter === null ? {} : { retryAfter },
       message: text,
       detail: parseUpstreamErrorDetail(text),
       provenance: provenanceOf(credential),

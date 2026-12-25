@@ -189,6 +189,7 @@ export type WorkBuddyProbeOutcome =
   | 'ok'
   | 'rate-limited'
   | 'model-busy'
+  | 'model-tier'
   | 'out-of-credit'
   | 'credential-rejected'
   | 'policy-rejected'
@@ -211,6 +212,8 @@ export type WorkBuddyProbeOutcome =
   | 'unavailable'
   | 'not-found'
   | 'failed'
+  /** The plugin deliberately did not probe a read-only desktop/import session. */
+  | 'skipped'
 
 /**
  * One probe result, as the card renders it.
@@ -446,6 +449,7 @@ export function cooldownOf(input: {
 export function outcomeOfFailure(status: number, body: string): WorkBuddyProbeOutcome {
   if (status === 401 || status === 403) {
     const kind = classifyUpstreamError(status, body)
+    if (kind === 'model_tier') return 'model-tier'
     if (kind === 'policy_reject') return 'policy-rejected'
     if (kind === 'account_restricted') return 'account-restricted'
     // ISSUE #305: `session_dead` (business JSON carrying 12153 /
@@ -463,6 +467,7 @@ export function outcomeOfFailure(status: number, body: string): WorkBuddyProbeOu
   switch (classifyUpstreamError(status, body)) {
     case 'soft_rate': return 'rate-limited'
     case 'model_busy': return 'model-busy'
+    case 'model_tier': return 'model-tier'
     case 'hard_credit': return 'out-of-credit'
     case 'session_dead': return 'credential-rejected'
     case 'account_restricted': return 'account-restricted'

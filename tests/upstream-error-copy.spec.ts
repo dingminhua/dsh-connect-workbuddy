@@ -26,7 +26,7 @@ import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyCredential } from '../src/auth.ts'
-import { parseUpstreamErrorDetail } from '../src/upstream.ts'
+import { classifyUpstreamError, parseUpstreamErrorDetail } from '../src/upstream.ts'
 import type { WorkBuddyChatResult, WorkBuddyUpstreamClient } from '../src/upstream.ts'
 
 let shim: WorkBuddyShim | undefined
@@ -60,7 +60,7 @@ const PARAMS_REJECTED_BODY = '{"code":11133,"msg":"the request parameters were r
 /** A failed upstream body as the client would classify it, with detail parsed for real. */
 function failure(
   status: number,
-  kind: 'client' | 'soft_rate' | 'policy_reject' | 'model_busy' | 'hard_credit' | 'server' | 'not_found' | 'session_dead',
+  kind: 'client' | 'soft_rate' | 'policy_reject' | 'model_busy' | 'model_tier' | 'hard_credit' | 'server' | 'not_found' | 'session_dead',
   body: string,
 ): WorkBuddyChatResult {
   return { ok: false, status, kind, message: body, detail: parseUpstreamErrorDetail(body) }
@@ -277,6 +277,31 @@ describe('issue #78: a parameter rejection must not read as an exhausted pool', 
   })
 })
 
+describe('issue #503: 11158 is a model entitlement failure, not an API-key failure', () => {
+  const body = '{"code":11158,"msg":"model not included in this account plan","requestId":"req-11158"}'
+
+  it('classifies by business code across statuses without matching a request id', () => {
+    expect(classifyUpstreamError(400, body)).toBe('model_tier')
+    expect(classifyUpstreamError(200, body)).toBe('model_tier')
+    expect(classifyUpstreamError(400, '{"requestId":"11158"}')).not.toBe('model_tier')
+  })
+
+  it('renders an actionable 400 and never fails over or blames the credential', async () => {
+    let failovers = 0
+    shim = mount({
+      result: failure(400, 'model_tier', body),
+      failover: async () => { failovers += 1; return undefined },
+    })
+    await shim.ready
+    const { status, message, type } = await messageOf(shim)
+    expect(status).toBe(400)
+    expect(type).toBe('model_tier')
+    expect(message).toContain('账号套餐不含该模型')
+    expect(message).toContain('不是 API 密钥无效')
+    expect(failovers).toBe(0)
+  })
+})
+
 describe('issue #78: displayTips is parsed as data', () => {
   // Parsing is tested separately from rendering because the two can regress
   // independently: a caller that ignores `tips` would leave these green, and a
@@ -490,5 +515,32 @@ describe('issue #258: a body-size refusal is marked as recoverable overflow', ()
 
     const { message } = await messageOf(shim)
     expect(message).not.toContain('prompt is too long')
+  })
+})
+
+describe('issue #498: a local byte-gate refusal must not blame the WorkBuddy upstream', () => {
+  it('names the local gate and gives the image-budget/new-session recovery path', async () => {
+    const body = 'prompt is too long (request body exceeded the local byte limit). '
+      + 'billion-context refused this request locally: it is not attributed to a bili-managed session '
+      + 'and its body (10,015,717 B) is larger than the silent-direct byte ceiling (8,388,608 B)'
+    shim = mount({ result: failure(400, 'client', body) })
+    await shim.ready
+    const { status, message } = await messageOf(shim)
+    expect(status).toBe(400)
+    expect(message).toContain('本地网关在发往 WorkBuddy 前按字节上限拒绝')
+    expect(message).toContain('请求未到达 WorkBuddy')
+    expect(message).toContain('imageRequestBudgetMiB')
+    expect(message).toContain('新开会话')
+    expect(message).toContain('prompt is too long')
+  })
+
+  it('does not attribute a generic upstream byte limit to a local gateway', async () => {
+    const body = 'request body limit exceeded: serialized body exceeded its byte ceiling'
+    shim = mount({ result: failure(400, 'client', body) })
+    await shim.ready
+    const { message } = await messageOf(shim)
+    expect(message).not.toContain('本地网关')
+    expect(message).not.toContain('请求未到达 WorkBuddy')
+    expect(message).toContain('prompt is too long')
   })
 })

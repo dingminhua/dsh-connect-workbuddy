@@ -1,5 +1,55 @@
 # Changelog
 
+## 5.43.3 (2026-12-25)
+
+### Features
+
+- 国内版账号池新增 6004 连锁限流保护（`regions.cn.pool.cascadeGuard`，默认开启）：对话首次明确返回 6004 时按模型暂停换号 5 分钟，30 分钟内每多一个不同账号触发依次升至 10/20/40/60 分钟；受限账号的重试时间以服务端重置时间为下限，池子恢复不代表该账号已解限。冷却状态按匿名键独立文件存放、文件锁与原子写，跨会话共享；存储故障时退回进程内保护。只对国内版开启账号池时生效，普通 429、14003、排队与 HTML 401 不触发；两个开关仅在国内版显示，保留旧版卡片保存时缺省的字段（#506 / PR #507）。
+- 可选「自动等待冷却结束再重试」（`regions.cn.pool.autoWaitForReset`，默认关闭）：需同时开启账号池与上述保护；通过 429、`Retry-After` 和禁止立即重试的响应头传递状态，每步至多等待一次、最长 5 小时，停止、模型变化或配置关闭可取消（#506 / PR #507）。
+
+### Fixes
+
+- 复核补丁：混合次级硬排除（积分下限、凭据过期）不再吞掉显式冷却截止时间，同模型 confirmed 6004 也不再要求无次级排除；半开租约改为绑定请求生命周期的心跳续期，覆盖慢 prefill 超过租约的并发半开，取消或结束即停且不续别人的租约（PR #507 复核）。
+- 兼容 DSH 0.4 的 `agent/request-finish`：等待逻辑与旧的 `agent/request-error` 共用，改用 `{ prepend: true }` 对象形式以适配新旧 Cordis；取消不重放、非目标请求继续透传（PR #507）。
+
+### Notes
+
+- 已完成的改动先按本版发布；#477 的桌面凭据普通 chat 触发官方端会话吊销尚未修复，本版未改动该路径，仍需按 #477 的临时规避（插件独立 OAuth、避免与桌面端共用同一账号）与后续取证继续跟进。
+
+## 5.43.2 (2026-12-24)
+
+### Features
+
+- 支持 DeepSeek Harness `0.4.0-alpha.1`：官方 npm 宿主闸门放行，隔离 profile 安装与真实 Loader 启动通过，Web 设置页（WorkBuddy 与 Command Code 提供方卡）与 Models 页正常渲染；开发/测试基线整体升到 alpha.1（cordis 4.2.2-alpha.3、schemastery 3.20.2-alpha.3、pi-ai 1.11.0）。peer 上界从 `<0.4.0-0` 推到 `<0.5.0-0`，0.3.0 线继续保留；0.4 其余版本与 0.5 线未逐版实测，0.5.0-0 起仍被范围拒绝。详见 [docs/DSH-0.4.0-ALPHA1-FOLLOWUP.md](docs/DSH-0.4.0-ALPHA1-FOLLOWUP.md)。
+
+### Fixes
+
+- 只读凭据的批量测试、成长与签到不再静默：skipped 行会流式返回并显示 Host 原因，成长手动批次保留只读账号行且不会误标今日完成；签到能力改为以上游活动状态为权威，enterpriseId 为提示字段，不再提前判死个人账号（#501、#504 / PR #508）。
+- 上游业务码 `11158` 归类为模型套餐限制而非 API 密钥失效：probe 与聊天显示可操作文案，不触发换号、不记录账号失败、不冷却或排除账号；HTTP 400/401/403 与 requestId 假阳性均有回归覆盖（#503 / PR #509、PR #513）。
+- billion-context 等本地字节闸拒绝不再泛称 WorkBuddy 上游参数错误：明确请求未到达上游并给出 `imageRequestBudgetMiB: 5` 或新开会话建议，同时保留宿主救援标记；只有明确本地证据才使用强归因，通用上游 byte-limit 不会被误报（#498 / PR #510、PR #512）。
+- 自动签到不再按 enterprise 字段预过滤个人账号；上游确认不支持后才记入当日 unsupported 集合，避免真企业账号每 30 秒空转。checkin skipped 日志优先显示 Host 原因，不再叠加“企业账号”前缀（PR #513）。
+
+## 5.43.1 (2026-12-22)
+
+### Fixes
+
+- 桌面/导入凭据不再用于诊断 chat probe、TPS、签到、权益领取、成长兑换/点亮或 agentic search：这些入口只允许插件 OAuth，只读会话返回 `skipped` 或 409；批次同时校验目标 owner 与实际凭据 owner，自动签到 pending 过滤只读账号，避免 30 秒无操作重跑。普通 chat 与只读查询保持可用（#491、#492 / PR #493）。
+- 原生 Windows 版本化安装自动发现 Turing SDK：先校正真 Electron 本体再推导 SDK 路径；layout manifest 缺少 version/executable 时回退枚举 `versions/*`，要求已知本体文件名与同版本 `resources/app.asar`，不把 Electron/Chromium `version` 当应用版本。注册表候选同样校正，注入测试探针不读取真实文件（#489 / PR #494）。
+
+## 5.43.0 (2026-12-22)
+
+### Features
+
+- 账号行积分可查看积分包明细：按显示日期稳定排序，数据复用同一次余额读数，不新增上游请求；弹窗补齐焦点陷阱、关闭后焦点恢复、可访问名称、英文单复数与缺失字段处理（PR #459）。
+- 新增无令牌 refresh audit：记录 credential path、owner/source、hashed accountId、固定来源分类、到期时间与 early 快照，不记录 token、uid、昵称、自定义路径或原始错误，用于继续排查 desktop→plugin 静默提升（#477 / PR #486、PR #487）。
+
+### Fixes
+
+- 合并同一插件凭据的并发续期：resolve、批量读取与 session-dead 恢复共享同一 token pair 的在途刷新；新登录与不同账号独立，旧刷新不能覆盖新 OAuth 登录（PR #478）。
+- 6004 模型限流保持 `soft_rate`/429，不再被宿主误归类为 `quota_exceeded`；长时限流通过 `Retry-After` 与 `x-should-retry:false` 跳过无意义的原地重试（PR #483）。
+- 池内临时 unavailable/failed/限流与最终 hard-credit 失败并存时，返回 502/server「池内账号暂时不可用」，不再让 14018/402 成为唯一 headline；全池真耗尽仍保持 402（#484 / PR #485）。
+- 过期自愈冷却显示 unknown，transport 冷却在 retryAtMs 到期自动复测一次；超长 `Retry-After` 定时器封顶，避免浏览器/Node 溢出为 1ms 后紧循环（PR #485、PR #488）。
+
 ## 5.42.0 (2026-12-20)
 
 ### Features

@@ -54,11 +54,12 @@ import { homedir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  correctVersionedExecutable,
   windowsRegistryAppExecutable,
   workbuddyAppExecutableCandidates,
 } from './at-rest.ts'
 import type { WorkBuddyDeviceMode } from './device-profile.ts'
-import { resolveHostEnvironment, type HostEnvironment } from './host-environment.ts'
+import { resolveHostEnvironment, type HostEnvironment, type VersionedExecutableProbe } from './host-environment.ts'
 
 /**
  * 传给 worker 子进程、且必须跨 WSL interop 边界的变量名。
@@ -299,11 +300,16 @@ export function discoverInstalledSdkDir(options: {
   exists?: ((path: string) => boolean) | undefined
   readRegistryAppPath?: (() => string | undefined) | undefined
   host?: HostEnvironment | undefined
+  versionedProbe?: VersionedExecutableProbe | undefined
 } = {}): string | undefined {
   const platform = options.platform ?? process.platform
   const home = options.home ?? homedir()
   const env = options.env ?? process.env
   const exists = options.exists ?? existsSync
+  // An injected `exists` is a test seam: never let version correction fall back
+  // to the real filesystem and read a developer's activation.record/versions.
+  const versionedProbe = options.versionedProbe
+    ?? (options.exists === undefined ? undefined : { exists: options.exists })
   const host = options.host ?? resolveHostEnvironment({ platform, env })
   const executables = workbuddyAppExecutableCandidates(
     platform as NodeJS.Platform,
@@ -320,12 +326,15 @@ export function discoverInstalledSdkDir(options: {
   }
   const seen = new Set<string>()
   for (const executable of executables) {
-    const dir = installedSdkDirFromExecutable(platform, executable, host)
+    const corrected = platform === 'win32'
+      ? correctVersionedExecutable(platform, executable, versionedProbe)
+      : executable
+    const dir = installedSdkDirFromExecutable(platform, corrected, host)
     if (dir === undefined || seen.has(dir)) continue
     seen.add(dir)
     // exe 本身存在才算一次真实安装：一个不存在的安装目录里的 binding 检查
     // 只是碰运气，而运气不该进发现链。
-    if (!exists(executable)) continue
+    if (!exists(corrected)) continue
     if (hasTuringSdkBinding(dir, exists, platform)) return dir
   }
   return undefined

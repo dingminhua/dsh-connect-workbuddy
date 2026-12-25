@@ -50,6 +50,7 @@ import { formatCredits } from './credit-format.ts'
 import { lapsingOf } from './credit-lapse.ts'
 import { credentialOwnerText, credentialValidity, credentialValidityText } from './credential-validity.ts'
 import { BusyOverlay } from './BusyOverlay.tsx'
+import { CreditDetailButton } from './CreditDetailButton.tsx'
 import { DeviceModeBlockedDialog, DeviceProfileDialog } from './DeviceProfileDialog.tsx'
 import type { RealTierAvailability, WorkBuddyDeviceDerived, WorkBuddyDeviceMode, WorkBuddyDeviceProfile } from './device-profile.ts'
 import type { WorkBuddySettingsKey } from './locales.ts'
@@ -82,6 +83,8 @@ interface PoolLogEntry {
 /** The preferences the card edits as a draft. */
 export interface PoolPreferences {
   enabled: boolean
+  cascadeGuard: boolean
+  autoWaitForReset: boolean
   targetModelId: string
   /**
    * Tokens each test probe sends; `0` means the host's measured default.
@@ -424,6 +427,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
 
   const saved: PoolPreferences = {
     enabled: pool?.enabled ?? false,
+    cascadeGuard: pool?.cascadeGuard !== false,
+    autoWaitForReset: pool?.autoWaitForReset === true,
     // Read the RAW stored preference from the settings scope, not the Host's
     // resolved `pool.targetModelId`.
     //
@@ -500,6 +505,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
   const poolRunning = saved.enabled
   const dirty = draftRegion === region && draft !== null && (
     draft.enabled !== saved.enabled
+    || draft.cascadeGuard !== saved.cascadeGuard
+    || draft.autoWaitForReset !== saved.autoWaitForReset
     || draft.targetModelId !== saved.targetModelId
     || draft.probeInputTokens !== saved.probeInputTokens
     // By content, key-sorted: a re-picked model is a change, and so is a
@@ -975,7 +982,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
             } else if (row.status === 'already') {
               appendLog(t('row.poolLogGrowthAlready', { accountName: name }), 'info')
             } else if (row.status === 'skipped') {
-              appendLog(t('row.poolLogGrowthSkipped', { accountName: name }), 'info')
+              const skipped = t('row.poolLogGrowthSkipped', { accountName: name })
+              appendLog(row.message === undefined || row.message === '' ? skipped : `${skipped}：${row.message}`, 'info')
             } else {
               appendLog(t('row.poolLogGrowthFailed', { accountName: name, message: row.message ?? t('row.requestFailed') }), 'error')
             }
@@ -1040,11 +1048,13 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
                 accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
               }), 'info')
             } else if (row.status === 'skipped') {
-              // An enterprise account has no consumer check-in (issue #124).
-              // Neutral wording: nothing is wrong with the account.
-              appendLog(t('row.poolLogCheckinSkipped', {
-                accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
-              }), 'info')
+              // Read-only or upstream-unsupported account: neutral wording,
+              // nothing is wrong with the account itself.
+              appendLog(row.message === undefined || row.message === ''
+                ? t('row.poolLogCheckinSkipped', {
+                    accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
+                  })
+                : row.message, 'info')
             } else {
               appendLog(t('row.poolLogCheckinFailed', {
                 accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
@@ -1183,6 +1193,26 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
    * each of them triggers (the same reason the batch is serialized).
    */
   const autoRetested = useRef(new Set<string>())
+  const [retryClock, setRetryClock] = useState(0)
+  useEffect(() => {
+    if (!mounted.current || pool === undefined || !active.enabled) return
+    const now = Date.now()
+    const nextRetryAtMs = pool.accounts.reduce((nearest, account) => {
+      if (!active.memberAccountIds.includes(account.accountId) || autoRetested.current.has(account.accountId)) return nearest
+      const probe = account.probe
+      if (probe === undefined || probe.retryAtMs === undefined || probe.retryAtMs <= now) return nearest
+      if (probe.outcome !== 'rate-limited' && probe.outcome !== 'model-busy'
+        && probe.outcome !== 'unavailable' && probe.outcome !== 'failed') return nearest
+      return Math.min(nearest, probe.retryAtMs)
+    }, Number.POSITIVE_INFINITY)
+    if (!Number.isFinite(nextRetryAtMs)) return
+    // Browser/Node clamp delays above 2^31-1ms to 1ms. A long upstream
+    // Retry-After would otherwise spin: timer fires immediately, the cooldown
+    // is still in the future, and the effect schedules the same overflow again.
+    const delay = Math.min(Math.max(0, nextRetryAtMs - now) + 25, 0x7fffffff)
+    const timer = setTimeout(() => { setRetryClock(value => value + 1) }, delay)
+    return () => { clearTimeout(timer) }
+  }, [active.enabled, active.memberAccountIds, pool, retryClock])
   useEffect(() => {
     if (!mounted.current || pool === undefined || !active.enabled) return
     if (rowBusyAccountId !== undefined || busy !== undefined) return
@@ -1203,7 +1233,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       // an exhausted quota or a rejected credential is not cleared by waiting —
       // Credit recovery is confirmed by a balance read after check-in, top-up
       // or package refresh, rather than a paid model probe on a timer.
-      if (probe.outcome !== 'rate-limited' && probe.outcome !== 'model-busy') continue
+      if (probe.outcome !== 'rate-limited' && probe.outcome !== 'model-busy'
+        && probe.outcome !== 'unavailable' && probe.outcome !== 'failed') continue
       // A cooldown that still RUNS is not this state: the row already states its
       // countdown (「… 之后可再用」), and the number it states is the upstream's own
       // answer. Re-testing it now would spend a request to learn what the row is
@@ -1217,7 +1248,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       void runRowTest(account.accountId)
       return
     }
-  }, [active.enabled, active.memberAccountIds, busy, pool, rowBusyAccountId, runRowTest])
+  }, [active.enabled, active.memberAccountIds, busy, pool, retryClock, rowBusyAccountId, runRowTest])
 
   /**
    * Claim ONE benefit on ONE account, from its row (issue #79).
@@ -1692,11 +1723,10 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
           )
         : null,
       // CREDENTIAL RENEWAL: a PEER of the three reward jobs, not a sub-option of
-      // any of them. The reward jobs all target consumer accounts (an enterprise
-      // account has no check-in — that is exactly what `enterprise` in the auth
-      // store means), while renewal is about keeping a credential sendable, which
-      // every renewable pool member needs; desktop/import credentials stay
-      // read-only while unknown legacy records are renewable. Its own clock, so it also keeps running on days when
+      // any of them. Reward capability is decided by the upstream activity status,
+      // not by a stale enterpriseId hint (#504), while renewal is about keeping a
+      // credential sendable, which every renewable pool member needs;
+      // desktop/import credentials stay read-only. Its own clock, so it also keeps running on days when
       // every reward was already settled. Off disables EARLY refresh on every
       // path of this region (the background pass and use-driven hand-outs
       // alike); an expired plugin login still refreshes on demand when next used.
@@ -1785,6 +1815,30 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
           ? h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolGrowthTravelHint'))
           : null,
       ),
+      // Keep the saved choices editable even while inactive, so a user can
+      // configure the pool and its cooldown policy in a single Save.
+      region === 'cn' ? ([
+        ['cascadeGuard', 'row.poolCascadeGuard', 'row.poolCascadeGuardHint'],
+        ['autoWaitForReset', 'row.poolAutoWaitForReset', 'row.poolAutoWaitForResetHint'],
+      ] as const).flatMap(([field, label, hint]) => [
+        h('div', { className: 'dsm-workbuddy-pool-switchrow', key: field },
+          h('label', { className: 'sw' },
+            h('input', {
+              type: 'checkbox',
+              'aria-label': t(label),
+              checked: active[field],
+              disabled: !canEditPool || saving,
+              onChange: (event: { currentTarget: { checked: boolean } }) => {
+                const next = event.currentTarget.checked
+                editDraft(current => ({ ...current, [field]: next }))
+              },
+            }),
+            h('span', { className: 'sw-track' }),
+          ),
+          h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t(label)),
+        ),
+        h('p', { className: 'dsm-workbuddy-pool-note', key: hint }, t(hint)),
+      ]) : null,
     ),
 
     // "In use" and "in the pool" are orthogonal, and the row cannot say both
@@ -2545,24 +2599,23 @@ function renderAccountRow(input: {
       // away from the number it describes, and the user saw 「未签到」 detached.
       // Only the pending text moves: the unread dash and the enterprise label
       // stay in the check-in cell, which is sized for the longer label.
-      checkinSupported && account.enterprise !== true && account.checkedInToday === false
+      checkinSupported && account.checkedInToday === false
         ? h('span', { className: 'dsm-workbuddy-pool-not-checked' }, t('row.poolNotCheckedIn'))
         : null,
       account.credits === undefined
         ? h('span', null, '—')
-        // #352: the credits figure carries a hover-only lookup of the next
-        // one-off expiry (how much, when), however far out. This is a QUERY,
-        // not a warning — no second line on the row (5.20.22), just a title.
-        : h('b', {
-            ...account.nextExpiry === undefined
-              ? {}
-              : {
-                  title: t('row.nextExpiryHint', {
-                    amount: formatNumber(account.nextExpiry.amount),
-                    time: formatShortClock(account.nextExpiry.atMs),
-                  }),
-                },
-          }, formatNumber(account.credits)),
+        // #352: the credits figure still carries a hover-only lookup of the
+        // next one-off expiry (how much, when), however far out. It is now a
+        // button whose click opens the package breakdown; the title keeps the
+        // expiry lookup and adds the detail hint. This is a QUERY, not a
+        // warning — no second line on the row (5.20.22), just a title.
+        : h(CreditDetailButton, {
+            t,
+            accountName: name,
+            credit: account.credits,
+            packages: account.creditPackages,
+            ...account.nextExpiry === undefined ? {} : { nextExpiry: account.nextExpiry },
+          }),
       // The credits figure, and ONLY a warning worth acting on.
       //
       // A plain expiry date used to sit here too ("最近积分包 11/27 03:46 过期").
@@ -2787,16 +2840,14 @@ function renderAccountRow(input: {
     // the successful 已签到 stamp now lives with the other two in the credits
     // column — the user asked for all three state stamps together, beside the
     // credits. The pending 「未签到」 hint sits there as well, before the figure.
-    // What remains here is only the unread dash and the enterprise label, which
-    // are states rather than duplicate stamps.
+    // What remains here is only the unread dash. enterpriseId is not an
+    // authoritative check-in capability flag (#504).
     checkinSupported
       ? h('span', { className: 'dsm-workbuddy-pool-checkin' },
-          account.enterprise === true
-            ? h('span', { className: 'dsm-workbuddy-pool-unknown' }, t('row.poolCheckinEnterprise'))
-            : account.checkedInToday === undefined
-              ? h('span', { className: 'dsm-workbuddy-pool-unknown', title: t('row.poolNeverTested') },
-                  t('row.poolCheckinUnknown'))
-              : null,
+          account.checkedInToday === undefined
+            ? h('span', { className: 'dsm-workbuddy-pool-unknown', title: t('row.poolNeverTested') },
+                t('row.poolCheckinUnknown'))
+            : null,
         )
       : null,
     // Per-row actions, LAST cell of the row: test this one account, and forget

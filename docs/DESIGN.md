@@ -420,11 +420,11 @@ uin <B> (<账号乙>): catalog HTTP 200, 28 models, 16 cli, credits total=0
   **写回宿主的 `error.code` 不是自由选择，它决定用户看到哪句话**（issue #84）。宿主的分类器 `classifyPiAiError()` 对 `type + " " + code + " " + message` 跑一串正则，命中顺序是：`401`/`403` 数字 → `AUTH`，**quota 措辞 → `QUOTA`**，`429`/rate-limit → `RATE_LIMIT`，`400` → `INVALID_REQUEST`，`5xx` → `SERVER`……而 `@deepseek-ai/dsh-client-ui-chat` 的 `failureMessage()` **对 `QUOTA`/`ACCOUNT_QUOTA` 写死自己的文案并丢弃插件自己的 message**。因此：
 
   - `model_busy` **不翻译**（拼写成自己的名字）。文本里只剩 `429` ⇒ 宿主读作 `RATE_LIMIT` ⇒ 文案保留插件那句，**且**进入原地重试集合，由 `dsh-llm-retry` 有界重试几次。这正是 issue #84 报告的「模型繁忙显示成额度已用尽 + 请求重试」两件事的正解。
-  - `soft_rate` **翻译成 `quota_exceeded`**：它的 6004 重置在几小时后，重试预算换不出答案，必须继续挡在重试集合外。
+  - `soft_rate`（6004）**也不翻译**：宿主读作 `RATE_LIMIT`，保留插件自己的限流文案与上游给出的重置时间。为了让重置在几小时后的限流不花掉宿主的原地重试预算，shim 的 429 响应会带上从重置句算出的 `Retry-After`（超过策略的 `maxDelayMs` 即跳过原地重试）以及 `x-should-retry: false`。
   - `hard_credit` **不翻译**：报文里就有 `Credits exhausted`，`isQuotaExceededError` 自然命中 ⇒ `QUOTA`，宿主的终局文案此时是**对的**。
   - `channel_reject`（4.13.2）**也不翻译**，且**刻意不写成任何含英文限流措辞的形状**：它的中文文案里出现「额度」「积分」这些词是事实陈述（「与账号、积分、额度、网络都无关」），而宿主那几条 quota 正则全是英文的，所以不会被误判成额度失败——这条由 `tests/issue90-channel-reject.spec.ts` 用**宿主自己的** `isQuotaExceededError()` 钉住（真实 pi-ai 客户端打真实 shim）。它的 400 落在 `INVALID_REQUEST`，**不在**宿主原地重试集合（`RATE_LIMIT`/`SERVER`/`TIMEOUT`/`TRANSPORT`/`EMPTY_RESPONSE`）里，这也是对的：闸对同一段提示的判决是确定的，重试只是把同一串字节再发一遍。
 
-  同一个 HTTP 429 有两种相反的时间判断，所以**拼写跟的是时钟，不是状态码**。回归：`tests/issue84-model-busy-not-quota.spec.ts` 用真实 pi-ai 客户端打真实 shim，把产出的文本交给**宿主自己的** `isQuotaExceededError()` 断言。
+  两种 429 的时间判断不再靠拼写区分，而是由 `Retry-After` 表达：瞬时繁忙（14003）留在原地重试集合，重置在数小时后的 6004 带出的延迟会被宿主跳过。回归：`tests/issue84-model-busy-not-quota.spec.ts` 用真实 pi-ai 客户端打真实 shim，把产出的文本交给**宿主自己的** `isQuotaExceededError()` 断言。
 - **区域开关**（对齐 trae 的 issue #11）：每个 tab 一个勾选框，取消即 `AdapterRegistrationHandle.replace([])` + `DirectoryRegistrationHandle.replace([])`，把该供应商从选择器与「设置 → 模型」页**彻底摘除**（不是只藏 tab）。改动只落在 `regions.<region>.enabled` 一个字段上，其余槽位原样带过。
 
   三个必须说清的约束：

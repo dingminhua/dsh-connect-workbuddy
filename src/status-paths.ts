@@ -835,6 +835,20 @@ export function nextRegionModels(
 }
 
 /**
+ * An older card replaces the pool without knowing these two CN switches.
+ * Keep only omitted switches, not arbitrary nested keys: an explicit false
+ * must win, and owners of maps must still be able to remove entries.
+ */
+export function preserveCascadeSwitches(previous: unknown, pool: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(previous)) return pool
+  const next = { ...pool }
+  for (const key of ['cascadeGuard', 'autoWaitForReset'] as const) {
+    if (next[key] === undefined && typeof previous[key] === 'boolean') next[key] = previous[key]
+  }
+  return next
+}
+
+/**
  * Build the next `regions` settings value for a POOL-PREFERENCES save.
  *
  * Same reasoning as {@link nextRegionModels}: the pool is one field of a slot
@@ -845,9 +859,10 @@ export function nextRegionPool(
   region: WorkBuddyWebRegion,
   pool: Record<string, unknown>,
 ): Record<string, unknown> {
+  const slot = regionSlotOf(value, region)
   return nextRegionSlots(regionsMapOf(value), region, {
-    ...regionSlotOf(value, region),
-    pool,
+    ...slot,
+    pool: region === 'cn' ? preserveCascadeSwitches(slot.pool, pool) : pool,
   })
 }
 
@@ -2222,6 +2237,7 @@ export type WorkBuddyWebProbeOutcome =
    * wait about a minute, or switch to a less busy model.
    */
   | 'model-busy'
+  | 'model-tier'
   | 'out-of-credit'
   | 'credential-rejected'
   | 'policy-rejected'
@@ -2247,6 +2263,7 @@ export type WorkBuddyWebProbeOutcome =
   | 'unavailable'
   | 'not-found'
   | 'failed'
+  | 'skipped'
 
 /** One model's probe result, as the card renders it. */
 export interface WorkBuddyWebProbeResult {
@@ -2291,7 +2308,7 @@ export interface WorkBuddyWebProbeAnswer {
 export interface WorkBuddyWebTpsResult {
   modelId: string
   /** `ok` when at least one run answered; the speed fields say what was learned. */
-  outcome: 'ok' | 'unavailable' | 'credential-rejected' | 'failed'
+  outcome: 'ok' | 'unavailable' | 'credential-rejected' | 'failed' | 'skipped'
   /** Median output tokens/second over the usable runs. */
   tokensPerSecond?: number
   /** Median time to first content chunk, in ms. */
@@ -2400,6 +2417,14 @@ export interface WorkBuddyWebPoolAccount {
   nearestResetMs?: number
   /** Soonest one-off expiry however far out, for the hover-only lookup (#352). */
   nextExpiry?: { amount: number, atMs: number }
+  /**
+   * The packages that make up `credits`, from the same balance read.
+   *
+   * Absent when the balance was not read (or the read carried no packages) —
+   * never an empty list invented here to look complete. Clicking the row's
+   * credits shows this breakdown, so the detail and the total cannot disagree.
+   */
+  creditPackages?: readonly WorkBuddyWebCreditPackage[]
   /**
    * The last test of this account's target model, absent when never tested.
    *
@@ -2614,6 +2639,9 @@ export interface WorkBuddyWebMultiplierRefresh {
 
 export interface WorkBuddyWebPool {
   enabled: boolean
+  /** Saved CN preferences, independent of whether the pool is currently running. */
+  cascadeGuard?: boolean // absent means on
+  autoWaitForReset?: boolean // absent means off
   /** Credit safety line (#376); absent/0 means the feature is off. */
   creditFloor?: number
   /**
@@ -2758,14 +2786,14 @@ export interface WorkBuddyWebPoolCheckinRow {
   accountId: string
   accountName: string
   /**
-   * `'skipped'` means the account has no consumer check-in to claim — an
-   * enterprise member (issue #124). It is NOT a failure: nothing is wrong with
-   * the account, the action simply does not exist for it.
+   * `'skipped'` means no claim was attempted: the credential is read-only or
+   * upstream reports the activity unsupported. It is NOT a failure.
    */
   status: 'claimed' | 'already' | 'failed' | 'skipped'
   credit?: number
   streakDays?: number
   message?: string
+  reason?: 'read-only' | 'unsupported'
 }
 
 /** One account's test row, as the card renders it. */

@@ -95,6 +95,7 @@ export function outcomeText(t: Translate, outcome: WorkBuddyWebProbeOutcome): st
     // row shows an ACCOUNT, and "被限流" beside an account name is what made
     // issue #56's reporter hunt for a bad account that did not exist.
     case 'model-busy': return t('row.poolExcludedModelBusy')
+    case 'model-tier': return t('row.probeModelTier')
     case 'out-of-credit': return t('row.poolExcludedOutOfCredit')
     case 'credential-rejected': return t('row.probeCredentialRejected')
     case 'account-restricted': return t('row.probeAccountRestricted')
@@ -104,6 +105,7 @@ export function outcomeText(t: Translate, outcome: WorkBuddyWebProbeOutcome): st
     case 'channel-rejected': return t('row.probeChannelRejected')
     case 'not-found': return t('row.probeNotFound')
     case 'unavailable': return t('row.probeUnavailable')
+    case 'skipped': return t('row.probeSkipped')
     default: return t('row.probeFailed')
   }
 }
@@ -390,7 +392,13 @@ export function stateTone(account: AccountStateInput, nowMs: number = Date.now()
       || probe.outcome === 'unavailable'
       || probe.outcome === 'failed')
   if (selfHealingCooldown) {
-    return account.excludedBy === undefined ? 'unknown' : 'warn'
+    return account.excludedBy === undefined
+      || account.excludedBy === 'rate-limited'
+      || account.excludedBy === 'model-busy'
+      || account.excludedBy === 'unavailable'
+      || account.excludedBy === 'failed'
+      ? 'unknown'
+      : 'error'
   }
   if (account.excludedBy !== undefined) {
     return account.excludedBy === 'rate-limited'

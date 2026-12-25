@@ -86,7 +86,8 @@ export function resolveVersionedWindowsExecutable(
   }
 
   // 路线二：枚举 versions\*\.versioned-layout-complete.json 读 version + executable。
-  for (const entry of probe.readDir?.(versionsDir) ?? []) {
+  const versionEntries = probe.readDir?.(versionsDir) ?? []
+  for (const entry of versionEntries) {
     const layout = probe.readFile?.(flavor.join(versionsDir, entry, '.versioned-layout-complete.json'))
     if (layout === undefined) continue
     try {
@@ -101,6 +102,19 @@ export function resolveVersionedWindowsExecutable(
       if (probe.exists(candidate)) return candidate
     } catch {
       // 坏的 layout 文件跳过，不影响另一条路线。
+    }
+  }
+
+  // 路线三：安装器可能只写 {"versioned":true}，没有 version/executable 字段。
+  // 这时枚举已知本体文件名，并要求同版本目录确有 app.asar——真本体的判据。
+  // 不能读 <version>/version：那里可能是 Electron/Chromium 版本，不是应用版本。
+  for (const entry of [...versionEntries].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))) {
+    if (entry.startsWith('.')) continue
+    const appAsar = flavor.join(versionsDir, entry, 'resources', 'app.asar')
+    if (!probe.exists(appAsar)) continue
+    for (const name of VERSIONED_EXECUTABLE_NAMES) {
+      const candidate = flavor.join(versionsDir, entry, name)
+      if (probe.exists(candidate)) return candidate
     }
   }
   return undefined

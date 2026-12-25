@@ -38,6 +38,7 @@ const CREDENTIAL: WorkBuddyCredential = {
   uin: '100000000001',
   nickname: 'Alpha',
   source: 'desktop',
+  owner: 'plugin',
   filePath: '/tmp/a.info',
 }
 
@@ -277,6 +278,84 @@ describe('workBuddyWebStatus', () => {
     const legacy = await workBuddyWebStatus(deps({ pool: poolFor(undefined) }), 'cn')
     if (legacy.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
     expect(legacy.pool?.refreshCredentials).toBe(true)
+  })
+
+  it('carries the package breakdown from the same balance read into the pool row', async () => {
+    // The row's clickable credit figure opens a package dialog. Its detail must
+    // come from the same reading as the total above it — a click-time refetch
+    // could answer with a later balance and make the breakdown disagree with
+    // the number the user just clicked. The wire uses the existing web package
+    // vocabulary (`cycleRefreshMs` for a monthly reset), not the raw host name.
+    const refreshAtMs = Date.now() + 2 * 86_400_000
+    const expiresAtMs = Date.now() + 5 * 86_400_000
+    const pool = {
+      preferences: () => ({ enabled: true, targetModelId: '', memberAccountIds: ['aaa'], orderAccountIds: [] }),
+      members: async () => [{
+        account: { id: 'aaa', accountName: 'Alpha' },
+        credits: {
+          total: 106,
+          expiringSoon: 0,
+          packages: [
+            { packageName: 'P1', remain: 6, size: 10, monthly: false, expiresAtMs },
+            { packageName: 'M1', remain: 100, size: 500, monthly: true, refreshAtMs },
+          ],
+        },
+      }],
+      catalog: () => [],
+    }
+    const status = await workBuddyWebStatus(deps({ pool: pool as never }), 'cn')
+    if (status.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    const row = status.pool?.accounts.find(account => account.accountId === 'aaa')
+    expect(row?.credits).toBe(106)
+    expect(row?.creditPackages).toEqual([
+      { packageName: 'P1', remain: 6, size: 10, monthly: false, expiresAtMs },
+      { packageName: 'M1', remain: 100, size: 500, monthly: true, cycleRefreshMs: refreshAtMs },
+    ])
+  })
+
+  it('omits the breakdown when a stored package lacks display fields', async () => {
+    // Ranking-only snapshots can lack packageName/size. The dialog must not
+    // present a partial list with invented labels or totals; the row still
+    // carries the aggregate figures it always had.
+    const pool = {
+      preferences: () => ({ enabled: true, targetModelId: '', memberAccountIds: ['aaa'], orderAccountIds: [] }),
+      members: async () => [{
+        account: { id: 'aaa', accountName: 'Alpha' },
+        credits: {
+          total: 106,
+          expiringSoon: 0,
+          packages: [{ packageName: 'P2', remain: 100, monthly: true }],
+        },
+      }],
+      catalog: () => [],
+    }
+    const status = await workBuddyWebStatus(deps({ pool: pool as never }), 'cn')
+    if (status.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    const row = status.pool?.accounts.find(account => account.accountId === 'aaa')
+    expect(row?.credits).toBe(106)
+    expect(row?.creditPackages).toBeUndefined()
+  })
+
+  it('normalizes the upstream unnamed package sentinel to an empty name', async () => {
+    const expiresAtMs = Date.now() + 5 * 86_400_000
+    const pool = {
+      preferences: () => ({ enabled: true, targetModelId: '', memberAccountIds: ['aaa'], orderAccountIds: [] }),
+      members: async () => [{
+        account: { id: 'aaa', accountName: 'Alpha' },
+        credits: {
+          total: 10,
+          expiringSoon: 0,
+          packages: [{ packageName: '(unnamed)', remain: 10, size: 10, monthly: false, expiresAtMs }],
+        },
+      }],
+      catalog: () => [],
+    }
+    const status = await workBuddyWebStatus(deps({ pool: pool as never }), 'cn')
+    if (status.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    const row = status.pool?.accounts.find(account => account.accountId === 'aaa')
+    expect(row?.creditPackages).toEqual([
+      { packageName: '', remain: 10, size: 10, monthly: false, expiresAtMs },
+    ])
   })
 
   it('reports signed-out with an empty list when no credential file exists at all', async () => {
@@ -875,6 +954,44 @@ describe('registerWorkBuddyStatusRoute', () => {
       // 本机安装的桌面端 SDK 的连接状态与真实取值（P3）。GET 只有掩码；完整值要 POST。
       '/plugins/dsh-connect-workbuddy/device-sdk',
     ])
+  })
+
+  it('refuses manual check-in and benefit claims for read-only credentials before upstream work', async () => {
+    const desktop = { ...CREDENTIAL, owner: 'desktop' as const }
+    const fetchCheckinStatus = vi.fn()
+    const claimDailyCheckin = vi.fn()
+    const fetchBenefits = vi.fn()
+    const claimBenefit = vi.fn()
+    const store = {
+      ...baseStore(),
+      resolve: async () => desktop,
+      credentialForUse: async () => desktop,
+    }
+    const captured = await mountRoutes({
+      store: () => store as never,
+      client: {
+        ...deps().client,
+        fetchCheckinStatus,
+        claimDailyCheckin,
+        fetchBenefits,
+        claimBenefit,
+      },
+    })
+    const checkin = captured.find(entry => entry.path === WORKBUDDY_CHECKIN_PATH)!
+    const benefit = captured.find(entry => entry.path === '/plugins/dsh-connect-workbuddy/benefit/claim')!
+
+    const checkinRes = response()
+    await checkin.handler(request('POST', undefined, WORKBUDDY_CHECKIN_PATH), checkinRes.res)
+    expect(checkinRes.status()).toBe(409)
+
+    const benefitRes = response()
+    await benefit.handler(request('POST', undefined,
+      '/plugins/dsh-connect-workbuddy/benefit/claim?accountId=aaa&kind=gift'), benefitRes.res)
+    expect(benefitRes.status()).toBe(409)
+    expect(fetchCheckinStatus).not.toHaveBeenCalled()
+    expect(claimDailyCheckin).not.toHaveBeenCalled()
+    expect(fetchBenefits).not.toHaveBeenCalled()
+    expect(claimBenefit).not.toHaveBeenCalled()
   })
 
   it('admits the host-side caller on the two read routes, and nowhere else (issue #294)', async () => {

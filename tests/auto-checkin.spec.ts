@@ -20,12 +20,14 @@ function row(
   accountId: string,
   status: WorkBuddyPoolCheckinRow['status'],
   message?: string,
+  reason?: WorkBuddyPoolCheckinRow['reason'],
 ): WorkBuddyPoolCheckinRow {
   return {
     accountId,
     accountName: accountId,
     status,
     ...message === undefined ? {} : { message },
+    ...reason === undefined ? {} : { reason },
   }
 }
 
@@ -57,12 +59,13 @@ describe('foldAttempt', () => {
       row('a', 'claimed'),
       row('b', 'already'),
       row('c', 'failed', 'upstream said no'),
-      row('d', 'skipped', 'enterprise'),
+      row('d', 'skipped', 'enterprise', 'unsupported'),
     ], 1_000)
     // `skipped` is out of scope, not done: counting it would make the card claim
     // a check-in that never happened, and counting it as PENDING would keep the
     // backoff spinning on an account that can never succeed.
     expect([...state.doneAccountIds].sort()).toEqual(['a', 'b'])
+    expect(state.unsupportedAccountIds).toEqual(['d'])
     expect(state.lastError).toBe('upstream said no')
   })
 
@@ -87,9 +90,11 @@ describe('foldAttempt', () => {
   it('does not count a skipped-only attempt as a failure', () => {
     // An enterprise member is `skipped` forever. Counting that as a failure would
     // drive the backoff to its 30-minute tail for a day with nothing to do.
-    const state = foldAttempt(emptyAutoCheckinState(DAY), [row('a', 'skipped', 'enterprise')], 1_000)
+    const state = foldAttempt(emptyAutoCheckinState(DAY), [row('a', 'skipped', 'enterprise', 'unsupported')], 1_000, 1)
     expect(state.failures).toBe(0)
     expect(state.lastError).toBeUndefined()
+    expect(state.unsupportedAccountIds).toEqual(['a'])
+    expect(state.scopeSize).toBe(0)
   })
 })
 
@@ -213,14 +218,31 @@ describe('pendingTargets', () => {
     { accountId: 'd' },
   ]
 
-  it('drops done and enterprise members, keeping pool order', () => {
+  it('drops done and confirmed-unsupported members, keeping pool order', () => {
     const state = { day: DAY, doneAccountIds: ['a'], scopeSize: 3, failures: 0 }
-    expect(pendingTargets(targets, state).map(target => target.accountId)).toEqual(['b', 'd'])
+    expect(pendingTargets(targets, state).map(target => target.accountId)).toEqual(['b', 'c', 'd'])
   })
 
   it('returns everything on a fresh day', () => {
     expect(pendingTargets(targets, emptyAutoCheckinState(DAY)).map(target => target.accountId))
-      .toEqual(['a', 'b', 'd'])
+      .toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('does not loop on an upstream-confirmed unsupported account', () => {
+    const state = foldAttempt(emptyAutoCheckinState(DAY), [
+      row('c', 'skipped', 'enterprise accounts have no daily check-in', 'unsupported'),
+    ], 1_000, 1)
+    expect(pendingTargets(targets, state).map(target => target.accountId)).toEqual(['a', 'b', 'd'])
+    expect(nextDelayMs(state, 0)).toBeUndefined()
+  })
+
+  it('never schedules desktop/import check-in targets', () => {
+    const readOnly = [
+      { accountId: 'desktop', accountName: 'Desktop', credentialOwner: 'desktop' as const },
+      { accountId: 'import', accountName: 'Import', credentialOwner: 'import' as const },
+    ]
+    expect(pendingTargets(readOnly, emptyAutoCheckinState(DAY))).toEqual([])
+    expect(nextDelayMs(emptyAutoCheckinState(DAY), 0)).toBeUndefined()
   })
 })
 
@@ -242,7 +264,7 @@ describe('the idempotency guarantee (the property the old no-auto rule protected
     // that could. This test drives the real batch, not a copy of the rule.
     const claims: string[] = []
     const deps: WorkBuddyPoolRunnerDeps = {
-      credentialFor: async () => ({ uin: 'a' }) as never,
+      credentialFor: async () => ({ uin: 'a', owner: 'plugin' }) as never,
       fetchCheckinStatus: async () => ({ active: true, todayCheckedIn: true }) as never,
       claimDailyCheckin: async () => {
         claims.push('claimed')
@@ -250,7 +272,7 @@ describe('the idempotency guarantee (the property the old no-auto rule protected
       },
       probe: async () => ({ modelId: 'm', outcome: 'ok' }),
     }
-    const rows = await checkinAllAccounts([{ accountId: 'a', accountName: 'A' }], deps)
+    const rows = await checkinAllAccounts([{ accountId: 'a', accountName: 'A', credentialOwner: 'plugin' }], deps)
     expect(rows[0]?.status).toBe('already')
     // The claim was never sent: this is what makes "run it again on every
     // restart" safe rather than merely unlikely to double-claim.

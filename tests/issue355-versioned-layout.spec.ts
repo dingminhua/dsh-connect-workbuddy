@@ -71,6 +71,26 @@ describe('resolveVersionedWindowsExecutable (#355)', () => {
       [`${ROOT}\\versions`]: ['5.12.2'],
     }))).toBeUndefined()
   })
+
+  it('falls back to versions/* when the layout manifest only says versioned', () => {
+    expect(resolveVersionedWindowsExecutable(STUB, probe({
+      [`${ROOT}\\versions\\5.12.2\\.versioned-layout-complete.json`]: JSON.stringify({ versioned: true }),
+      [`${ROOT}\\versions\\5.12.2\\resources\\app.asar`]: '',
+      [REAL]: '',
+      // This is the Electron/Chromium version, not the WorkBuddy app version.
+      [`${ROOT}\\versions\\5.12.2\\version`]: '37.10.3-47',
+    }, {
+      [`${ROOT}\\versions`]: ['5.12.2'],
+    }))).toBe(REAL)
+  })
+
+  it('does not accept a versions/* fallback without app.asar beside the real body', () => {
+    expect(resolveVersionedWindowsExecutable(STUB, probe({
+      [REAL]: '',
+    }, {
+      [`${ROOT}\\versions`]: ['5.12.2'],
+    }))).toBeUndefined()
+  })
 })
 
 describe('registry name validation accepts the versioned body (#355)', () => {

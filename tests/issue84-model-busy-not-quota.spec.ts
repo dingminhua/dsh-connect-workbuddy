@@ -186,8 +186,10 @@ describe('issue #84 — a busy model must not be reported as an exhausted balanc
       expect(policy.retryableCodes, key).toContain('RATE_LIMIT')
       expect(policy.maxRetries, key).toBeGreaterThan(0)
       expect(policy.maxRetries, key).toBeLessThanOrEqual(10)
-      // And quota stays out of it: a spent balance must not be retried, which
-      // is why `soft_rate` keeps its translation (see the test below).
+      // QUOTA stays out of it: a spent balance must not be retried. A long
+      // `soft_rate` (6004) wait still lands in RATE_LIMIT, but its Retry-After
+      // exceeds this policy's maxDelayMs so `dsh-llm-retry` skips the in-place
+      // retry (see the soft_rate test below).
       expect(policy.retryableCodes, key).not.toContain('QUOTA')
     }
     // The host's own default is what the adapter publishes today; assert the
@@ -221,17 +223,21 @@ describe('issue #84 — a busy model must not be reported as an exhausted balanc
     expect(isQuotaExceededError(text)).toBe(true)
   })
 
-  it('keeps the account volume limit out of the retry set', async () => {
-    // `soft_rate` keeps the `quota_exceeded` translation deliberately: its 6004
-    // reset is hours away, so the retry budget cannot produce an answer and must
-    // not be spent. This is the half of the old behaviour that was RIGHT, pinned
-    // so a future cleanup cannot sweep both entries away together.
+  it('reports the account volume limit as a rate limit, not as an exhausted balance', async () => {
+    // `soft_rate` (6004) used to be translated to `quota_exceeded` so the host
+    // would not retry a long wait. That made the host replace the plugin's
+    // message with its quota copy. The code now stays `soft_rate`; the long wait
+    // is carried by Retry-After instead, so the plugin's own words and reset
+    // time reach the reader without spending the retry budget.
     shim = mount({ ok: false, status: 429, kind: 'soft_rate', message: SOFT_RATE_BODY })
     await shim.ready
 
     const text = await errorTextFromHostClient(shim)
-    expect(isQuotaExceededError(text)).toBe(true)
+    expect(isQuotaExceededError(text)).toBe(false)
+    expect(text).toMatch(/\b429\b/)
+    expect(text).toContain('soft_rate')
     // The upstream's own words still reach the reader through the raw row.
     expect(text).toContain('超出频率限制')
+    expect(text).toContain('2026-10-02 05:23:27')
   })
 })

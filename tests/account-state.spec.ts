@@ -15,7 +15,7 @@
  *    re-read — and, worse, one that just hit its limit green.
  */
 import { describe, expect, it } from 'vitest'
-import { availabilityLine, availabilityMark, stateTone, testRowOf, withTestRow } from '../src/client/account-state.ts'
+import { availabilityLine, availabilityMark, outcomeText, stateTone, testRowOf, withTestRow } from '../src/client/account-state.ts'
 import type {
   WorkBuddyWebPoolAccount,
   WorkBuddyWebPoolTestRow,
@@ -28,6 +28,10 @@ const t: Translate = (key, params) => {
   if (params === undefined || params === null) return key
   return [key, ...Object.entries(params).map(([k, v]) => `${k}=${String(v)}`)].join('|')
 }
+
+it('labels model-tier as a plan limitation, not a credential failure', () => {
+  expect(outcomeText(t, 'model-tier')).toBe('row.probeModelTier')
+})
 
 /** A signed-in document carrying a pool block, which is what the panel reads. */
 function usageWith(accounts: readonly WorkBuddyWebPoolAccount[]): WorkBuddyWebUsage {
@@ -373,5 +377,16 @@ describe('an elapsed cooldown says nothing instead of contradicting the dot', ()
       expect(stateTone({ probe: { outcome, retryAtMs: NOW + 30_000 } }, NOW),
         `${outcome} live tone`).toBe('warn')
     }
+  })
+
+  it('does not keep a stale self-healing exclusion yellow after its cooldown', () => {
+    for (const excludedBy of ['rate-limited', 'model-busy', 'unavailable', 'failed'] as const) {
+      expect(stateTone({ probe: { outcome: excludedBy, retryAtMs: RETRY_PAST }, excludedBy }, NOW))
+        .toBe('unknown')
+    }
+    // A different hard exclusion still owns the row even if an old transport
+    // cooldown elapsed; only the matching self-healing reason goes grey.
+    expect(stateTone({ probe: { outcome: 'unavailable', retryAtMs: RETRY_PAST }, excludedBy: 'below-credit-floor' }, NOW))
+      .toBe('error')
   })
 })

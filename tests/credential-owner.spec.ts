@@ -477,6 +477,68 @@ describe('credential owner refresh gate', () => {
     expect(calls()).toBe(0)
   })
 
+  it('shares a pending selected-account refresh with batch use and session recovery', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const refresh = vi.fn(async () => {
+      started.resolve()
+      await release.promise
+      return { accessToken: 'rotated', expiresInSec: 3600 }
+    })
+    const store = new WorkBuddyCredentialStore({ authDirs: [], vaultDir: join(root, 'vault'), refresh })
+    const id = await store.addOAuthAccount(oauthCredential({ expiresAtMs: Date.now() - DAY }))
+    const credential = (await store.credentialFor(id))!
+    const selected = store.resolve()
+    await started.promise
+    const batch = store.credentialForUse(id)
+    const recovery = store.refreshAfterSessionDead(credential)
+    release.resolve()
+    const results = await Promise.all([selected, batch, recovery])
+    expect(results.map(c => c?.accessToken)).toEqual(['rotated', 'rotated', 'rotated'])
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not join an older refresh after signing in again to the same account', async () => {
+    const release = Promise.withResolvers<void>()
+    const refresh = vi.fn(async (credential: WorkBuddyCredential) => {
+      await release.promise
+      return { accessToken: credential.accessToken + '-rotated', expiresInSec: 3600 }
+    })
+    const store = new WorkBuddyCredentialStore({ authDirs: [], vaultDir: join(root, 'vault'), refresh })
+    const id = await store.addOAuthAccount(oauthCredential({ accessToken: 'first' }))
+    const first = store.renewCredentialForUse((await store.credentialFor(id))!)
+    expect(await store.addOAuthAccount(oauthCredential({ accessToken: 'second', refreshToken: 'second-refresh' }))).toBe(id)
+    const second = store.renewCredentialForUse((await store.credentialFor(id))!)
+    release.resolve()
+    const results = await Promise.all([first, second])
+    expect(results.map(c => c.accessToken)).toEqual(['first-rotated', 'second-rotated'])
+    expect(refresh).toHaveBeenCalledTimes(2)
+    expect((await store.current())?.accessToken).toBe('second-rotated')
+  })
+
+  it('keeps accounts separate and releases a failed refresh for retry', async () => {
+    const release = Promise.withResolvers<void>()
+    let offline = true
+    const refresh = vi.fn(async (credential: WorkBuddyCredential) => {
+      await release.promise
+      if (offline && credential.uid === 'uid-owner') throw new Error('offline')
+      return { accessToken: 'rotated-' + credential.uid, expiresInSec: 3600 }
+    })
+    const store = new WorkBuddyCredentialStore({ authDirs: [], vaultDir: join(root, 'vault'), refresh })
+    const first = await store.addOAuthAccount(oauthCredential({ expiresAtMs: Date.now() - DAY }))
+    const second = await store.addOAuthAccount(oauthCredential({ uid: 'uid-other', uin: '100000000002' }))
+    const a = (await store.credentialFor(first))!
+    const b = (await store.credentialFor(second))!
+    const pending = Promise.allSettled([store.renewCredentialForUse(a), store.renewCredentialForUse(b)])
+    release.resolve()
+    const [failed, succeeded] = await pending
+    expect(failed.status).toBe('rejected')
+    expect(succeeded).toMatchObject({ status: 'fulfilled', value: { accessToken: 'rotated-uid-other' } })
+    offline = false
+    await expect(store.renewCredentialForUse(a)).resolves.toMatchObject({ accessToken: 'rotated-uid-owner' })
+    expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
   it('does not let an in-flight refresh overwrite a newer OAuth login', async () => {
     const authDir = join(root, 'auth-empty-race')
     await mkdir(authDir, { recursive: true })

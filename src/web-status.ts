@@ -45,20 +45,20 @@ import { resolveCredentialRecovery } from './credential-recovery.ts'
 import { Config, unwrapVolatileDeep } from './index.ts'
 import type { WorkBuddyRecoveryCandidate } from './credential-recovery.ts'
 import type { WorkBuddyMediaModel } from './image-gen.ts'
-import type { WorkBuddyCredits, WorkBuddyUpstreamClient } from './upstream.ts'
+import type { WorkBuddyCreditPackage, WorkBuddyCredits, WorkBuddyUpstreamClient } from './upstream.ts'
 import type { WorkBuddyCatalogDegradation, WorkBuddyCatalogRead } from './upstream.ts'
 import type { WorkBuddyBenefitView } from './benefits.ts'
 import { WORKBUDDY_BENEFIT_TITLES } from './benefits.ts'
 import { isCredentialRejectedError } from './upstream.ts'
 import { effectiveMembersOf, rankPool, resolveProbeModel } from './account-pool.ts'
 import { monthlyAtRiskOf, nextExpiryOf } from './credit-timing.ts'
-import type { WorkBuddyPoolMember, WorkBuddyPoolProbe } from './account-pool.ts'
+import type { WorkBuddyPoolCreditPackage, WorkBuddyPoolMember, WorkBuddyPoolProbe } from './account-pool.ts'
 import type {
   WorkBuddyPoolCheckinRow,
   WorkBuddyPoolTestRow,
 } from './account-pool-run.ts'
 import type { TravelRow } from './growth-travel.ts'
-import { fastDetailOf, regionOfStatusUrl, regionsMapOf, transferActionOf } from './status-paths.ts'
+import { fastDetailOf, preserveCascadeSwitches, regionOfStatusUrl, regionsMapOf, transferActionOf } from './status-paths.ts'
 import type { WorkBuddyCreditPosition } from './status-paths.ts'
 import { toWebCatalogDegradation } from './status-paths.ts'
 import type { RosterSeenReadout } from './roster-seen-store.ts'
@@ -749,6 +749,8 @@ export interface WorkBuddyPoolDeps {
   /** The region's stored preferences, resolved from the Host config. */
   preferences(region: WorkBuddyRegion): {
     enabled: boolean
+    cascadeGuard?: boolean
+    autoWaitForReset?: boolean
     targetModelId: string
     /** Per-account override of `targetModelId` (issue #61). */
     /**
@@ -2007,6 +2009,18 @@ async function poolSectionOf(
 }
 
 /**
+ * Whether a stored pool package carries everything the breakdown dialog shows.
+ *
+ * Older snapshots and ranking-only fixtures can lack `packageName` / `size`;
+ * those still rank fine, but presenting them as a breakdown would have to
+ * invent a name or a total. Check once and omit the whole detail rather than
+ * mixing real packages with placeholder ones.
+ */
+function hasPackageDisplayFields(pack: WorkBuddyPoolCreditPackage): pack is WorkBuddyCreditPackage {
+  return typeof pack.packageName === 'string' && typeof pack.size === 'number'
+}
+
+/**
  * Assemble one region's pool state for the card.
  *
  * The ranking is computed HERE, on the Host, and shipped as an ordered,
@@ -2134,6 +2148,27 @@ async function workBuddyWebPool(
     const nextExpiry = measured?.credits === undefined
       ? undefined
       : nextExpiryOf(measured.credits.packages, nowMs)
+    // The row's credit click opens a package breakdown. Project it from the
+    // SAME reading that produced the total above: a click-time refetch could
+    // answer with a later balance and leave the detail disagreeing with the
+    // figure the user just clicked. `toCredits` already names the web shape
+    // (`cycleRefreshMs` for the monthly reset), so reuse that vocabulary.
+    const allPackages = measured?.credits?.packages
+    const detailedPackages = allPackages?.filter(hasPackageDisplayFields) ?? []
+    const creditPackages = allPackages === undefined || allPackages.length === 0
+      || detailedPackages.length !== allPackages.length
+      ? undefined
+      : detailedPackages.map(pack => ({
+          // The upstream's missing-name sentinel is English and would leak
+          // into the localized dialog unchanged. Normalize it to the empty
+          // name so the client can render its translated placeholder.
+          packageName: pack.packageName === '(unnamed)' ? '' : pack.packageName,
+          remain: pack.remain,
+          size: pack.size,
+          monthly: pack.monthly,
+          ...pack.refreshAtMs === undefined ? {} : { cycleRefreshMs: pack.refreshAtMs },
+          ...pack.expiresAtMs === undefined ? {} : { expiresAtMs: pack.expiresAtMs },
+        }))
     return {
       accountId: account.id,
       accountName: account.accountName,
@@ -2165,6 +2200,7 @@ async function workBuddyWebPool(
           ? {}
           : { nearestResetMs: resetting.earliestMs },
         ...nextExpiry === undefined ? {} : { nextExpiry },
+        ...creditPackages === undefined ? {} : { creditPackages },
       },
       ...measured?.probe === undefined ? {} : {
         probe: {
@@ -2218,6 +2254,11 @@ async function workBuddyWebPool(
 
   return {
     enabled: preferences.enabled,
+    // Saved switches, not runtime gates: disabling the pool must not reset either preference.
+    ...region === 'cn' ? {
+      cascadeGuard: preferences.cascadeGuard !== false,
+      autoWaitForReset: preferences.autoWaitForReset === true,
+    } : {},
     // #376: the safety line, so the card's draft starts from the saved value.
     ...preferences.creditFloor === undefined || preferences.creditFloor === 0
       ? {} : { creditFloor: preferences.creditFloor },
@@ -2498,6 +2539,9 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
     })
     endpointRegion({ path: WORKBUDDY_CHECKIN_PATH, method: 'POST' }, async (_req, res, region) => {
       const credential = await deps.store(region).resolve()
+      if (credentialOwnerOf(credential) !== 'plugin') {
+        return json(res, 409, { error: 'desktop/import credential is read-only; check in in the WorkBuddy app' })
+      }
       const current = await deps.client.fetchCheckinStatus(credential)
       if (!current.active) return json(res, 409, { error: 'check-in activity is not active' })
       if (current.todayCheckedIn) return json(res, 200, { alreadyCheckedIn: true, checkin: current })
@@ -2528,6 +2572,9 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
         throw error
       }
       if (credential === undefined) return json(res, 404, { error: 'no credential for this account' })
+      if (credentialOwnerOf(credential) !== 'plugin') {
+        return json(res, 409, { error: 'desktop/import credential is read-only; claim benefits in the WorkBuddy app' })
+      }
       // Upstream READ endpoints advertise campaigns to enterprise members even
       // though every WRITE answers `10001 企业账号不支持该操作`. Refuse here so a
       // known-unsupportable click cannot become an opaque upstream 500.
@@ -3018,13 +3065,22 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
             // remains possible. Deliberately not deeper than the slot: a nested
             // map such as `contextBudgets` is sent whole by its owner, and
             // recursing further would make it impossible to remove an entry.
+            // Exception: an older card cannot send the two CN cooldown flags.
+            // Carry just those forward from the Host, never a stale page mirror.
             const merged: Record<string, unknown> = { ...current }
             for (const [key, slot] of Object.entries(incoming)) {
               const prior = current[key]
-              merged[key] = isPlainRecord(prior) && isPlainRecord(slot)
-                ? { ...prior, ...slot }
-                : slot
-            }          // A region slot must never be persisted without a model directory
+              if (!isPlainRecord(prior) || !isPlainRecord(slot)) {
+                merged[key] = slot
+                continue
+              }
+              const next = { ...prior, ...slot }
+              if (field === 'regions' && key === 'cn' && isPlainRecord(slot.pool)) {
+                next.pool = preserveCascadeSwitches(prior.pool, slot.pool)
+              }
+              merged[key] = next
+            }
+            // A region slot must never be persisted without a model directory
             // (issue #32). The merge above preserves an OMITTED `lastCatalog`, but
             // it cannot invent one: on a profile where no write ever succeeded yet
             // (`current` has no `cn` key at all), a partial payload such as

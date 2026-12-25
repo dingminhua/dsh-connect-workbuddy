@@ -2085,8 +2085,9 @@ describe('the credits cell prints the amount, not an expiry date', () => {
     }))
     const row = m.container.querySelectorAll('.dsm-workbuddy-pool-row')[0]
     expect(row?.textContent ?? '').not.toContain('row.poolCreditSoon')
-    const credits = row?.querySelector('.dsm-workbuddy-pool-credits b')
+    const credits = row?.querySelector('.dsm-workbuddy-pool-credits button.dsm-workbuddy-pool-credit-btn')
     expect(credits?.getAttribute('title') ?? '').toContain('row.nextExpiryHint')
+    expect(credits?.getAttribute('title') ?? '').toContain('row.creditDetailHint')
     await m.unmount()
   })
 
@@ -2285,6 +2286,32 @@ describe('an elapsed cooldown re-tests that one account by itself', () => {
     const fired = testCalls(calls)
     expect(fired, 'the expired row must be re-measured without a click').toHaveLength(1)
     expect(fired[0]?.url, 'and it must measure THAT account').toContain('accountId=limited-1')
+    await m.unmount()
+  })
+
+  it('re-tests elapsed transport cooldowns too, without waiting for the next card poll', async () => {
+    const calls = stubFetch(() => ({ body: { rows: [{ accountId: 'transport-1', accountName: 'transport-1', result: { outcome: 'ok' } }] } }))
+    const m = await mount(AccountPool, baseProps({ pool: poolWith([accountOf({
+      accountId: 'transport-1',
+      accountName: 'transport-1',
+      probe: { outcome: 'unavailable', atMs: Date.now() - 120_000, retryAtMs: Date.now() - 60_000 },
+    })], ['transport-1']) }))
+    expect(testCalls(calls), 'an elapsed transport cooldown must be re-measured').toHaveLength(1)
+    await m.unmount()
+  })
+
+  it('caps long cooldown timers below the browser overflow boundary', async () => {
+    const spy = vi.spyOn(globalThis, 'setTimeout')
+    stubFetch(() => ({ body: {} }))
+    const m = await mount(AccountPool, baseProps({ pool: poolWith([accountOf({
+      accountId: 'long-cooldown',
+      accountName: 'long-cooldown',
+      probe: { outcome: 'rate-limited', atMs: Date.now(), retryAtMs: Date.now() + 30 * 24 * 60 * 60 * 1000 },
+    })], ['long-cooldown']) }))
+    const delays = spy.mock.calls.map(([, delay]) => Number(delay))
+    expect(delays).toContain(0x7fffffff)
+    expect(delays.every(delay => delay <= 0x7fffffff)).toBe(true)
+    spy.mockRestore()
     await m.unmount()
   })
 
@@ -2549,7 +2576,7 @@ describe('the pending check-in hint sits before the credits figure', () => {
     const hint = credits?.querySelector('.dsm-workbuddy-pool-not-checked')
     expect(hint, 'the pending hint must live in the credits cell').not.toBeNull()
     expect(hint?.textContent).toBe('row.poolNotCheckedIn')
-    const figure = credits?.querySelector('b')
+    const figure = credits?.querySelector('button.dsm-workbuddy-pool-credit-btn')
     expect(figure?.textContent, 'the credits figure must still print').toBe('2,573')
     // BEFORE in document order — a CSS `order` or grid placement cannot put a
     // sibling in a different cell ahead of the figure, so this is the real check.
@@ -2579,7 +2606,7 @@ describe('the pending check-in hint sits before the credits figure', () => {
     await m.unmount()
   })
 
-  it('keeps the unknown and enterprise labels in the check-in cell, not in credits', async () => {
+  it('does not infer check-in capability from an enterprise hint (#504)', async () => {
     stubFetch(() => ({ body: {} }))
     const unknown = await mountUnchecked({ checkedInToday: undefined })
     const unknownCell = unknown.container.querySelector('.dsm-workbuddy-pool-checkin')
@@ -2587,10 +2614,15 @@ describe('the pending check-in hint sits before the credits figure', () => {
     expect(unknown.container.querySelector('.dsm-workbuddy-pool-credits .dsm-workbuddy-pool-not-checked')).toBeNull()
     await unknown.unmount()
 
-    const enterprise = await mountUnchecked({ enterprise: true })
+    const enterpriseUnknown = await mountUnchecked({ enterprise: true, checkedInToday: undefined })
+    const entUnknownCell = enterpriseUnknown.container.querySelector('.dsm-workbuddy-pool-checkin')
+    expect(entUnknownCell?.textContent).toBe('row.poolCheckinUnknown')
+    await enterpriseUnknown.unmount()
+
+    const enterprise = await mountUnchecked({ enterprise: true, checkedInToday: false })
     const entCell = enterprise.container.querySelector('.dsm-workbuddy-pool-checkin')
-    expect(entCell?.textContent).toBe('row.poolCheckinEnterprise')
-    expect(enterprise.container.querySelector('.dsm-workbuddy-pool-credits .dsm-workbuddy-pool-not-checked')).toBeNull()
+    expect(entCell?.textContent).toBe('')
+    expect(enterprise.container.querySelector('.dsm-workbuddy-pool-credits .dsm-workbuddy-pool-not-checked')).not.toBeNull()
     await enterprise.unmount()
   })
 

@@ -1041,6 +1041,9 @@ export const WORKBUDDY_CARD_CSS = `
  * is a seasonal campaign, so the row keeps its honest wrap instead. */
 .dsm-workbuddy-pool-credits{grid-area:credits;display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:0 6px;min-width:0;justify-self:end;text-align:right;font-variant-numeric:tabular-nums}
 .dsm-workbuddy-pool-credits b{color:var(--dsw-alias-label-primary,#e6e6e6);font-weight:600}
+.dsm-workbuddy-pool-credits button.dsm-workbuddy-pool-credit-btn{appearance:none;border:0;padding:0;margin:0;background:none;font-family:inherit;font-size:inherit;line-height:inherit;font-weight:600;color:var(--dsw-alias-label-primary,#e6e6e6);cursor:pointer}
+.dsm-workbuddy-pool-credits button.dsm-workbuddy-pool-credit-btn:hover{color:var(--dsw-alias-brand-primary,#5686fe)}
+.dsm-workbuddy-pool-credits button.dsm-workbuddy-pool-credit-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px;border-radius:4px}
 /* THE PENDING CHECK-IN HINT, INSIDE THE CREDITS CELL AND BEFORE THE FIGURE.
    It used to be the check-in cell's text on line two. Once 5.40.0 inserted the
    validity column between check-in and credits, that cell ended a whole column
@@ -1693,6 +1696,28 @@ export const WORKBUDDY_CARD_CSS = `
   box-shadow:0 12px 40px rgba(0,0,0,.35);
 }
 .dsm-workbuddy-device-title{margin:0 0 8px;font-size:13px;font-weight:600}
+.dsm-workbuddy-credit-detail-backdrop{z-index:1100}
+.dsm-workbuddy-device-dialog.dsm-workbuddy-credit-detail-dialog{display:flex;flex-direction:column;width:min(400px,100%);max-height:calc(100vh - 24px);overflow:hidden;padding:12px 14px}
+.dsm-workbuddy-credit-detail-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none}
+.dsm-workbuddy-credit-detail-title{margin:0;font-size:13px;line-height:18px;font-weight:600}
+.dsm-workbuddy-credit-detail-close{appearance:none;border:0;background:none;padding:0 4px;border-radius:6px;color:var(--dsw-alias-label-secondary,#b8bcc4);font-size:16px;line-height:18px;cursor:pointer}
+.dsm-workbuddy-credit-detail-close:hover{background:var(--dsw-alias-bg-layer-2,#2a2c33);color:var(--dsw-alias-label-primary,#e8e9ed)}
+.dsm-workbuddy-credit-detail-close:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dsm-workbuddy-credit-detail-sub{margin:2px 0 0;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary,#b8bcc4);word-break:break-all;flex:none}
+.dsm-workbuddy-credit-detail-total{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:8px 0;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));border-radius:8px;background:var(--dsw-alias-bg-layer-2,#24262c);flex:none}
+.dsm-workbuddy-credit-detail-total span{font-size:11px;color:var(--dsw-alias-label-secondary,#b8bcc4)}
+.dsm-workbuddy-credit-detail-total b{font-size:16px;font-variant-numeric:tabular-nums}
+.dsm-workbuddy-credit-detail-count{margin:0 0 2px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#9aa0a8);flex:none}
+.dsm-workbuddy-credit-detail-list{display:flex;flex-direction:column;min-height:0;max-height:260px;overflow-y:auto;overscroll-behavior:contain;padding-right:2px}
+.dsm-workbuddy-credit-detail-list::-webkit-scrollbar{width:6px}
+.dsm-workbuddy-credit-detail-list::-webkit-scrollbar-thumb{border-radius:3px;background:var(--dsw-alias-border-l2,#3a3d45)}
+.dsm-workbuddy-credit-detail-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:4px 2px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18))}
+.dsm-workbuddy-credit-detail-row:last-child{border-bottom:0}
+.dsm-workbuddy-credit-detail-copy{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 6px;min-width:0;flex:1}
+.dsm-workbuddy-credit-detail-name{font-size:12px;line-height:17px;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dsm-workbuddy-credit-detail-meta{font-size:11px;line-height:15px;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#9aa0a8)}
+.dsm-workbuddy-credit-detail-amount{font-size:12px;line-height:17px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dsm-workbuddy-credit-detail-empty{margin:8px 0 0;font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#9aa0a8)}
 .dsm-workbuddy-device-field{display:flex;flex-direction:column;gap:4px;margin:10px 0}
 .dsm-workbuddy-device-field-label{font-size:12px;color:var(--dsw-alias-label-secondary,#b8bcc4)}
 .dsm-workbuddy-device-input{

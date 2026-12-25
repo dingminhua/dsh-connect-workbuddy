@@ -31,10 +31,12 @@ import type { AdapterRegistrationHandle, DirectoryRegistrationHandle } from '@de
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import {
+  credentialOwnerOf,
   isReadOnlyCredentialError,
   preferredAccountName,
   workbuddyAccountId,
   WorkBuddyCredentialStore,
+  WorkBuddyReadOnlyCredentialError,
   type WorkBuddyCredential,
 } from './auth.ts'
 import { isRenewableCredentialOwner } from './credential-owner.ts'
@@ -150,6 +152,9 @@ import type {
 } from './cli-bridge/services.ts'
 import { recordBodyReport, type WorkBuddyBodyReportHandle, type WorkBuddyUsageCounts } from './body-report.ts'
 import { cooldownOf, outcomeOfFailure, parseUpstreamResetAt, probeModel, redactUpstreamText, resolveProbeInputTokens } from './probe.ts'
+import { createCascadeGuard } from './cascade-guard.ts'
+import { chatPoolView, rateResetAt } from './cascade-policy.ts'
+import { registerCascadeWait } from './cascade-wait.ts'
 import { measureTps } from './tps.ts'
 import type { UpstreamErrorKind, WorkBuddyCatalogRead } from './upstream.ts'
 import {
@@ -207,7 +212,7 @@ import type { TravelRow, TravelTarget } from './growth-travel.ts'
 import { createFileRosterSeenStore } from './roster-seen-store.ts'
 import type { RosterSeenStore } from './roster-seen-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { WorkBuddyUpstreamClient, APP_VERSION, knownRegionOf, regionOf, growthHostOf, isTravelNoBuddyError, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
+import { WorkBuddyUpstreamClient, APP_VERSION, businessCodeOf, knownRegionOf, regionOf, growthHostOf, isTravelNoBuddyError, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
@@ -666,7 +671,7 @@ export interface WorkBuddyPoolPreferences {
    * Whether the pool is active for this region — which now means the
    * FAILOVER switch, not a credit ranking.
    *
-   * Opt-in: default false. While on, a chat request that fails upstream is
+   * Opt-in: default false. While on, an eligible failed chat request is
    * retried against the other usable members of this region's pool, in order,
    * until one serves it or none is left (see `src/shim.ts`). While off the
    * plugin behaves exactly as it did before the pool existed: the account the
@@ -682,6 +687,10 @@ export interface WorkBuddyPoolPreferences {
    * started ranking on every request; what never changes is the saved choice.)
    */
   enabled?: boolean
+  /** CN only: stop failover on confirmed 6004 and coordinate across sessions. */
+  cascadeGuard?: boolean
+  /** Opt in to one cancellable retry after a guarded cooldown (at most five hours). */
+  autoWaitForReset?: boolean
   /** Model id to test; `''` means auto-pick a free model from this region. */
   targetModelId?: string
   /**
@@ -1131,7 +1140,9 @@ const modelConfig = z.object({
  * one "Save" press overwrite results the timer had just written.
  */
 const poolConfig = z.object({
-  enabled: z.boolean().default(false).description('Whether this region\'s account pool is active (opt-in). While on, a failed chat request is retried against the other usable pool members before the error is reported.'),
+  enabled: z.boolean().default(false).description('Whether this region\'s account pool is active (opt-in). While on, an eligible failed chat request is retried against the other usable pool members before the error is reported.'),
+  cascadeGuard: z.boolean().default(true).description('CN pool: pause this model across sessions after a confirmed 6004 instead of replaying the request.'),
+  autoWaitForReset: z.boolean().default(false).description('CN cascade guard: wait up to 5 hours and retry once (opt-in).'),
   targetModelId: z.string().default('').description('Model id to test; empty means pick a zero-multiplier model from this region\'s catalog'),
   /**
    * Sizing of the test probe, as a token count the user picks from a fixed set.
@@ -2159,6 +2170,12 @@ export function apply(ctx: Context, config: Config): void {
   const settingsNs = settingsNamespaceOf(ctx)
 
   const stacks = {} as Record<WorkBuddyRegion, WorkBuddyRegionStack>
+  const cascade = createCascadeGuard({ warn: text => ctx.logger.warn(text) })
+  function guardFor(region: WorkBuddyRegion) {
+    if (region !== 'cn') return undefined
+    const pool = regionStateOf(current(), region).pool
+    return pool?.enabled && pool.cascadeGuard !== false ? cascade : undefined
+  }
   /**
    * Per-region credit accumulators (issue #320), HOISTED out of the loop below
    * so the usage route — built once, after the loop — can read every region's
@@ -2234,6 +2251,10 @@ export function apply(ctx: Context, config: Config): void {
       region,
       ...authFile === undefined ? {} : { desktopPath: authFile },
       refresh: credential => client.refreshToken(credential),
+      onRefreshAudit: event => ctx.logger('workbuddy').info(
+        `credential refresh ${event.outcome}: path=${event.reason} owner=${event.owner} source=${event.source} `
+        + `account=${event.accountId} file=${event.file} expires=${event.expiresAtMs} early=${event.early}`,
+      ),
       // The region's own early-renewal switch, read live by the credential store.
       earlyRefreshEnabled: () => poolPreferencesOf(current(), region).refreshCredentials,
     })
@@ -2349,11 +2370,13 @@ export function apply(ctx: Context, config: Config): void {
       // renders "could not produce a useful summary", so this is the only route
       // the observation takes to a surface the user can see.
       reportRefusal: report => { recordRefusal(report) },
-      prepareAccount: async signal => {
+      cascadeGuard: () => guardFor(region),
+      cascadeRetryAt: async modelId => (await chatCandidates(region, modelId)).retryAt,
+      prepareAccount: async (signal, modelId) => {
         await refreshDepletedPoolCredits(region, signal)
-        if (!signal?.aborted) await applyPoolSelection(region, signal)
+        if (!signal?.aborted) return applyPoolSelection(region, signal, modelId)
       },
-      failoverAccount: triedAccountIds => failoverAccountFor(region, triedAccountIds),
+      failoverAccount: (tried, modelId) => failoverAccountFor(region, tried, modelId),
       // Asked only after a request has ALREADY failed and the pool found nowhere
       // to go, so the reply can say why instead of only that it tried. It runs at
       // most once per failed request — never on a request that succeeded.
@@ -2603,6 +2626,7 @@ export function apply(ctx: Context, config: Config): void {
 
   let current = () => config
   let invalidateCatalog = (): void => {}
+  registerCascadeWait(ctx, () => !!guardFor('cn') && regionStateOf(current(), 'cn').pool?.autoWaitForReset === true)
 
   /**
    * Issue #332: the plugin opt-in also points the host's `web.searchProvider`
@@ -4143,10 +4167,18 @@ export function apply(ctx: Context, config: Config): void {
           message: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
         }))
       }
+      if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+        return modelIds.map(modelId => ({
+          modelId,
+          outcome: 'skipped' as const,
+          status: 0,
+          message: 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out',
+        }))
+      }
       const quotaRefreshAtMs = await quotaRefreshOf(region, credential)
       const results = []
       for (const modelId of modelIds) {
-        results.push(await probeModel({
+        results.push(await guardedProbe(region, {
           client,
           credential,
           modelId,
@@ -4182,6 +4214,10 @@ export function apply(ctx: Context, config: Config): void {
           samples: 0,
           message,
         }))
+      }
+      if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+        const message = 'desktop/import credential is read-only; speed probe skipped so the WorkBuddy app is not signed out'
+        return modelIds.map(modelId => ({ modelId, outcome: 'skipped' as const, samples: 0, message }))
       }
       const results: WorkBuddyWebTpsResult[] = []
       for (const modelId of modelIds) {
@@ -4511,11 +4547,14 @@ export function apply(ctx: Context, config: Config): void {
         const state = stored === undefined || stored.day !== localDayKey(nowMs)
           ? emptyAutoCheckinState(localDayKey(nowMs))
           : stored
-        const all: GrowthTarget[] = (await poolMemberAccounts(region)).map(account => ({
+        const accounts = await poolMemberAccounts(region)
+        const all: GrowthTarget[] = accounts.map(account => ({
           accountId: account.id,
           accountName: account.accountName,
         }))
-        const rows = await runGrowthBatch(cap, region, all)
+        const rows = await runGrowthBatch(cap, region, accounts
+          .filter(account => isRenewableCredentialOwner(account.credentialOwner ?? 'desktop'))
+          .map(account => ({ accountId: account.id, accountName: account.accountName })))
         // #378: a REDEEM that found no unlocked tier is `skipped`, not done —
         // the gateway's "today" is only counted after the activation tick, which
         // runs on its own timer and can land seconds after this one. Marking it
@@ -4524,6 +4563,18 @@ export function apply(ctx: Context, config: Config): void {
         // Activity's `skipped` means "already active today" — that IS achieved,
         // so it stays settled.
         const settledIds = settledGrowthIds(rows, cap)
+        // Manual batches must explain every checked account, including read-only
+        // ones; filtering them out silently made the button look broken (#501).
+        // Append after settling so a synthetic skip is never marked done today.
+        rows.push(...accounts
+          .filter(account => !isRenewableCredentialOwner(account.credentialOwner ?? 'desktop'))
+          .map(account => ({
+            accountId: account.id,
+            accountName: account.accountName,
+            status: 'skipped' as const,
+            message: 'desktop/import credential is read-only; run growth actions in the WorkBuddy app or use plugin OAuth',
+            reason: 'read-only' as const,
+          })))
         // The card still shows a stable "已兑换/已点亮 X/Y" count: fold only the
         // genuinely settled accounts, never a skipped redeem.
         const folded = foldGrowthAttempt(state, settledIds, all.length, nowMs)
@@ -4534,9 +4585,14 @@ export function apply(ctx: Context, config: Config): void {
         return rows.map(row => ({
           accountId: row.accountId,
           accountName: row.accountName,
-          status: row.status === 'done' ? 'claimed' : row.status === 'skipped' ? 'already' : 'failed',
+          status: row.status === 'done'
+            ? 'claimed'
+            : row.status === 'skipped' && row.reason === 'read-only'
+              ? 'skipped'
+              : row.status === 'skipped' ? 'already' : 'failed',
           ...row.credit === undefined ? {} : { credit: row.credit },
           ...row.message === undefined ? {} : { message: row.message },
+          ...row.reason === undefined ? {} : { reason: row.reason },
         }))
       },
       /**
@@ -4856,6 +4912,7 @@ export function apply(ctx: Context, config: Config): void {
   const failoverAccountFor = async (
     region: WorkBuddyRegion,
     triedAccountIds: readonly string[],
+    modelId?: string,
   ): Promise<WorkBuddyCredential | undefined> => {
     if (!poolPreferencesOf(current(), region).enabled) return undefined
     await ensurePoolCredits(region)
@@ -4868,7 +4925,7 @@ export function apply(ctx: Context, config: Config): void {
     // `tried` and skipped below. Passing it would protect an account this
     // request has just abandoned.
     const prefs = poolPreferencesOf(current(), region)
-    for (const row of rankPool(await localPoolMembers(region), Date.now(), prefs.orderAccountIds, undefined, prefs.creditFloor)) {
+    for (const row of rankPool((await chatCandidates(region, modelId)).members, Date.now(), prefs.orderAccountIds, undefined, prefs.creditFloor)) {
       // `excludedBy` carries the reason a measurement rules an account out.
       // Skipping on it is what makes "try until none is usable" mean usable
       // rather than merely "not yet tried": re-hitting an account the upstream
@@ -4898,7 +4955,7 @@ export function apply(ctx: Context, config: Config): void {
    * without one. That is a real state, not a failure: the plugin supports
    * running with no pool at all.
    */
-  const explainPoolShortfall = async (region: WorkBuddyRegion): Promise<string | undefined> => {
+  const explainPoolShortfall = async (region: WorkBuddyRegion): Promise<{ message: string, transient: boolean } | undefined> => {
     if (!poolPreferencesOf(current(), region).enabled) return undefined
     const members = await localPoolMembers(region)
     if (members.length === 0) return undefined
@@ -4917,14 +4974,16 @@ export function apply(ctx: Context, config: Config): void {
       // Nothing is excluded, yet failover found no candidate: every member was
       // either already tried this request or has no resolvable credential. The
       // first is the common case and the honest one to report.
-      return '池中其余账号本次请求都已尝试过'
+      return { message: '池中其余账号本次请求都已尝试过', transient: false }
     }
     // One clause per DISTINCT reason, with a count, so "三个账号都在冷却" reads
     // as one fact rather than three repetitions of the same sentence.
     const counts = new Map<WorkBuddyPoolExclusion, number>()
     for (const entry of excluded) counts.set(entry.excludedBy, (counts.get(entry.excludedBy) ?? 0) + 1)
     const parts = [...counts.entries()].map(([reason, count]) => `${String(count)} 个${poolExclusionClause(reason)}`)
-    return `池中已无可用账号（${parts.join('、')}）`
+    const transient = [...counts.keys()].some(reason =>
+      reason === 'rate-limited' || reason === 'model-busy' || reason === 'unavailable' || reason === 'failed')
+    return { message: `池中已无可用账号（${parts.join('、')}）`, transient }
   }
 
   /**
@@ -4946,6 +5005,8 @@ export function apply(ctx: Context, config: Config): void {
       case 'account-restricted': return '账号被上游限制使用'
       case 'not-found': return '账号已不存在'
       case 'below-credit-floor': return '账号积分低于安全线'
+      case 'unavailable': return '账号暂时无法连接'
+      case 'failed': return '账号请求失败'
       case 'unusable': return '账号不可用'
       default: return '账号不可用'
     }
@@ -5000,6 +5061,38 @@ export function apply(ctx: Context, config: Config): void {
         ...account.credentialIssuedAtMs === undefined ? {} : { tokenIssuedAtMs: account.credentialIssuedAtMs },
       }
     })
+  }
+
+  /** Routing uses the actual outgoing model, not the UI's last probe target. */
+  async function chatCandidates(region: WorkBuddyRegion, modelId?: string): Promise<{
+    members: WorkBuddyPoolMember[], retryAt?: number
+  }> {
+    const members = await localPoolMembers(region)
+    const guard = modelId && guardFor(region)
+    if (!guard || !modelId) return { members }
+    const resets = await guard.accountResets(modelId, members.map(m => m.account.id))
+    return chatPoolView(members, modelId, resets, Date.now(), poolPreferencesOf(current(), region).creditFloor)
+  }
+
+  /** A test may extend its own clock, never the pool backoff. A skipped test is not a measurement. */
+  async function guardedProbe(
+    region: WorkBuddyRegion, input: Parameters<typeof probeModel>[0], stopped?: Set<string>,
+  ): ReturnType<typeof probeModel> {
+    const guard = guardFor(region)
+    const { modelId, credential } = input
+    if (!guard) return probeModel(input)
+    const id = workbuddyAccountId(credential)
+    if (stopped?.has(modelId) || !await guard.canProbe(modelId, id)) {
+      return { modelId, outcome: 'skipped', status: 0, message: '国内池冷却或等待对话恢复，已跳过本次测试。' }
+    }
+    const result = await probeModel(input)
+    if (result.outcome === 'rate-limited' && result.message && businessCodeOf(result.message) === 6004) {
+      stopped?.add(modelId)
+      const now = Date.now()
+      const retryAt = Math.max(result.retryAtMs ?? 0, parseUpstreamResetAt(result.message) ?? 0)
+      await guard.limit(modelId, id, retryAt > now ? retryAt : rateResetAt(result.message, undefined, now), 'probe')
+    }
+    return result
   }
 
   /** Merge fresh balance readings into memory and the shared pool file (#411). */
@@ -5200,10 +5293,10 @@ export function apply(ctx: Context, config: Config): void {
   const recordAccountFailure = async (
     region: WorkBuddyRegion,
     accountId: string,
-    failure: { status: number, kind: UpstreamErrorKind, message: string, modelId?: string },
+    failure: { status: number, kind: UpstreamErrorKind, message: string, modelId?: string, retryAtMs?: number },
   ): Promise<void> => {
     if (!poolPreferencesOf(current(), region).enabled) return
-    if (failure.kind === 'client') return
+    if (failure.kind === 'client' || failure.kind === 'model_tier') return
     // ISSUE #337: a request that never reached the upstream (`status: 0`) used
     // to be dropped here entirely. A pool then kept picking the same account,
     // failing over on every turn, and injecting a "switched account" notice —
@@ -5263,7 +5356,7 @@ export function apply(ctx: Context, config: Config): void {
     // request re-picking this account, short enough to heal quickly.
     const retryAtMs = transport
       ? Date.now() + TRANSPORT_COOLDOWN_MS
-      : cooled.retryAtMs
+      : failure.retryAtMs ?? cooled.retryAtMs
     const message = failure.message === '' ? '' : redactUpstreamText(failure.message)
     await writePoolProbes(region, {
       [accountId]: {
@@ -5303,7 +5396,7 @@ export function apply(ctx: Context, config: Config): void {
    * request still goes out (to the user's account when the pool is off, which is
    * the safe default).
    */
-  const applyPoolSelection = async (region: WorkBuddyRegion, signal?: AbortSignal): Promise<void> => {
+  const applyPoolSelection = async (region: WorkBuddyRegion, signal?: AbortSignal, modelId?: string): Promise<void | number> => {
     const store = stacks[region].store
     if (!poolPreferencesOf(current(), region).enabled) {
       store.setRotatedAccount(undefined)
@@ -5325,17 +5418,16 @@ export function apply(ctx: Context, config: Config): void {
       }
     }
     const prefs = poolPreferencesOf(current(), region)
+    const { members, retryAt } = await chatCandidates(region, modelId)
+    if (retryAt !== undefined) return retryAt
     const winner = rankPool(
-      await localPoolMembers(region),
+      members,
       Date.now(),
       prefs.orderAccountIds,
       incumbent,
       prefs.creditFloor,
     ).find(row => row.excludedBy === undefined)
-    // Nobody usable is NOT "no account": clearing the override hands the REQUEST
-    // to the saved selection, and the failure is then reported honestly instead of
-    // being masked by a pool with nothing better to offer. (The card does not
-    // present that fallback as healthy — see `servingAccountIsExcluded`.)
+    // Retain the legacy saved-selection fallback only outside known rate cooldowns.
     store.setRotatedAccount(winner?.account.id)
     if ((winner?.account.id ?? '') !== (incumbent ?? '')) {
       void writePoolRotation(region, winner?.account.id ?? '', Date.now())
@@ -5480,6 +5572,8 @@ export function apply(ctx: Context, config: Config): void {
     const probeInputTokens = pool?.probeInputTokens
     return {
       enabled: pool?.enabled === true,
+      cascadeGuard: region === 'cn' && pool?.cascadeGuard !== false,
+      autoWaitForReset: region === 'cn' && pool?.autoWaitForReset === true,
       targetModelId: pool?.targetModelId ?? '',
       // Passed through as a plain copy: the config value is a live cosmokit
       // reference on the 0.1.7 line, and handing that to a route would let a
@@ -5548,6 +5642,7 @@ export function apply(ctx: Context, config: Config): void {
     return accounts.map(account => ({
       accountId: account.id,
       accountName: account.accountName,
+      credentialOwner: account.credentialOwner ?? 'desktop',
       // Enterprise members have no consumer check-in (issue #124); the runner
       // skips them instead of spending a request on a refusal it can predict.
       ...account.enterprise === true ? { enterprise: true } : {},
@@ -5567,11 +5662,21 @@ export function apply(ctx: Context, config: Config): void {
    */
   function poolRunnerDeps(region: WorkBuddyRegion): WorkBuddyPoolRunnerDeps {
     const store = stacks[region].store
+    // Scope the stop to this batch. Tests never advance the chat backoff.
+    const stopped = new Set<string>()
     return {
       credentialFor: accountId => store.credentialForUse(accountId),
       fetchCheckinStatus: credential => client.fetchCheckinStatus(credential),
       claimDailyCheckin: credential => client.claimDailyCheckin(credential),
       probe: async (credential, modelId) => {
+        if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+          return {
+            modelId,
+            outcome: 'skipped',
+            status: 0,
+            message: 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out',
+          }
+        }
         // The SAME quota-refresh input the single-model probe route passes.
         // Without it an exhausted account reports "the upstream gave no time",
         // so the card could not say when a drained account returns — and the
@@ -5585,14 +5690,14 @@ export function apply(ctx: Context, config: Config): void {
         const inputTokens = resolveProbeInputTokens(
           poolPreferencesOf(current(), region).probeInputTokens,
         )
-        return probeModel({
+        return guardedProbe(region, {
           client,
           credential,
           modelId,
           nowMs: Date.now(),
           inputTokens,
           ...quotaRefreshAtMs === undefined ? {} : { quotaRefreshAtMs },
-        })
+        }, stopped)
       },
     }
   }
@@ -6045,7 +6150,13 @@ export function apply(ctx: Context, config: Config): void {
     const store = stacks[region].store
     if (cap === 'growth-redeem') {
       return redeemGrowthAll(targets, {
-        credentialFor: id => store.credentialForUse(id),
+        credentialFor: async id => {
+          const credential = await store.credentialForUse(id)
+          if (credential !== undefined && !isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+            throw new WorkBuddyReadOnlyCredentialError(credentialOwnerOf(credential) === 'desktop' ? 'desktop' : 'import')
+          }
+          return credential
+        },
         readStreak: credential => client.fetchGrowthStreak(credential as WorkBuddyCredential),
         redeem: (credential, tier) => client.redeemGrowthTier(credential as WorkBuddyCredential, tier),
       })
@@ -6054,6 +6165,9 @@ export function apply(ctx: Context, config: Config): void {
     return activateGrowthAll(targets, async accountId => {
       const credential = await store.credentialForUse(accountId)
       if (credential === undefined) return { status: 'failed', reason: 'no stored credential' }
+      if (!isRenewableCredentialOwner(credentialOwnerOf(credential))) {
+        return { status: 'failed', reason: 'desktop/import credential is read-only; activate in the WorkBuddy app' }
+      }
       // One host derivation for both the console API and its Origin/Referer,
       // following the credential's own region — never a region argument.
       const host = growthHostOf(credential)
@@ -6084,7 +6198,9 @@ export function apply(ctx: Context, config: Config): void {
         ? emptyAutoCheckinState(today)
         : stored
       growthState[key] = state
-      const all: GrowthTarget[] = (await poolMemberAccounts(region)).map(account => ({
+      const all: GrowthTarget[] = (await poolMemberAccounts(region))
+        .filter(account => isRenewableCredentialOwner(account.credentialOwner ?? 'desktop'))
+        .map(account => ({
         accountId: account.id,
         accountName: account.accountName,
       }))
@@ -6335,7 +6451,7 @@ export function apply(ctx: Context, config: Config): void {
       if (!credentialRefreshEnabled(region)) return
       for (const member of await poolMemberAccounts(region)) {
         if (!isRenewableCredentialOwner(member.credentialOwner ?? 'desktop')) continue
-        await stacks[region].store.credentialForUse(member.id).catch(() => undefined)
+        await stacks[region].store.credentialForUse(member.id, 'background').catch(() => undefined)
       }
       scheduleCredentialRefresh(region, CREDENTIAL_IDLE_MS)
     } catch (error: unknown) {

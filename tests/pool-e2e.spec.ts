@@ -13,6 +13,7 @@
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as WorkBuddy from '../src/index.ts'
@@ -140,6 +141,30 @@ async function writeAuthFixture(root: string): Promise<string> {
   return path
 }
 
+/** Promote the first fixture account to plugin-owned for spending/write batches. */
+async function promoteFirstFixtureToPlugin(accountId: string): Promise<void> {
+  const home = process.env.DSH_HOME
+  if (home === undefined) throw new Error('DSH_HOME is required for the plugin-vault fixture')
+  const vaultDir = join(home, 'workbuddy-vault', 'cn')
+  await mkdir(vaultDir, { recursive: true })
+  const now = Date.now()
+  await writeFile(join(vaultDir, `${accountId}.json`), JSON.stringify({
+    version: 1,
+    accountId,
+    refreshedAtMs: now - 1000,
+    owner: 'plugin',
+    auth: {
+      accessToken: 'token-alpha',
+      refreshToken: 'refresh-alpha',
+      domain: 'www.codebuddy.cn',
+      expiresAt: Math.floor((now + 86_400_000) / 1000),
+      refreshExpiresAt: Math.floor((now + 7 * 86_400_000) / 1000),
+      lastRefreshTime: Math.floor((now - 8 * 86_400_000) / 1000),
+    },
+    account: { uid: 'uid-1', uin: '100000000001', nickname: 'Alpha', enterpriseId: '' },
+  }), 'utf8')
+}
+
 /**
  * The real account id for a fixture sign-in.
  *
@@ -217,15 +242,19 @@ function response(): {
 /** Call one registered route by path. */
 async function call(
   path: string,
-  init: { method?: string, url?: string } = {},
+  init: { method?: string, url?: string, body?: unknown } = {},
 ): Promise<{ status: number, body: Record<string, unknown> }> {
   const route = routes.find(entry => entry.path === path)
   if (route === undefined) throw new Error(`route not mounted: ${path} (have ${routes.map(r => r.path).join(', ')})`)
   const { res, status, body } = response()
+  const request = Object.assign(
+    Readable.from(init.body === undefined ? [] : [Buffer.from(JSON.stringify(init.body))]),
+    { method: init.method ?? 'GET', url: init.url ?? path, headers: { host: '127.0.0.1:62283' } },
+  )
   await route.handler(
     // `host` is required, not decoration: every real request carries one and the
     // routes refuse a missing Host (DNS-rebinding guard).
-    { method: init.method ?? 'GET', url: init.url ?? path, headers: { host: '127.0.0.1:62283' } } as never,
+    request as never,
     res as never,
   )
   return { status: status(), body: body() }
@@ -254,6 +283,60 @@ describe('the mounted plugin: promises the UI makes', () => {
       context = undefined
       if (previousDshHome === undefined) delete process.env['DSH_HOME']
       else process.env['DSH_HOME'] = previousDshHome
+    })
+
+    it('does not let a batch test send while the model is cooling', async () => {
+      const authFile = await writeAuthFixture(root)
+      const id = await discoverAccountId(authFile)
+      await promoteFirstFixtureToPlugin(id)
+      const spy = vi.spyOn(Shim, 'createWorkBuddyShim')
+      const probe = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'probeChat').mockResolvedValue({
+        ok: true, status: 200, retryAfter: null, response: new Response(),
+      })
+      const credits = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'fetchCredits').mockResolvedValue({ total: 1, expiringSoon: 0, packages: [] })
+      try {
+        await mount({ authFile, regions: { cn: { enabled: true,
+          lastCatalog: [{ id: 'free', name: 'Free', contextWindow: 1000, maxTokens: 100, creditMultiplier: 0 }],
+          pool: { enabled: true, memberAccountIds: [id] },
+        } } })
+        const guard = spy.mock.calls[0]![0].cascadeGuard!()!
+        const test = () => call(WORKBUDDY_POOL_PATH, { method: 'POST', url: `${WORKBUDDY_POOL_PATH}?region=cn&action=test` })
+        expect((await test()).status).toBe(200)
+        expect(probe).toHaveBeenCalledTimes(1)
+        await guard.limit('free', 'other', Date.now() + 60_000, 'chat')
+        expect((await test()).status).toBe(200)
+        expect(probe).toHaveBeenCalledTimes(1)
+        expect((await readPoolProbes('cn'))[id]?.outcome).toBe('ok')
+      } finally {
+        credits.mockRestore()
+        probe.mockRestore()
+        spy.mockRestore()
+      }
+    })
+
+    it('CN cascade: blocks the saved fallback, but does not freeze another model or region', async () => {
+      const authFile = await writeAuthFixture(root)
+      const [id] = await discoverAccountIds(authFile)
+      const spy = vi.spyOn(Shim, 'createWorkBuddyShim')
+      try {
+        const pool = { enabled: true, memberAccountIds: [id] }
+        await mount({ authFile, regions: { cn: { enabled: true, pool }, global: { enabled: true, pool } } })
+        const cn = spy.mock.calls[0]![0]
+        expect(cn.cascadeGuard?.()).toBeDefined()
+        expect(spy.mock.calls[1]![0].cascadeGuard?.()).toBeUndefined()
+        const reset = Date.now() + 90_000
+        await writePoolProbes('cn', { [id!]: {
+          outcome: 'rate-limited', atMs: Date.now(), retryAtMs: reset, modelId: 'model-a', message: '{"code":6004}',
+        } })
+        expect(await cn.prepareAccount!(undefined, 'model-a')).toBe(reset)
+        expect(await cn.prepareAccount!(undefined, 'model-b')).toBeUndefined()
+        expect(await cn.failoverAccount!([], 'model-a')).toBeUndefined()
+        expect(await cn.failoverAccount!([], 'model-b')).toBeDefined()
+        pool.enabled = false
+        expect(cn.cascadeGuard?.()).toBeUndefined()
+      } finally {
+        spy.mockRestore()
+      }
     })
 
     it('reconciles depleted members before a request without opening a status card, sharing concurrent reads', async () => {
@@ -654,6 +737,69 @@ describe('the mounted plugin: defects found by driving the real code (now fixed)
     expect(body).toContain('quotaRefreshOf(')
   })
 
+  it('shows a skipped row for manual growth batches under read-only credentials (#501)', async () => {
+    const authFile = await writeAuthFixture(root)
+    const accountId = await discoverAccountId(authFile)
+    await mount({
+      authFile,
+      regions: { cn: { enabled: true, pool: { enabled: true, memberAccountIds: [accountId] } } },
+    })
+    const { status, body } = await call(WORKBUDDY_POOL_PATH, {
+      method: 'POST',
+      url: `${WORKBUDDY_POOL_PATH}?region=cn&action=growth-redeem`,
+    })
+    expect(status).toBe(200)
+    expect(body['rows']).toEqual([expect.objectContaining({
+      accountId,
+      status: 'skipped',
+      message: expect.stringContaining('read-only'),
+      reason: 'read-only',
+    })])
+  })
+
+  it('keeps the read-only reason in the client growth skip log (#501)', async () => {
+    const source = await sourceOf('client/AccountPool.tsx')
+    const at = source.indexOf("row.status === 'skipped'")
+    expect(at).toBeGreaterThan(-1)
+    const block = source.slice(at, source.indexOf('} else {', at))
+    expect(block).toContain('row.message')
+  })
+
+  it('shows the host check-in skip reason without an enterprise prefix (#504)', async () => {
+    const source = await sourceOf('client/AccountPool.tsx')
+    const actionAt = source.indexOf("} else if (action === 'checkin')")
+    const at = source.indexOf("row.status === 'skipped'", actionAt)
+    const block = source.slice(at, source.indexOf('} else {', at))
+    expect(block).toContain(': row.message')
+    expect(block).not.toContain('`${skipped}：${row.message}`')
+  })
+
+  it('skips single-model chat and speed probes for desktop credentials without any upstream request', async () => {
+    const authFile = await writeAuthFixture(root)
+    await mount({ authFile, regions: { cn: { enabled: true } } })
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+    try {
+      const probe = await call('/plugins/dsh-connect-workbuddy/probe', {
+        method: 'POST',
+        url: '/plugins/dsh-connect-workbuddy/probe?region=cn',
+        body: { modelIds: ['hy4flash-free'] },
+      })
+      expect(probe.status, JSON.stringify(probe.body)).toBe(200)
+      expect(probe.body['results']).toEqual([expect.objectContaining({ outcome: 'skipped', status: 0 })])
+
+      const tps = await call('/plugins/dsh-connect-workbuddy/tps', {
+        method: 'POST',
+        url: '/plugins/dsh-connect-workbuddy/tps?region=cn',
+        body: { modelIds: ['hy4flash-free'] },
+      })
+      expect(tps.status).toBe(200)
+      expect(tps.body['results']).toEqual([expect.objectContaining({ outcome: 'skipped', samples: 0 })])
+      expect(fetcher.mock.calls.some(([url]) => String(url).includes('chat/completions'))).toBe(false)
+    } finally {
+      fetcher.mockRestore()
+    }
+  })
+
   it('sends the probe size the user chose, measured on the real outgoing body', async () => {
     // The setting's whole purpose: a test must ask a question the size of the
     // user's REAL conversations, because the upstream's 6004 limit fires on
@@ -665,6 +811,7 @@ describe('the mounted plugin: defects found by driving the real code (now fixed)
     // was handed.
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     await mount({
       authFile,
       regions: {
@@ -718,6 +865,7 @@ describe('the mounted plugin: defects found by driving the real code (now fixed)
     // it has to keep testing exactly as it did.
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     await mount({
       authFile,
       regions: {
@@ -1161,6 +1309,7 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
     process.env['DSH_HOME'] = await mkdtemp(join(tmpdir(), 'wb-checkin-recovery-'))
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     let claimed = false
     let modelRequests = 0
     const credits = vi.spyOn(WorkBuddyUpstreamClient.prototype, 'fetchCredits')
@@ -1208,6 +1357,7 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
   it('claims an account the status read reports as not checked in', async () => {
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     let claims = 0
     let statusReads = 0
     const realFetch = globalThis.fetch
@@ -1262,6 +1412,7 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
     // already done today must be reported, never re-claimed.
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     let claims = 0
     const realFetch = globalThis.fetch
     globalThis.fetch = (async (url: unknown) => {
@@ -1314,6 +1465,7 @@ describe('the automatic check-in status line does not survive midnight (#232)', 
     // user explicitly did not ask for midnight-precise scheduling.
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
+    await promoteFirstFixtureToPlugin(accountId)
     const realFetch = globalThis.fetch
     globalThis.fetch = (async (url: unknown) => {
       const text = String(url)
@@ -1895,11 +2047,11 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     const host = stripLiterals(await sourceOf('index.ts'))
     const shim = stripLiterals(await sourceOf('shim.ts'))
 
-    expect(shim, 'the shim never asks who should serve').toContain('prepareAccount?.(controller.signal)')
+    expect(shim, 'the shim never asks who should serve').toContain('prepareAccount?.(controller.signal, requestModelId)')
     // Asked BEFORE the credential is resolved: that ordering is what keeps token
     // refresh in one place instead of on the routing path.
     expect(
-      shim.indexOf('await prepareAccount?.(controller.signal)'),
+      shim.indexOf('await prepareAccount?.(controller.signal, requestModelId)'),
       'the pool is asked after the credential was already resolved',
     ).toBeLessThan(shim.indexOf('await store.resolve()'))
 
@@ -1923,8 +2075,13 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     // The request path must not fetch credits per member: that is a network call
     // on the hot path, and one page of chat would become N extra requests.
     expect(selection, 'the request path fetches credits').not.toContain('client.fetchCredits')
+    const from = host.indexOf('async function chatCandidates(')
+    expect(from).toBeGreaterThan(-1)
+    const candidates = host.slice(from, host.indexOf('\n  }', host.indexOf('> {', from)))
+    expect(candidates).toContain('localPoolMembers(region)')
+    expect(candidates).not.toContain('poolMembersOf')
     expect(selection, 'routing does not use the local-only member builder')
-      .toContain('localPoolMembers')
+      .toContain('chatCandidates(region, modelId)')
     // The FAILOVER path is on the request path too — worse, it runs while the
     // user is already waiting on a request that just failed. It used the
     // credits-fetching `poolMembersOf`, so one failed chat turned into N extra
@@ -1937,7 +2094,7 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     expect(failover, 'the failover path fetches credits per member')
       .not.toContain('poolMembersOf')
     expect(failover, 'failover does not use the local-only member builder')
-      .toContain('localPoolMembers')
+      .toContain('chatCandidates(region, modelId)')
     // And the card must report the same decision the router makes, or the panel
     // and the traffic disagree.
     expect(host, 'the card does not share the routing decision')
@@ -2367,7 +2524,7 @@ describe('request recovery regression boundaries', () => {
       })
       const options = shim.mock.calls[0]![0]
       phase = 'recovery'
-      pending = options.prepareAccount!()
+      pending = options.prepareAccount!().then(() => undefined)
       await waitFor(async () => release !== undefined, 'older recovery read')
       // Ensure the newer reading is temporally distinct, including coarse clocks.
       await new Promise(resolve => setTimeout(resolve, 10))
