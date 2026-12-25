@@ -247,11 +247,10 @@ describe('pendingTargets', () => {
 })
 
 describe('autoCheckinRegions', () => {
-  it('is CN only, matching the manual button', () => {
-    // The international gateway has no consumer check-in. If this ever widens,
-    // the background runner would spend a request per account per day to learn a
-    // predictable refusal.
-    expect(autoCheckinRegions()).toEqual(['cn'])
+  it('covers both regions since WorkBuddy AI 5.12.5 added the daily check-in (#521)', () => {
+    // Both gateways now expose /v2/billing/meter/checkin-activity-status and
+    // /daily-checkin; each region's opt-in switch still governs the runner.
+    expect(autoCheckinRegions()).toEqual(['cn', 'global'])
   })
 })
 

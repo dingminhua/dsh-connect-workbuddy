@@ -860,7 +860,7 @@ export interface WorkBuddyPoolDeps {
    * definite "not checked in" — a claim that would contradict the check-in the
    * user just performed.
    *
-   * Only the CN region has a check-in to report; see {@link checkinSupported}.
+   * Both regions have a check-in to report; see {@link checkinSupported}.
    */
   checkedInToday?(region: WorkBuddyRegion): Promise<Readonly<Record<string, boolean>>>
   /**

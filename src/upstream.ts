@@ -7253,8 +7253,14 @@ export class WorkBuddyUpstreamClient {
       ? envelope.data as Record<string, unknown>
       : {}
     const numberField = (key: string): number => typeof data[key] === 'number' ? data[key] as number : 0
+    // CN returns `credit`; WorkBuddy AI 5.12.5+ returns `daily_credit` plus
+    // `bonus_credit` (issue #521). Prefer `credit` when present, otherwise sum
+    // the two global fields so the card reports the real reward.
+    const credit = data['credit'] === undefined
+      ? numberField('daily_credit') + numberField('bonus_credit')
+      : numberField('credit')
     return {
-      credit: numberField('credit'),
+      credit,
       streakDays: numberField('streak_days'),
       isStreakDay: data['is_streak_day'] === true,
     }

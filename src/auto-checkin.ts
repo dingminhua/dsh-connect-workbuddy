@@ -50,13 +50,15 @@ import type { WorkBuddyRegion } from './upstream.ts'
 /**
  * Regions that have a daily check-in at all.
  *
- * The CN gateway runs a consumer check-in; the international one does not. The
- * card hides the switch on a region without one, and this predicate is the
- * single place that fact is stated for the background path — the manual button
- * asks `checkinSupported` on the same rule.
+ * Both the CN and international gateways run the consumer check-in (issue
+ * #521: WorkBuddy AI 5.12.5+ exposes `/v2/billing/meter/checkin-activity-status`
+ * and `/daily-checkin` on `www.workbuddy.ai`, returning `daily_credit` /
+ * `bonus_credit`). The card hides the switch on a region without one, and this
+ * predicate is the single place that fact is stated for the background path —
+ * the manual button asks `checkinSupported` on the same rule.
  */
 export function autoCheckinRegions(): readonly WorkBuddyRegion[] {
-  return ['cn']
+  return ['cn', 'global']
 }
 
 /**
