@@ -20,7 +20,7 @@
  * @module dsh-connect-workbuddy/acp
  */
 
-import * as plugin from './index.ts'
+import * as plugin from './index.js'
 
 export const name = plugin.name
 
@@ -28,4 +28,4 @@ export const name = plugin.name
 export const inject = ['llm']
 
 export const apply = plugin.apply
-export type { Config } from './index.ts'
+export type { Config } from './index.js'

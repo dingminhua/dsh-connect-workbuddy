@@ -102,22 +102,31 @@ export default [
      *
      * 这里也不内联：acp.ts 复用 index 的整个 apply，任何复制都会让两份代码
      * 随发布漂移。构建产物以 `./index.js` 的相对引用指回主入口（同目录出包，
-     * 运行时零复制、零漂移），由 `scripts/patch-acp-entry.mjs` 在构建后改写。
+     * 运行时零复制、零漂移），由 `scripts/patch-acp-entry.mjs` 在构建后校验。
      * `dts` 关闭：类型由主构建的 `lib/index.d.ts` 提供。
      */
     entry: { acp: 'src/acp.ts' },
-    outDir: 'lib',
+    outDir: '.tmp-acp-build',
     format: ['esm'],
     platform: 'node',
     target: 'es2024',
     fixedExtension: false,
     dts: false,
-    clean: false,
+    clean: true,
     define: VERSION_DEFINE,
     /**
-     * 镜像源码结构（unbundle）：`src/acp.ts` → `lib/acp.js`，对 `./index.ts`
-     * 的引用原样保留为对 `./index.js` 的相对导入。不打包、不复制、无 hash
-     * 文件名，产物与源码一一对应，patch 脚本只剩校验职责。
+     * `acp.ts` 只应输出一个指向主入口的 shim。unbundle 默认会把导入图的
+     * 每个模块都镜像成独立文件；把主入口显式标为外部后，构建只剩
+     * `acp.js`。临时目录由 onSuccess 脚本校验并清理，任何多余产物都会让
+     * 构建失败，而不是被 `files: ["lib"]` 静默带进 npm 包。
+     */
+    inputOptions: {
+      external: ['./index.js'],
+    },
+    /**
+     * 镜像源码结构（unbundle）：`src/acp.ts` → `.tmp-acp-build/acp.js`，对
+     * `./index.js` 的引用原样保留。不打包、不复制、无 hash 文件名；patch
+     * 脚本校验唯一产物后把它安装为 `lib/acp.js` 并清理临时目录。
      */
     unbundle: true,
     onSuccess: 'node scripts/patch-acp-entry.mjs',

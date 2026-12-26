@@ -1,11 +1,21 @@
 # Changelog
 
-## Unreleased
+## 5.43.5 (2026-12-26)
 
 ### Features
 
 - 新增 ACP 入口 `dsh-connect-workbuddy/acp`（`src/acp.ts`，构建产物 `lib/acp.js` + `lib/acp.d.ts`）：在编辑器桥（如 `deepseek-acp`）这类没有桌面端 `settings` 服务的宿主里挂载本插件时使用。主入口顶层 `inject = ['llm', 'settings']` 在那种宿主会让 Cordis 把 fiber 停在 PENDING——挂载 resolve 但 `apply` 一次都不跑（已实测复现），模型清单完全不可用。新入口复用同一个 `apply`（实测：无 settings 宿主挂载后心跳写入、provider 正常注册），只把 inject 收窄到 `['llm']`；settings 相关功能（配置卡片、搜索提供方切换）内部本就是回调式可选注入，缺席时仅不注册，模型功能不受影响。`tests/acp-entry.spec.ts` 钉住「inject 必须是主入口的真子集、apply 与插件名不分叉」两条契约（含变异验证）。
-- 构建侧：acp 入口用 unbundle 模式单独构建，产物是对 `./index.js` 的相对引用（约 1.5 KB 的 shim），不内联、不共享 chunk——共享 chunk 会把整个 index 提进公共文件，`tests/host-peers.spec.ts` 钉住的「index.js 直接 import 宿主对等包」形状随之破坏。`scripts/patch-acp-entry.mjs` 在构建后校验产物形状（只允许一次 `./index.js` 导入、文件必须保持 shim 体积），tsdown 输出形状变化时 build 失败而不是静默发出坏包。
+- 构建侧：acp 入口用 unbundle 模式在临时目录单独构建，产物是对 `./index.js` 的相对引用（约 1.5 KB 的 shim），不内联、不共享 chunk——共享 chunk 会把整个 index 提进公共文件，`tests/host-peers.spec.ts` 钉住的「index.js 直接 import 宿主对等包」形状随之破坏。`scripts/patch-acp-entry.mjs` 校验产物形状（只允许一次 `./index.js` 导入、文件必须保持 shim 体积且必须是唯一产物）后安装到 `lib/acp.js` 并清理临时目录，tsdown 输出形状变化时 build 失败而不是静默发出坏包。
+
+### Fixes
+
+- 客户端正常关闭 loopback 响应时，不再把正常的 `AbortError` 记成 `upstream stream failed mid-flight` WARN；只有客户端仍连接时的上游中断或真实上游错误才告警，取消、failover 与流终止逻辑保持不变（#523 / PR #532）。
+- Node 26 的 `EISDIR`/`EACCES` 消息开始附带文件路径，诊断卡片会重复展示同一路径；现在移除冗余路径并保留错误码与实际原因，`ENOENT` 仍不输出 message（PR #534）。
+- 修复 ACP 构建可能把整条 index 依赖树镜像成独立 JS 并随 npm 包发布的问题：ACP 改为在临时目录只生成 `acp.js`，后置守卫校验唯一产物与 `./index.js` 引用后复制到 `lib` 并清理临时目录；新增守卫测试，任何额外镜像文件都会让 build 失败（PR #527 发布复核）。
+
+### Notes
+
+- 本版只交付已合入的 PR #527/#532/#534 与上述构建修复；#477 的桌面凭据普通 chat 会话吊销尚未修复，PR #524/#533/#536 仍在校验修改中，不包含在本版。新提交的 PR #540/#541 尚未评审，也不包含在本版。
 
 ## 5.43.4 (2026-12-25)
 
