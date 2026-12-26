@@ -6030,6 +6030,7 @@ export function selectCliModels(
   rawModels: unknown,
   agents: unknown,
   keepIds: readonly string[] = [],
+  strictCliRoster = false,
 ): WorkBuddyUpstreamModel[] {
   const byId = new Map<string, WorkBuddyUpstreamModel>()
   for (const model of Array.isArray(rawModels) ? rawModels : []) {
@@ -6045,6 +6046,9 @@ export function selectCliModels(
         break
       }
     }
+  }
+  if (strictCliRoster && (cliIds === undefined || cliIds.length === 0)) {
+    throw new Error('workbuddy /v3/config returned no agents[cli].models roster')
   }
   const ids = cliIds !== undefined && cliIds.length > 0 ? cliIds : [...byId.keys()]
   const models = ids
@@ -6633,45 +6637,7 @@ export class WorkBuddyUpstreamClient {
     const timeout = signal ?? AbortSignal.timeout(JSON_TIMEOUT_MS)
     const global = regionOf(credential.domain) === 'global'
     if (global) {
-      if (this.globalCatalogMode === 'desktop') {
-        /**
-         * Issue #528: one request with the installed WorkBuddy AI client's own
-         * UA, taking ONLY `agents[cli].models` and de-duplicating by display
-         * name (keeping the cheapest credits variant). The two legacy UA reads
-         * returned older rosters that merged into 44 rows, fourteen of which
-         * the 5.13.4 client no longer lists. `auto` remains excluded by the
-         * router filter (a separate decision from this roster fix).
-         */
-        const response = await fetch(`${globalBase(credential.domain)}${GLOBAL_CONFIG_PATH}`, {
-          headers: {
-            'Authorization': `Bearer ${credential.accessToken}`,
-            'Accept': 'application/json',
-            ...catalogIdentityHeaders(credential),
-            'X-Product': 'SaaS',
-            'X-Requested-With': 'XMLHttpRequest',
-            'Connection': 'close',
-            'X-Domain': 'www.workbuddy.ai',
-            'User-Agent': globalDesktopCatalogUA(),
-          },
-          signal: timeout,
-        })
-        const envelope = await this.readEnvelopeFor(response, credential)
-        if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
-        const data = typeof envelope.data === 'object' && envelope.data !== null
-          ? envelope.data as Record<string, unknown>
-          : {}
-        const cliRoster = selectCliModels(data['models'], data['agents'], keepModelIds)
-        return { models: withPromos(dedupeByNameKeepingCheapest(cliRoster, keepModelIds), data) }
-      }
-      /**
-       * Legacy two-channel read, kept as an explicit rollback option.
-       *
-       * Neither document is a superset of the other (see
-       * {@link mergeModelRosters}), so reading one of them is what left the
-       * CLI's own free `deepseek-v4.1-flash` row invisible while it was
-       * perfectly usable through this plugin's chat path.
-       */
-      const readChannel = async (userAgent: string): Promise<readonly WorkBuddyUpstreamModel[]> => {
+      const readChannel = async (userAgent: string, strictCliRoster = false): Promise<readonly WorkBuddyUpstreamModel[]> => {
         const response = await fetch(`${globalBase(credential.domain)}${GLOBAL_CONFIG_PATH}`, {
           headers: {
             'Authorization': `Bearer ${credential.accessToken}`,
@@ -6697,8 +6663,62 @@ export class WorkBuddyUpstreamClient {
         const data = typeof envelope.data === 'object' && envelope.data !== null
           ? envelope.data as Record<string, unknown>
           : {}
-        return withPromos(selectCliModels(data['models'], data['agents'], keepModelIds), data)
+        return withPromos(selectCliModels(data['models'], data['agents'], keepModelIds, strictCliRoster), data)
       }
+      if (this.globalCatalogMode === 'desktop') {
+        /**
+         * Issue #528: the desktop document selects the ROSTER (strict
+         * `agents[cli].models`) and carries the client's promos, de-duplicated
+         * by display name (cheapest variant wins). The legacy CLI document is
+         * still read as a best-effort PRICE overlay so the settled multipliers
+         * (e.g. `deepseek-v4.1-flash-sg` CLI x0.03 vs app x0.11) do not change
+         * silently. If the desktop read fails, degrade explicitly to the legacy
+         * merge with a `degraded` marker (issue #288) instead of disarming the
+         * provider. `auto` stays excluded by the router filter.
+         */
+        let desktopRoster: readonly WorkBuddyUpstreamModel[]
+        try {
+          desktopRoster = await readChannel(globalDesktopCatalogUA(), true)
+        } catch (error: unknown) {
+          this.onFallback?.(
+            `global desktop catalog ${GLOBAL_CONFIG_PATH} failed; falling back to legacy CLI+app merge: `
+            + (error instanceof Error ? error.message : String(error)),
+          )
+          try {
+            const cliRoster = await readChannel(CATALOG_CLI_UA)
+            const appRoster = await readChannel(APP_CHANNEL_UA)
+            return {
+              models: mergeModelRosters(cliRoster, appRoster),
+              degraded: { missing: 'app', used: 'legacy', body: upstreamBodyOf(error) },
+            }
+          } catch {
+            throw error
+          }
+        }
+        let priced = desktopRoster
+        try {
+          const cliPriced = await readChannel(CATALOG_CLI_UA)
+          const cliPrices = new Map(cliPriced.map(model => [model.id, model.creditMultiplier]))
+          priced = desktopRoster.map(model => {
+            const cliPrice = cliPrices.get(model.id)
+            return cliPrice === undefined ? model : { ...model, creditMultiplier: cliPrice }
+          })
+        } catch (error: unknown) {
+          this.onFallback?.(
+            `global CLI price overlay failed; using desktop document credits: `
+            + (error instanceof Error ? error.message : String(error)),
+          )
+        }
+        return { models: dedupeByNameKeepingCheapest(priced, keepModelIds) }
+      }
+      /**
+       * Legacy two-channel read, kept as an explicit rollback option.
+       *
+       * Neither document is a superset of the other (see
+       * {@link mergeModelRosters}), so reading one of them is what left the
+       * CLI's own free `deepseek-v4.1-flash` row invisible while it was
+       * perfectly usable through this plugin's chat path.
+       */
       /**
        * Fail-soft in ONE direction only. If the CLI read fails the app document
        * alone is still a usable roster, so fall back to it rather than
