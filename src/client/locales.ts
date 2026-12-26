@@ -11,6 +11,16 @@
  */
 
 export const en = {
+  'sessionAccount.title': 'Session account',
+  'sessionAccount.follow': 'Follow global',
+  'sessionAccount.auto': 'Recommend and keep',
+  'sessionAccount.inherit': 'Inherit parent',
+  'sessionAccount.main': 'New sessions',
+  'sessionAccount.child': 'New subagents',
+  'sessionAccount.again': 'Recommend again',
+  'sessionAccount.served': 'Last used',
+  'sessionAccount.missing': 'Unavailable',
+  'sessionAccount.failure': 'Could not update session account',
   'nav.panel': 'WorkBuddy',
   'row.iconStyleLead': 'Appearance — what the plugin looks like, not what it may do.',
   'row.iconStyleLabel': 'Icon style',
@@ -1011,6 +1021,16 @@ export const en = {
 export type WorkBuddySettingsKey = keyof typeof en
 
 export const zh: Record<WorkBuddySettingsKey, string> = {
+  'sessionAccount.title': '会话账号',
+  'sessionAccount.follow': '跟随全局',
+  'sessionAccount.auto': '自动推荐并保持',
+  'sessionAccount.inherit': '继承父会话',
+  'sessionAccount.main': '新会话默认账号',
+  'sessionAccount.child': '新子任务默认账号',
+  'sessionAccount.again': '重新推荐',
+  'sessionAccount.served': '上次使用',
+  'sessionAccount.missing': '不可用',
+  'sessionAccount.failure': '无法更新会话账号',
   'nav.panel': 'WorkBuddy',
   'row.iconStyleLead': '外观 —— 插件长什么样，不是它能做什么。',
   'row.iconStyleLabel': '图标样式',

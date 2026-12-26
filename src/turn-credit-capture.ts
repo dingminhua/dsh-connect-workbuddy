@@ -6,6 +6,7 @@ import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 export const WORKBUDDY_CREDIT_HEADER = 'x-dsh-workbuddy-credit-request'
 
 interface Capture {
+  readonly sessionId?: string
   readonly id: string
   credits?: number
   cooldownMs?: number
@@ -13,6 +14,11 @@ interface Capture {
 
 const current = new AsyncLocalStorage<Capture>()
 const pending = new Map<string, Capture>()
+
+/** No session identifier crosses HTTP: only a live, local correlation can resolve it. */
+export function accountSessionId(id: string | string[] | undefined): string | undefined {
+  return typeof id === 'string' ? pending.get(id)?.sessionId : undefined
+}
 
 /** Only the authenticated local shim receives this process-local correlation ID. */
 export function workBuddyCreditRequestId(): string | undefined {
@@ -53,8 +59,9 @@ function withCooldown(chunk: StreamChunk, delayMs: number | undefined): StreamCh
 export async function* captureWorkBuddyCredits(
   stream: () => AsyncIterable<StreamChunk>,
   accountUsage = true,
+  sessionId?: string,
 ): AsyncIterable<StreamChunk> {
-  const capture: Capture = { id: randomUUID() }
+  const capture: Capture = { id: randomUUID(), ...sessionId ? { sessionId } : {} }
   const iterator = current.run(capture, () => stream()[Symbol.asyncIterator]())
   pending.set(capture.id, capture)
   let done = false

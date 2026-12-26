@@ -87,6 +87,7 @@ import {
   WORKBUDDY_TRANSFER_PATH,
   WORKBUDDY_ACCOUNT_CREDITS_PATH,
   WORKBUDDY_USAGE_PATH,
+  SESSION_ACCOUNT_PATH,
   WORKBUDDY_LEDGER_PATH,
   WORKBUDDY_POLL_INTERVALS_MS,
   WORKBUDDY_DEFAULT_POLL_INTERVAL_MS,
@@ -219,6 +220,7 @@ function snapshotOf(
 
 /** Constructor dependencies. */
 export interface WorkBuddyStatusRouteOptions {
+  sessionAccount?: (region: WorkBuddyRegion, body: Record<string, unknown>) => Promise<unknown>
   /** The region-scoped credential store backing each region's requests. */
   store(region: WorkBuddyRegion): WorkBuddyCredentialStore
   client: Pick<WorkBuddyUpstreamClient, 'fetchCredits' | 'fetchCheckinStatus' | 'claimDailyCheckin' | 'fetchBenefits' | 'claimBenefit'>
@@ -2489,6 +2491,11 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
         return handle(req, res, region)
       })
     }
+    if (deps.sessionAccount) endpointRegion({ path: SESSION_ACCOUNT_PATH, method: 'POST' }, async (req, res, region) => {
+      const result = await deps.sessionAccount?.(region, await readJsonBody(req, 4096))
+      if (!result) return json(res, 400, { error: 'invalid-session-account' })
+      json(res, 200, result)
+    })
     endpointRegion({ path: WORKBUDDY_USAGE_PATH, method: 'GET', auth: 'anonymous' }, async (req, res, region) => {
       // `detail=fast` is the card's first paint: local state only, so the account
       // list appears in one round trip no matter how slowly billing answers.

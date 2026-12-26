@@ -217,6 +217,7 @@ import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
+import { preferredOrder, sessionAccounts, type AccountSession } from './session-accounts.ts'
 import { assertTrustedAuthority } from './loopback.ts'
 import { clearHostHeartbeat, writeHostHeartbeat, type WorkBuddyHostHeartbeatOwner } from './host-heartbeat.ts'
 
@@ -2171,6 +2172,12 @@ export function apply(ctx: Context, config: Config): void {
 
   const stacks = {} as Record<WorkBuddyRegion, WorkBuddyRegionStack>
   const cascade = createCascadeGuard({ warn: text => ctx.logger.warn(text) })
+  const lookupSession = (id: string) => (ctx as unknown as { get(key: string): { get(key: string): AccountSession | undefined } | undefined }).get('sessions')?.get(id)
+  const bindings = sessionAccounts(lookupSession)
+  const events = ctx as unknown as { on(name: string, listener: (session: AccountSession) => void): () => boolean }
+  ctx.effect(() => events.on('session/created', session => {
+    void bindings.created(session)?.catch(() => ctx.logger.warn('WorkBuddy session account initialization failed'))
+  }))
   function guardFor(region: WorkBuddyRegion) {
     if (region !== 'cn') return undefined
     const pool = regionStateOf(current(), region).pool
@@ -2343,7 +2350,7 @@ export function apply(ctx: Context, config: Config): void {
       // Issue #330: remember which model this region is actually using, so the
       // availability probe measures THAT one instead of a separate preference.
       onRequestModel: modelId => { lastRequestModelByRegion[region] = modelId },
-      onUpstreamUsage: usage => {
+      onUpstreamUsage: (usage, accountId) => {
         // Issue #320: count the turn's credits before handing the counts to the
         // body report, so the readout works whether or not reporting is on.
         if (usage !== undefined) {
@@ -2358,9 +2365,7 @@ export function apply(ctx: Context, config: Config): void {
         pendingUsage?.(usage)
         // #411: shorten the balance blind spot after a billed turn. The helper
         // debounces per account and is a no-op unless a credit floor is set.
-        void stacks[region].store.current().then(credential => {
-          if (credential !== undefined) schedulePoolCreditRefresh(region, workbuddyAccountId(credential))
-        }).catch(() => undefined)
+        if (accountId) schedulePoolCreditRefresh(region, accountId)
       },
       // #392: response-side reasoning counts complete the self-check. They are
       // attached to the same body-report line, independently of token usage.
@@ -2372,6 +2377,32 @@ export function apply(ctx: Context, config: Config): void {
       reportRefusal: report => { recordRefusal(report) },
       cascadeGuard: () => guardFor(region),
       cascadeRetryAt: async modelId => (await chatCandidates(region, modelId)).retryAt,
+      onSessionServed: (id, account) => bindings.served(region, id, account),
+      sessionRoute: async (id, modelId, signal) => {
+        const session = lookupSession(id)
+        if (!session) return undefined
+        const { choice, served, confirm } = await bindings.snapshot(region, session)
+        if (choice === 'follow') return undefined
+        const prefs = poolPreferencesOf(current(), region)
+        let candidates = [choice]
+        if (prefs.enabled) {
+          await refreshDepletedPoolCredits(region, signal)
+          await ensurePoolCredits(region, signal)
+          const { members, retryAt } = await chatCandidates(region, modelId)
+          if (retryAt !== undefined) return retryAt
+          const rows = rankPool(members, Date.now(), prefs.orderAccountIds, store.rotatedAccount(), prefs.creditFloor)
+          candidates = preferredOrder(rows.filter(row => !row.excludedBy).map(row => row.account.id), choice, served)
+        } else if (choice === 'auto') {
+          // Turning the pool off never enables rotation behind the user’s back.
+          return undefined
+        }
+        for (const account of candidates) {
+          signal.throwIfAborted()
+          const credential = await store.credentialForUse(account).catch(() => undefined)
+          if (credential && workbuddyAccountId(credential) === account) return { credential, confirm }
+        }
+        throw new Error('No eligible WorkBuddy session account')
+      },
       prepareAccount: async (signal, modelId) => {
         await refreshDepletedPoolCredits(region, signal)
         if (!signal?.aborted) return applyPoolSelection(region, signal, modelId)
@@ -3806,6 +3837,14 @@ export function apply(ctx: Context, config: Config): void {
       }
     }
     return registerWorkBuddyStatusRoute(webCtx, {
+    sessionAccount: async (region, body) => {
+      const pool = poolPreferencesOf(current(), region).enabled
+      const rows = pool ? await poolMemberAccounts(region) : await stacks[region].store.accounts()
+      const accounts = rows.map(({ id, accountName }, index) => ({
+        id, label: `${index + 1} · ${Array.from(accountName)[0] ?? ''}***`,
+      }))
+      return bindings.menu(region, body, accounts, pool)
+    },
     store: region => stacks[region].store,
     client,
     // Issue #261: the deployer's trusted authorities, read at REQUEST time from

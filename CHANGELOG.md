@@ -4,6 +4,8 @@
 
 ### Features
 
+- [#539](https://github.com/dingminhua/dsh-connect-workbuddy/issues/539)：模型菜单可按会话首选账号或沿用账号池推荐并保持。新会话和子任务可分别设置默认值，不修改区域全局选择。
+
 - 新增 ACP 入口 `dsh-connect-workbuddy/acp`（`src/acp.ts`，构建产物 `lib/acp.js` + `lib/acp.d.ts`）：在编辑器桥（如 `deepseek-acp`）这类没有桌面端 `settings` 服务的宿主里挂载本插件时使用。主入口顶层 `inject = ['llm', 'settings']` 在那种宿主会让 Cordis 把 fiber 停在 PENDING——挂载 resolve 但 `apply` 一次都不跑（已实测复现），模型清单完全不可用。新入口复用同一个 `apply`（实测：无 settings 宿主挂载后心跳写入、provider 正常注册），只把 inject 收窄到 `['llm']`；settings 相关功能（配置卡片、搜索提供方切换）内部本就是回调式可选注入，缺席时仅不注册，模型功能不受影响。`tests/acp-entry.spec.ts` 钉住「inject 必须是主入口的真子集、apply 与插件名不分叉」两条契约（含变异验证）。
 - 构建侧：acp 入口用 unbundle 模式单独构建，产物是对 `./index.js` 的相对引用（约 1.5 KB 的 shim），不内联、不共享 chunk——共享 chunk 会把整个 index 提进公共文件，`tests/host-peers.spec.ts` 钉住的「index.js 直接 import 宿主对等包」形状随之破坏。`scripts/patch-acp-entry.mjs` 在构建后校验产物形状（只允许一次 `./index.js` 导入、文件必须保持 shim 体积），tsdown 输出形状变化时 build 失败而不是静默发出坏包。
 
