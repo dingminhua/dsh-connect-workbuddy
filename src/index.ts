@@ -40,6 +40,7 @@ import {
   type WorkBuddyCredential,
 } from './auth.ts'
 import { isRenewableCredentialOwner } from './credential-owner.ts'
+import { accountAliases } from './account-alias-store.ts'
 import { deriveCatalog, fallbackModelsFor, withoutRouters, WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyContextBudget, WorkBuddyModelInfo } from './catalog.ts'
 import {
@@ -360,6 +361,7 @@ export {
   type WorkBuddyStatusRouteOptions,
 } from './web-status.ts'
 import {
+  ACCOUNT_ALIAS_PATH,
   WORKBUDDY_ACCOUNTS_REFRESH_PATH,
   WORKBUDDY_CHECKIN_PATH,
   WORKBUDDY_MODELS_REFRESH_PATH,
@@ -405,6 +407,7 @@ import {
   type WorkBuddyCreditPosition,
 } from './status-paths.ts'
 export {
+  ACCOUNT_ALIAS_PATH,
   WORKBUDDY_ACCOUNTS_REFRESH_PATH,
   WORKBUDDY_CHECKIN_PATH,
   WORKBUDDY_MODELS_REFRESH_PATH,
@@ -2171,9 +2174,16 @@ export function apply(ctx: Context, config: Config): void {
   const settingsNs = settingsNamespaceOf(ctx)
 
   const stacks = {} as Record<WorkBuddyRegion, WorkBuddyRegionStack>
+  /** Monotonic per-region write generation: a manual catalog refresh invalidates
+   *  the startup read still in flight, so it cannot land stale rates afterwards. */
+  const catalogRefreshEpoch: Partial<Record<WorkBuddyRegion, number>> = {}
   const cascade = createCascadeGuard({ warn: text => ctx.logger.warn(text) })
   const lookupSession = (id: string) => (ctx as unknown as { get(key: string): { get(key: string): AccountSession | undefined } | undefined }).get('sessions')?.get(id)
   const bindings = sessionAccounts(lookupSession)
+  // Private local account aliases (#541): state under DSH_HOME, never settings,
+  // credentials or an upstream payload. One store instance shares its writer
+  // queue across every region/route in this plugin instance.
+  const aliasStore = accountAliases()
   const events = ctx as unknown as { on(name: string, listener: (session: AccountSession) => void): () => boolean }
   ctx.effect(() => events.on('session/created', session => {
     void bindings.created(session)?.catch(() => ctx.logger.warn('WorkBuddy session account initialization failed'))
@@ -2923,6 +2933,7 @@ export function apply(ctx: Context, config: Config): void {
     region: WorkBuddyRegion,
     read: WorkBuddyCatalogRead,
   ): Promise<void> => {
+    catalogRefreshEpoch[region] = (catalogRefreshEpoch[region] ?? 0) + 1
     const models = rosterOfReadFor(region, read)
     if (models.length === 0) return
     const state = regionStateOf(current(), region)
@@ -3839,11 +3850,39 @@ export function apply(ctx: Context, config: Config): void {
     return registerWorkBuddyStatusRoute(webCtx, {
     sessionAccount: async (region, body) => {
       const pool = poolPreferencesOf(current(), region).enabled
-      const rows = pool ? await poolMemberAccounts(region) : await stacks[region].store.accounts()
-      const accounts = rows.map(({ id, accountName }, index) => ({
-        id, label: `${index + 1} · ${Array.from(accountName)[0] ?? ''}***`,
-      }))
+      const allAccounts = await stacks[region].store.accounts()
+      // Default numbering follows the account-management list, never the pool
+      // ranking or the filtered menu order (#541).
+      const ordinalById = new Map(allAccounts.map((account, index) => [account.id, index + 1]))
+      const aliases = await aliasStore.list(region).catch(() => ({} as Record<string, string>))
+      const rows = pool ? await poolMemberAccounts(region) : allAccounts
+      const accounts = rows.map(({ id, accountName }, index) => {
+        const ordinal = ordinalById.get(id) ?? index + 1
+        const alias = aliases[id]
+        // Full, unmasked upstream name. `label` is the legacy pre-localized
+        // field; the current client composes 「alias · full name」 from
+        // accountName/alias/ordinal in the active locale.
+        const label = alias !== undefined && accountName !== ''
+          ? `${alias} · ${accountName}`
+          : alias ?? (accountName !== '' ? accountName : `账号 ${ordinal}`)
+        return {
+          id,
+          label,
+          accountName,
+          ordinal,
+          ...alias === undefined ? {} : { alias },
+        }
+      })
       return bindings.menu(region, body, accounts, pool)
+    },
+    accountAliases: {
+      names: region => aliasStore.list(region),
+      set: async (region, accountId, alias) => {
+        const accounts = await stacks[region].store.accounts()
+        if (!accounts.some(account => account.id === accountId)) return undefined
+        const stored = await aliasStore.set(region, accountId, alias)
+        return { accountId, alias: stored }
+      },
     },
     store: region => stacks[region].store,
     client,
@@ -4342,10 +4381,17 @@ export function apply(ctx: Context, config: Config): void {
        */
       memberNames: async (region: WorkBuddyRegion) => {
         const probes = await readPoolProbes(region)
+        const aliases = await aliasStore.list(region).catch(() => ({} as Record<string, string>))
         const names: Record<string, string> = {}
         for (const [accountId, probe] of Object.entries(probes)) {
-          if (probe.accountName === undefined || probe.accountName === '') continue
-          names[accountId] = probe.accountName
+          const measured = probe.accountName
+          const alias = aliases[accountId]
+          if (alias !== undefined && measured !== undefined && measured !== '') names[accountId] = `${alias} · ${measured}`
+          else if (measured !== undefined && measured !== '') names[accountId] = measured
+          else if (alias !== undefined) names[accountId] = alias
+        }
+        for (const [accountId, alias] of Object.entries(aliases)) {
+          if (names[accountId] === undefined) names[accountId] = alias
         }
         return names
       },
@@ -4768,6 +4814,16 @@ export function apply(ctx: Context, config: Config): void {
        */
       removeOne: async (region, accountId) => {
         const removed = await stacks[region].store.removeAccount(accountId)
+        // An alias belongs to the account it named: deleting that account's
+        // local entry must not leave a stale label behind if the same stable
+        // id signs in again later (#541). Cleanup is best-effort — the
+        // credential is already gone, so an alias-file failure is logged, not
+        // reported as a failed removal — but always keyed to THIS region.
+        try {
+          await aliasStore.remove(region, accountId)
+        } catch (error: unknown) {
+          ctx.logger.warn('dsh-connect-workbuddy: account removed, but its local alias could not be cleaned up', error)
+        }
         try {
           await clearRegionAccountSelection(
             hostSettings(),
@@ -6894,6 +6950,7 @@ export function apply(ctx: Context, config: Config): void {
         // disabled region from contributing an error to the log on every start.
         if (!regionEnabled(current(), region)) continue
         void (async () => {
+          const startupEpoch = catalogRefreshEpoch[region] ?? 0
           try {
             const credential = await stacks[region].store.resolve()
             const read = await client.fetchModels(
@@ -6907,7 +6964,10 @@ export function apply(ctx: Context, config: Config): void {
             // answer. Without them a rate limit could leave the picker with
             // one row and nothing to explain it.
             const models = await withBusyLevels(region, rosterOfReadFor(region, read))
-            if (stopped) return
+            // A manual refresh that started while this startup read was in
+            // flight owns the catalog now; a stale startup answer must not
+            // overwrite its newer rates (issue #214 race).
+            if (stopped || (catalogRefreshEpoch[region] ?? 0) !== startupEpoch) return
             const state = regionStateOf(current(), region)
             // The degradation rides with the roster, so the card can say the
             // directory is partial (issue #288) instead of the user reading
@@ -6956,6 +7016,7 @@ export function apply(ctx: Context, config: Config): void {
             // before writing, and awaiting here is what keeps the two writers
             // from landing out of order.
             await regionsFieldHealed
+            if ((catalogRefreshEpoch[region] ?? 0) !== startupEpoch) return
             // The RAW answer, not the derived roster: the repair merges the
             // saved directory over it, so a degraded read heals the directory
             // instead of shrinking it (issue #288).

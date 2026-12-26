@@ -72,6 +72,8 @@ import {
 import { isFileContentionWriteError, writePoolPreferences } from './account-selection.ts'
 import type { WorkBuddyAccountScope } from './account-selection.ts'
 import { regionsMapOf } from '../status-paths.ts'
+import { AccountAliasEditor } from './AccountAliasEditor.tsx'
+import { accountDisplayLabel, accountDisplayLabels } from './account-labels.ts'
 
 /** One line in the pool's activity log. */
 interface PoolLogEntry {
@@ -384,6 +386,13 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
   /** 当前正停在「真实值」但它已经不可用：把说明换成"用不了"，而不是宣传语。 */
   const modeHintBlocked = realTierUsable === false && deviceMode === 'real'
   const [draft, setDraft] = useState<PoolPreferences | null>(null)
+  /**
+   * Alias values written from this page, applied immediately until the next
+   * usage read carries the same stored values in the pool document (#541).
+   * `null` = cleared (fall back to the full name / numbered default).
+   */
+  const [aliasOverrides, setAliasOverrides] = useState<Record<string, string | null>>({})
+  useEffect(() => { setAliasOverrides({}) }, [region])
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | undefined>(undefined)
   // A stale re-read after a VERIFIED write — a different fact from a failed
@@ -424,6 +433,39 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+
+  // Labels for every surface in this section (#541): full upstream name, or
+  // 「alias · full name」 when a private alias is set; numbered fallback only
+  // when the upstream name is empty. Aliases from a just-saved edit overlay
+  // the props until the next usage read arrives.
+  const mergedAccounts: WorkBuddyWebPoolAccount[] = (pool?.accounts ?? []).map(account => {
+    const override = aliasOverrides[account.accountId]
+    if (override === undefined) return account
+    // Empty string = cleared; the label helper treats it as no alias.
+    return { ...account, alias: override ?? '' }
+  })
+  const accountLabels = accountDisplayLabels(
+    mergedAccounts.map(account => ({
+      id: account.accountId,
+      accountName: account.accountName,
+      ...account.alias === undefined ? {} : { alias: account.alias },
+      ...account.ordinal === undefined ? {} : { ordinal: account.ordinal },
+    })),
+    t,
+  )
+  const labelFor = (accountId: string | undefined, fallbackName?: string): string =>
+    accountDisplayLabel(accountLabels, accountId, fallbackName, t)
+  const labelsRef = useRef(accountLabels)
+  useLayoutEffect(() => { labelsRef.current = accountLabels })
+  /** Current label for callbacks created earlier in the render (log rows etc.). */
+  const labelForRow = (accountId: string | undefined, fallbackName: string | undefined): string => {
+    if (accountId !== undefined) {
+      const found = labelsRef.current.get(accountId)
+      if (found !== undefined && found !== '') return found
+    }
+    const name = typeof fallbackName === 'string' ? fallbackName.trim() : ''
+    return name === '' ? t('row.accountUnnamed') : name
+  }
 
   const saved: PoolPreferences = {
     enabled: pool?.enabled ?? false,
@@ -601,7 +643,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
    * only be absent for an older Host or an account never measured, and the
    * helper then falls back to an id prefix instead of a blank.
    */
-  const ghostMembers = ghostMemberLabels(active.memberAccountIds, listedIds, pool?.memberNames ?? {})
+  const ghostMembers = ghostMemberLabels(active.memberAccountIds, listedIds, pool?.memberNames ?? {}, t('row.accountUnnamed'))
 
   /**
    * Pool MEMBERS that can serve right now.
@@ -885,14 +927,12 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       const outcome = row?.result?.outcome
       if (outcome === undefined) {
         appendLog(t('row.poolLogTestRowMalformed', {
-          accountName: row?.accountName === '' || row?.accountName === undefined
-            ? t('row.accountUnnamed')
-            : row.accountName,
+          accountName: labelForRow(row?.accountId, row?.accountName),
         }), 'warn')
         return
       }
       appendLog(t('row.poolLogTestRow', {
-        accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
+        accountName: labelForRow(row.accountId, row.accountName),
         outcome: outcomeText(t, outcome),
       }), outcomeOk(outcome) ? 'ok' : 'warn')
     }
@@ -971,9 +1011,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
         if (!mounted.current) return
         if (action === 'growth-redeem' || action === 'growth-activity') {
           for (const row of (body?.rows ?? []) as WorkBuddyWebPoolCheckinRow[]) {
-            const name = row.accountName === '' || row.accountName === undefined
-              ? t('row.accountUnnamed')
-              : row.accountName
+            const name = labelForRow(row.accountId, row.accountName)
             if (row.status === 'claimed') {
               appendLog(t(action === 'growth-redeem' ? 'row.poolLogGrowthRedeemDone' : 'row.poolLogGrowthActivityDone', {
                 accountName: name,
@@ -1000,9 +1038,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
                 ? formatShortClock(row.arriveAtMs)
                 : t('row.poolTravelEtaUnknown')
           for (const row of (body?.rows ?? []) as WorkBuddyWebPoolTravelRow[]) {
-            const name = row.accountName === '' || row.accountName === undefined
-              ? t('row.accountUnnamed')
-              : row.accountName
+            const name = labelForRow(row.accountId, row.accountName)
             const location = row.location === undefined || row.location === ''
               ? t('row.poolTravelUnknownPlace')
               : row.location
@@ -1040,24 +1076,24 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
           for (const row of (body?.rows ?? []) as WorkBuddyWebPoolCheckinRow[]) {
             if (row.status === 'claimed') {
               appendLog(t('row.poolLogCheckinClaimed', {
-                accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
+                accountName: labelForRow(row.accountId, row.accountName),
                 credit: String(row.credit ?? 0),
               }), 'ok')
             } else if (row.status === 'already') {
               appendLog(t('row.poolLogCheckinAlready', {
-                accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
+                accountName: labelForRow(row.accountId, row.accountName),
               }), 'info')
             } else if (row.status === 'skipped') {
               // Read-only or upstream-unsupported account: neutral wording,
               // nothing is wrong with the account itself.
               appendLog(row.message === undefined || row.message === ''
                 ? t('row.poolLogCheckinSkipped', {
-                    accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
+                    accountName: labelForRow(row.accountId, row.accountName),
                   })
                 : row.message, 'info')
             } else {
               appendLog(t('row.poolLogCheckinFailed', {
-                accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
+                accountName: labelForRow(row.accountId, row.accountName),
                 message: row.message ?? t('row.requestFailed'),
               }), 'error')
             }
@@ -1138,17 +1174,17 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       if (!mounted.current) return
       const row = body?.rows?.[0]
       if (row === undefined) {
-        setActionError(t('row.poolLogTestRowMalformed', { accountName: t('row.accountUnnamed') }))
+        setActionError(t('row.poolLogTestRowMalformed', { accountName: labelForRow(accountId, undefined) }))
         return
       }
       const outcome = row.result?.outcome
       if (outcome === undefined) {
         appendLog(t('row.poolLogTestRowMalformed', {
-          accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
+          accountName: labelForRow(accountId, row.accountName),
         }), 'warn')
       } else {
         appendLog(t('row.poolLogTestRow', {
-          accountName: row.accountName === '' ? t('row.accountUnnamed') : row.accountName,
+          accountName: labelForRow(accountId, row.accountName),
           outcome: outcomeText(t, outcome),
         }), outcomeOk(outcome) ? 'ok' : 'warn')
       }
@@ -1270,7 +1306,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     title: string,
     creditNum: number,
   ): Promise<void> => {
-    const name = accountName === '' ? t('row.accountUnnamed') : accountName
+    const name = labelForRow(accountId, accountName)
     setRowBusyAccountId(accountId)
     setRowBusyAction('claim')
     setActionError(undefined)
@@ -1335,6 +1371,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
    * comes from the app itself rather than from an OAuth sign-in or an import.
    */
   const runRowRemove = useCallback(async (accountId: string, accountName: string): Promise<void> => {
+    const name = labelForRow(accountId, accountName)
     setRowBusyAccountId(accountId)
     setRowBusyAction('remove')
     setActionError(undefined)
@@ -1362,9 +1399,9 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       if (!mounted.current) return
       appendLog(
         body?.removed === true
-          ? t('row.poolRowRemoved', { accountName: accountName === '' ? t('row.accountUnnamed') : accountName })
+          ? t('row.poolRowRemoved', { accountName: name })
           : t('row.poolRowRemoveDesktopOnly', {
-              accountName: accountName === '' ? t('row.accountUnnamed') : accountName,
+              accountName: name,
             }),
         body?.removed === true ? 'ok' : 'info',
       )
@@ -1428,7 +1465,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
   const currentAccount = pool.accounts.find(account => account.current)
   const currentName = currentAccount === undefined
     ? undefined
-    : currentAccount.accountName === '' ? t('row.accountUnnamed') : currentAccount.accountName
+    : labelFor(currentAccount.accountId, currentAccount.accountName)
 
   /**
    * The manual-mode picker: shown ONLY with the pool off, and it is the whole of
@@ -1462,7 +1499,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
             : h('option', { value: '', disabled: true }, t('row.poolManualAccountNone')),
           ...pool.accounts.map(account =>
             h('option', { key: account.accountId, value: account.accountId },
-              account.accountName === '' ? t('row.accountUnnamed') : account.accountName)),
+              labelFor(account.accountId, account.accountName))),
         ),
       )
     : null
@@ -2095,12 +2132,36 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
                 : deviceMode === 'real' ? t('row.deviceModeHintReal') : t('row.deviceModeHintVirtual')),
           ),
 
+      // Account-page alias editor (#541): original full upstream identity on
+      // the left, private local alias on the right; clearing restores the
+      // full name (or numbered default when the upstream name is empty).
+      h(AccountAliasEditor, {
+        t,
+        region,
+        accounts: mergedAccounts
+          .map((account, index) => ({ account, index }))
+          .sort((left, right) => {
+            const lo = typeof left.account.ordinal === 'number' ? left.account.ordinal : Number.MAX_SAFE_INTEGER
+            const ro = typeof right.account.ordinal === 'number' ? right.account.ordinal : Number.MAX_SAFE_INTEGER
+            return lo - ro || left.index - right.index
+          })
+          .map(({ account }) => ({
+            accountId: account.accountId,
+            accountName: account.accountName,
+            ...account.alias === undefined || account.alias === '' ? {} : { alias: account.alias },
+            ...account.ordinal === undefined ? {} : { ordinal: account.ordinal },
+          })),
+        onChanged: (accountId, alias) => {
+          setAliasOverrides(previous => ({ ...previous, [accountId]: alias }))
+        },
+        ...onRefresh === undefined ? {} : { onRefresh },
+      }),
       h('div', { className: `dsm-workbuddy-pool-table${pool.checkinSupported ? ' dsm-workbuddy-pool-table-checkin' : ''}` },
         // No column header (#313): the two-line grid read as a broken header in
         // the card. The values are self-describing (checkbox + name, credits
         // figure, verdict line, buttons), so the table goes straight to rows.
         ...(() => {
-          const ordered = sortAccountsByOrder(pool.accounts, orderIds)
+          const ordered = sortAccountsByOrder(mergedAccounts, orderIds)
           // `memberSeen` counts how many member rows we've emitted so far, 0-based
           // among members (not among all rows). The first/last member row needs to
           // know where it sits to disable the ↑ on the first and ↓ on the last.
@@ -2117,6 +2178,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
             return renderAccountRow({
               t,
               account,
+              displayName: labelFor(account.accountId, account.accountName),
               checked: isMember,
               canEdit: canEditPool,
               checkinSupported: pool.checkinSupported,
@@ -2147,7 +2209,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
                     return
                   }
                   setDeviceError(undefined)
-                  setDeviceEditing({ accountId: account.accountId, name: account.accountName })
+                  setDeviceEditing({ accountId: account.accountId, name: labelFor(account.accountId, account.accountName) })
                 },
               },
               deviceGearBlocked: deviceMode === 'real',
@@ -2296,6 +2358,8 @@ function nameOf(accountId: string, pool: WorkBuddyWebPool | undefined): string |
 function renderAccountRow(input: {
   t: Translate
   account: WorkBuddyWebPoolAccount
+  /** Alias-aware label: 「alias · full name」 / full name / numbered default. */
+  displayName: string
   checked: boolean
   canEdit: boolean
   /** Whether this region has a check-in at all; the column is omitted when not. */
@@ -2363,12 +2427,12 @@ function renderAccountRow(input: {
   deviceGearBlocked: boolean
 }): ReturnType<typeof h> {
   const {
-    t, account, checked, canEdit, checkinSupported, onToggle, busy, rowBusy, testDisabled,
+    t, account, displayName, checked, canEdit, checkinSupported, onToggle, busy, rowBusy, testDisabled,
     targetHint, onTest, onRemove, onClaim, rowBusyAction, claimBusy, orderIndex, orderIsManual, moveEnabled,
     onMoveUp, onMoveDown, moveUpDisabled, moveDownDisabled, poolModelId,
     onEditDevice, deviceGearBlocked,
   } = input
-  const name = account.accountName === '' ? t('row.accountUnnamed') : account.accountName
+  const name = displayName
   const excluded = exclusionText(t, account.excludedBy)
   // What is about to be lost, from the ONE rule the composer row and the card
   // banner share (`credit-lapse.ts`, issue #346): one-off expiries plus monthly

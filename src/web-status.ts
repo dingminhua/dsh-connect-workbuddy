@@ -88,10 +88,12 @@ import {
   WORKBUDDY_ACCOUNT_CREDITS_PATH,
   WORKBUDDY_USAGE_PATH,
   SESSION_ACCOUNT_PATH,
+  ACCOUNT_ALIAS_PATH,
   WORKBUDDY_LEDGER_PATH,
   WORKBUDDY_POLL_INTERVALS_MS,
   WORKBUDDY_DEFAULT_POLL_INTERVAL_MS,
 } from './status-paths.ts'
+import { normalizeAccountAlias, type AccountAliasError } from './account-alias.ts'
 import type {
   WorkBuddyTransferExportAnswer,
   WorkBuddyTransferImportAnswer,
@@ -221,6 +223,13 @@ function snapshotOf(
 /** Constructor dependencies. */
 export interface WorkBuddyStatusRouteOptions {
   sessionAccount?: (region: WorkBuddyRegion, body: Record<string, unknown>) => Promise<unknown>
+  /**
+   * Private local account aliases (#541). Names are keyed by stable account
+   * id; the optional writer is exposed through the protected POST route below.
+   * Absent on an older Host: every surface falls back to the full upstream
+   * name (or the numbered default).
+   */
+  accountAliases?: WorkBuddyAccountAliasDeps
   /** The region-scoped credential store backing each region's requests. */
   store(region: WorkBuddyRegion): WorkBuddyCredentialStore
   client: Pick<WorkBuddyUpstreamClient, 'fetchCredits' | 'fetchCheckinStatus' | 'claimDailyCheckin' | 'fetchBenefits' | 'claimBenefit'>
@@ -687,6 +696,18 @@ export interface WorkBuddyStatusRouteOptions {
    * (port included) and why the same value drives BOTH the Host and Origin halves.
    */
   trustedHosts?(): readonly string[]
+}
+
+/** Host-side alias capability injected into the status routes (#541). */
+export interface WorkBuddyAccountAliasDeps {
+  /** Custom aliases for one region, keyed by stable account id. */
+  names(region: WorkBuddyRegion): Promise<Readonly<Record<string, string>>>
+  /**
+   * Persist (or clear, with null) one validated alias. Undefined means the
+   * account does not exist in THIS region — the route answers 404 rather than
+   * creating an alias for an id the region does not list.
+   */
+  set(region: WorkBuddyRegion, accountId: string, alias: string | null): Promise<{ accountId: string; alias: string | null } | undefined>
 }
 
 /**
@@ -1346,6 +1367,37 @@ type WorkBuddyWebModelFromInfo = import('./status-paths.ts').WorkBuddyWebModel
  * name carries whatever the desktop app recorded, and `''` means the card
  * should show its own placeholder rather than an identifier.
  */
+/** Read one region's custom aliases; a missing/broken alias file must not blank the card. */
+async function accountAliasNames(
+  deps: WorkBuddyStatusRouteOptions,
+  region: WorkBuddyRegion,
+): Promise<Readonly<Record<string, string>>> {
+  if (deps.accountAliases === undefined) return {}
+  try {
+    return await deps.accountAliases.names(region)
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Alias + ordinal fields for one account, numbered by the account-management
+ * list (`order`) — never by a ranked pool's row position (#541).
+ */
+function aliasFieldsOf(
+  order: readonly string[],
+  aliases: Readonly<Record<string, string>>,
+  id: string,
+  fallbackOrdinal: number,
+): { ordinal: number; alias?: string } {
+  const at = order.indexOf(id)
+  const alias = aliases[id]
+  return {
+    ordinal: at >= 0 ? at + 1 : fallbackOrdinal,
+    ...typeof alias === 'string' && alias !== '' ? { alias } : {},
+  }
+}
+
 function toWebAccount(account: {
   id: string
   accountName: string
@@ -1356,10 +1408,11 @@ function toWebAccount(account: {
   selected: boolean
   /** Credential belongs to an enterprise/education tenant (issue #129). */
   enterprise?: boolean
-}): WorkBuddyWebAccount {
+}, aliasFields: { ordinal: number; alias?: string } = { ordinal: 0 }): WorkBuddyWebAccount {
   return {
     id: account.id,
     accountName: account.accountName,
+    ...aliasFields,
     domain: account.domain,
     source: account.source,
     credentialOwner: account.credentialOwner ?? (account.source === 'desktop' ? 'desktop' : 'unknown'),
@@ -1459,10 +1512,12 @@ export async function workBuddyAccountCredits(
 ): Promise<WorkBuddyWebAccountCredit[]> {
   const store = deps.store(region)
   const accounts = await store.accounts()
+  const aliasOrder = accounts.map(account => account.id)
+  const aliasNames = await accountAliasNames(deps, region)
   // Read once, not per account: it is a single local file, and the rule that
   // turns a measurement into an exclusion must stay the pool's (`exclusionOf`).
   const exclusions = await deps.accountExclusions?.(region).catch(() => undefined) ?? {}
-  return Promise.all(accounts.map(async account => {
+  return Promise.all(accounts.map(async (account, index) => {
     const credential = await store.credentialFor(account.id).catch(() => undefined)
     const answer = credential === undefined
       ? undefined
@@ -1472,6 +1527,7 @@ export async function workBuddyAccountCredits(
     return {
       id: account.id,
       accountName: account.accountName,
+      ...aliasFieldsOf(aliasOrder, aliasNames, account.id, index + 1),
       selected: account.selected,
       ...answer === undefined ? {} : { credits: answer.total },
       // Both fields are optional on the document shape, so they are spread
@@ -1641,6 +1697,11 @@ export async function workBuddyWebStatus(
   const fast = options.detail === 'fast'
   const store = deps.store(region)
   const accounts = await store.accounts()
+  // Account-management order (this exact store scan) is the numbering source
+  // for default labels on every surface (#541); aliases are private and local.
+  const aliasOrder = accounts.map(account => account.id)
+  const aliasNames = await accountAliasNames(deps, region)
+  const aliasFields = (id: string, fallbackOrdinal: number) => aliasFieldsOf(aliasOrder, aliasNames, id, fallbackOrdinal)
   // The card is a live view of this same scan, so this is where a sign-in that
   // happened behind the plugin's back gets noticed — before the next restart.
   deps.regionUsable?.(region, accounts.length > 0)
@@ -1796,7 +1857,7 @@ export async function workBuddyWebStatus(
     // `selectionLost` lets the card tell the two causes apart: an orphaned
     // saved id (the tokens here are fine — re-pick or clear) versus a genuinely
     // signed-out machine (the "sign in again" hint is then accurate).
-    const webAccounts = accounts.map(toWebAccount)
+    const webAccounts = accounts.map((account, index) => toWebAccount(account, aliasFields(account.id, index + 1)))
     // Issue #285: a TOKEN REFRESH rejected upstream used to be wrapped in an
     // ordinary "sign in again" Error, so this branch reported the whole region
     // as signed-out and the card hid `webAccounts` — even though the export
@@ -1892,7 +1953,7 @@ export async function workBuddyWebStatus(
     dropForeignThinking,
     ...lastForeignThinking === undefined ? {} : { lastForeignThinking },
     busyLevels,
-    accounts: accounts.map(toWebAccount),
+    accounts: accounts.map((account, index) => toWebAccount(account, aliasFields(account.id, index + 1))),
     // Stamped with what the plugin OBSERVED, not just what the catalog declares:
     // `displayModels` is the saved/live directory and knows nothing about a
     // refusal the shim recorded, so the badge would never appear on the one row
@@ -1984,7 +2045,7 @@ export async function workBuddyWebStatus(
     // an enhancement, and a credits read that failed inside it must not take
     // the whole status route down with it (the card would then show nothing at
     // all, including the account picker the user needs to recover).
-    ...await poolSectionOf(deps, region, fast),
+    ...await poolSectionOf(deps, region, fast, { order: aliasOrder, aliases: aliasNames }),
   }
 }
 
@@ -2000,14 +2061,21 @@ async function poolSectionOf(
   deps: WorkBuddyStatusRouteOptions,
   region: WorkBuddyRegion,
   fast: boolean,
+  aliases: AccountAliasContext,
 ): Promise<{ pool?: WorkBuddyWebPool }> {
   if (deps.pool === undefined) return {}
   try {
-    const pool = await workBuddyWebPool(deps, region, fast)
+    const pool = await workBuddyWebPool(deps, region, fast, aliases)
     return pool === undefined ? {} : { pool }
   } catch {
     return {}
   }
+}
+
+/** Alias view + management order shared by one status document's projections. */
+interface AccountAliasContext {
+  order: readonly string[]
+  aliases: Readonly<Record<string, string>>
 }
 
 /**
@@ -2039,9 +2107,14 @@ async function workBuddyWebPool(
   deps: WorkBuddyStatusRouteOptions,
   region: WorkBuddyRegion,
   fast = false,
+  aliasContext: AccountAliasContext = { order: [], aliases: {} },
 ): Promise<WorkBuddyWebPool | undefined> {
   const pool = deps.pool
   if (pool === undefined) return undefined
+  // Number defaults by the account-management list (the store's own order),
+  // NOT by the ranked row order below (#541). Aliases are local display data.
+  const aliasOrder = aliasContext.order
+  const aliasNames = aliasContext.aliases
   const preferences = pool.preferences(region)
   // THE first-paint decision (issue #77): the local source answers with saved
   // members and whatever credit reading a previous document already recorded,
@@ -2126,7 +2199,7 @@ async function workBuddyWebPool(
    */
   const memberNames = await pool.memberNames?.(region).catch(() => undefined) ?? undefined
 
-  const accounts: WorkBuddyWebPoolAccount[] = rows.map(({ account, member, ranked: row }) => {
+  const accounts: WorkBuddyWebPoolAccount[] = rows.map(({ account, member, ranked: row }, rowIndex) => {
     const measured = byId.get(account.id)
     // The monthly reset is re-derived HERE, not copied from the reading
     // (issue #346). The reading is a snapshot — on the first paint it can be
@@ -2174,6 +2247,7 @@ async function workBuddyWebPool(
     return {
       accountId: account.id,
       accountName: account.accountName,
+      ...aliasFieldsOf(aliasOrder, aliasNames, account.id, rowIndex + 1),
       credentialOwner: measured?.account.credentialOwner ?? account.credentialOwner ?? 'unknown',
       ...account.enterprise === true ? { enterprise: true } : {},
       // The credential's own validity, for the row's validity block. A member
@@ -2496,6 +2570,33 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       if (!result) return json(res, 400, { error: 'invalid-session-account' })
       json(res, 200, result)
     })
+    // Private local alias write (#541). Goes through the same protected
+    // skeleton as every other mutation: POST only, Host AND Origin loopback
+    // checks, and the default session admission (never `auth: 'anonymous'`).
+    const aliasDeps = deps.accountAliases
+    if (aliasDeps) endpointRegion({ path: ACCOUNT_ALIAS_PATH, method: 'POST' }, async (req, res, region) => {
+      let body: Record<string, unknown>
+      try {
+        body = await readJsonBody(req, 4096)
+      } catch {
+        return json(res, 400, { error: 'invalid-request' })
+      }
+      const accountId = body['accountId']
+      if (!isVaultAccountId(accountId)) return json(res, 400, { error: 'invalid-account-id' })
+      const rawAlias = body['alias']
+      if (rawAlias !== null && typeof rawAlias !== 'string') {
+        return json(res, 400, { error: 'invalid-account-alias', reason: 'invalid' })
+      }
+      const normalized = rawAlias === null
+        ? ({ ok: true, alias: null } as const)
+        : normalizeAccountAlias(rawAlias)
+      if (!normalized.ok) {
+        return json(res, 400, { error: 'invalid-account-alias', reason: normalized.reason })
+      }
+      const result = await aliasDeps.set(region, accountId, normalized.alias)
+      if (result === undefined) return json(res, 404, { error: 'account-not-found' })
+      json(res, 200, result)
+    })
     endpointRegion({ path: WORKBUDDY_USAGE_PATH, method: 'GET', auth: 'anonymous' }, async (req, res, region) => {
       // `detail=fast` is the card's first paint: local state only, so the account
       // list appears in one round trip no matter how slowly billing answers.
@@ -2542,7 +2643,12 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       const dismissalsCleared = await store.clearDismissals()
       const accounts = await store.accounts()
       deps.regionUsable?.(region, accounts.length > 0)
-      json(res, 200, { accounts: accounts.map(toWebAccount), dismissalsCleared })
+      const order = accounts.map(account => account.id)
+      const names = await accountAliasNames(deps, region)
+      json(res, 200, {
+        accounts: accounts.map((account, index) => toWebAccount(account, aliasFieldsOf(order, names, account.id, index + 1))),
+        dismissalsCleared,
+      })
     })
     endpointRegion({ path: WORKBUDDY_CHECKIN_PATH, method: 'POST' }, async (_req, res, region) => {
       const credential = await deps.store(region).resolve()

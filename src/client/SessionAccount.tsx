@@ -4,12 +4,21 @@ import { resolveRequestUrl } from './request-url.ts'
 import { selectedProviderOf, type ModelSelectionProjectionLike } from './ComposerCreditsGate.tsx'
 import { WORKBUDDY_COMPOSER_PROVIDERS } from './ComposerCredits.tsx'
 import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
+import { accountDisplayLabels } from './account-labels.ts'
 
 type Copy = WorkBuddyCardInjected['t']
 interface Props { region: WorkBuddyWebRegion; t: Copy }
+interface MenuAccount {
+  id: string
+  /** Legacy pre-localized label from an older Host (masked in #539). */
+  label?: string
+  accountName?: string
+  alias?: string
+  ordinal?: number
+}
 interface Menu {
   main: string; child: string; choice: string; served?: string
-  pool: boolean; accounts: { id: string; label: string }[]
+  pool: boolean; accounts: MenuAccount[]
 }
 interface Owner {
   session: string; t: Copy; locked: boolean; dismiss(): void; reportFailure(message: string): void
@@ -57,8 +66,23 @@ export function AccountChoices({ region, t, owner }: Props & { owner?: Owner }) 
     } finally { setBusy(false) }
   }
   if (!menu) return failed ? <span role='alert'>{t('sessionAccount.failure')}</span> : null
+  // Full upstream name, or 「alias · full name」; numbered fallback only when
+  // the upstream gave no name. A pre-#541 Host that only sends `label` keeps
+  // its own answer rather than being rendered as unnamed (#541).
+  const displayLabels = accountDisplayLabels(menu.accounts.map(account => ({
+    id: account.id,
+    accountName: account.accountName ?? account.label ?? '',
+    ...account.alias === undefined ? {} : { alias: account.alias },
+    ...account.ordinal === undefined ? {} : { ordinal: account.ordinal },
+  })), t)
+  const accountLabel = (account: MenuAccount, index: number): string => {
+    if (account.accountName === undefined && account.ordinal === undefined && account.alias === undefined
+      && typeof account.label === 'string' && account.label !== '') return account.label
+    return displayLabels.get(account.id) ?? t('row.accountUnnamed')
+  }
+  const accountOptions = menu.accounts.map((account, index) => ({ id: account.id, label: accountLabel(account, index) }))
   const options = [{ id: 'follow', label: t('sessionAccount.follow') },
-    ...menu.pool ? [{ id: 'auto', label: t('sessionAccount.auto') }] : [], ...menu.accounts]
+    ...menu.pool ? [{ id: 'auto', label: t('sessionAccount.auto') }] : [], ...accountOptions]
   const name = (id: string) => options.find(item => item.id === id)?.label ?? t('sessionAccount.missing')
   if (owner) return <>
     <button type='button' role='menuitem' aria-expanded={expanded} disabled={busy || owner.locked}
