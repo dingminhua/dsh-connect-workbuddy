@@ -218,7 +218,7 @@ import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
-import { sessionAccountCandidates, sessionAccounts, sessionForAccountRoute, type AccountSession } from './session-accounts.ts'
+import { sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession } from './session-accounts.ts'
 import { sessionAccountAvailability } from './session-account-availability.ts'
 import { assertTrustedAuthority } from './loopback.ts'
 import { clearHostHeartbeat, writeHostHeartbeat, type WorkBuddyHostHeartbeatOwner } from './host-heartbeat.ts'
@@ -3927,6 +3927,102 @@ export function apply(ctx: Context, config: Config): void {
         }
       })
       return bindings.menu(region, body, accounts, pool)
+    },
+    /**
+     * Per-session selected balance. Reads ONLY the one account the session's
+     * own rule selects: a manual preference, the automatic binding, or the
+     * global account the next followed request would bill. It never enumerates
+     * the account list for balances and never changes global selection,
+     * credentials or pool order.
+     *
+     * Follow-global reads the existing global current credential — NOT the
+     * session's historical `served` value — so switching the global account
+     * moves a following session's readout with it. It never applies pool
+     * selection, rotates an account or fetches any other account's balance.
+     * Automatic keeps its actual binding and is pending until one exists.
+     * Any unreadable preference/credential/balance is reported as unavailable
+     * rather than silently answering with another account's number.
+     */
+    sessionBalance: async (region, body) => {
+      const sessionId = body['session']
+      if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 512) return undefined
+      const session = sessionForAccountRoute(lookupSession, sessionId)
+      if (!session) return { status: 'unavailable', mode: 'follow', choice: 'follow', reason: 'session-not-found' }
+      let choice = 'follow'
+      let served: string | undefined
+      try {
+        const snapshot = await bindings.snapshot(region, session)
+        choice = snapshot.choice
+        served = snapshot.served
+      } catch {
+        return { status: 'unavailable', mode: 'follow', choice: 'follow', reason: 'preference-unreadable' }
+      }
+      const base = {
+        choice,
+        ...served === undefined ? {} : { served },
+      }
+      let globalAccountId: string | undefined
+      let globalReadFailed = false
+      if (choice === 'follow') {
+        // READ ONLY: the existing global `current()` credential is the account
+        // a followed request would bill. Do NOT run `applyPoolSelection` here —
+        // it may seed/fetch pool credits, set the runtime rotation and write the
+        // shared rotation file. A balance read must never change the global
+        // selection, trigger all-account credit reads or rotate any pool.
+        try {
+          const credential = await stacks[region].store.current()
+          if (credential !== undefined) globalAccountId = workbuddyAccountId(credential)
+        } catch {
+          globalReadFailed = true
+        }
+      }
+      const target = sessionBalanceTarget(choice, served, globalAccountId, globalReadFailed)
+      if (target.status === 'pending') {
+        return { status: 'pending', ...base, mode: target.mode, reason: target.reason ?? 'unbound' }
+      }
+      if (target.status === 'unavailable') {
+        return { status: 'unavailable', ...base, mode: target.mode, reason: target.reason ?? 'preference-unreadable' }
+      }
+      const accountId = target.accountId as string
+      const mode = target.mode
+      let accounts
+      try {
+        accounts = await stacks[region].store.accounts()
+      } catch {
+        return { status: 'unavailable', ...base, mode, accountId, reason: 'accounts-unreadable' }
+      }
+      const index = accounts.findIndex(account => account.id === accountId)
+      const account = index < 0 ? undefined : accounts[index]
+      if (account === undefined) {
+        return { status: 'unavailable', ...base, mode, accountId, reason: 'account-not-found' }
+      }
+      const aliases = await aliasStore.list(region).catch(() => ({} as Record<string, string>))
+      const alias = aliases[accountId]
+      const identity = {
+        accountId,
+        accountName: account.accountName,
+        ...alias === undefined ? {} : { alias },
+        ordinal: index + 1,
+      }
+      let credential
+      try {
+        credential = await stacks[region].store.credentialFor(accountId)
+      } catch {
+        credential = undefined
+      }
+      if (credential === undefined) {
+        return { status: 'unavailable', ...base, mode, ...identity, reason: 'credential-unreadable' }
+      }
+      let credits
+      try {
+        credits = await client.fetchCredits(credential)
+      } catch {
+        credits = undefined
+      }
+      if (credits === undefined || typeof credits.total !== 'number' || !Number.isFinite(credits.total)) {
+        return { status: 'unavailable', ...base, mode, ...identity, reason: 'credits-unreadable' }
+      }
+      return { status: 'ready', ...base, mode, ...identity, credits: credits.total, creditsAtMs: Date.now() }
     },
     accountAliases: {
       names: region => aliasStore.list(region),

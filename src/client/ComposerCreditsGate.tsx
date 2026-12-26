@@ -130,6 +130,8 @@ export function composerCreditsRegionOf(
 
 export interface ComposerCreditsGateProps {
   t: (key: WorkBuddySettingsKey, params?: Record<string, unknown>) => string
+  /** Live session id supplied by the session-scoped slot; absent in legacy/direct renders. */
+  session?: string
   /**
    * WHICH seat this registration occupies (issue #62).
    *
@@ -159,7 +161,7 @@ export interface ComposerCreditsGateProps {
 }
 
 export function ComposerCreditsGate(props: ComposerCreditsGateProps) {
-  const { t, position, settingsScope, useProjection, onOpenSettings } = props
+  const { t, position, settingsScope, useProjection, onOpenSettings, session } = props
   // Re-render when the settings change, so ticking the card's checkbox appears
   // without a remount. `settingsScope` is a stable injected reference, so the
   // subscription is set up once per scope.
@@ -200,6 +202,7 @@ export function ComposerCreditsGate(props: ComposerCreditsGateProps) {
       t={t}
       provider={provider}
       region={region}
+      {...session === undefined ? {} : { session }}
       {...settingsScope === undefined ? {} : { settingsScope }}
       {...onOpenSettings === undefined ? {} : { onOpenSettings }}
     />

@@ -130,6 +130,46 @@ export function preferredOrder(eligible: string[], choice: string, served?: stri
   return first && eligible.includes(first) ? [first, ...eligible.filter(id => id !== first)] : eligible
 }
 
+export interface SessionBalanceTarget {
+  status: 'ready' | 'pending' | 'unavailable'
+  mode: 'manual' | 'auto' | 'follow'
+  accountId?: string
+  reason?: 'unbound' | 'no-global-account' | 'global-unavailable' | 'preference-unreadable'
+}
+
+/**
+ * Resolve WHICH account a session's balance belongs to, following the real
+ * routing rule rather than a display guess:
+ *
+ *  - a manual preference shows that preferred account;
+ *  - automatic-and-keep shows its actual serving binding (`served`), and is
+ *    pending until the first binding exists;
+ *  - follow-global shows the global account the next request would bill
+ *    (`globalAccountId`), NOT its historical `served` value: when the global
+ *    selection changed, the next followed request bills the new account.
+ */
+export function sessionBalanceTarget(
+  choice: string,
+  served: string | undefined,
+  globalAccountId: string | undefined,
+  globalReadFailed = false,
+): SessionBalanceTarget {
+  if (choice === 'follow') {
+    if (globalReadFailed) return { status: 'unavailable', mode: 'follow', reason: 'global-unavailable' }
+    return globalAccountId !== undefined && isVaultAccountId(globalAccountId)
+      ? { status: 'ready', mode: 'follow', accountId: globalAccountId }
+      : { status: 'pending', mode: 'follow', reason: 'no-global-account' }
+  }
+  if (choice === 'auto') {
+    return served !== undefined && isVaultAccountId(served)
+      ? { status: 'ready', mode: 'auto', accountId: served }
+      : { status: 'pending', mode: 'auto', reason: 'unbound' }
+  }
+  return isVaultAccountId(choice)
+    ? { status: 'ready', mode: 'manual', accountId: choice }
+    : { status: 'unavailable', mode: 'manual', reason: 'preference-unreadable' }
+}
+
 /** Manual choices fail closed; automatic choices may use only eligible rows. */
 export function sessionAccountCandidates(
   choice: string,

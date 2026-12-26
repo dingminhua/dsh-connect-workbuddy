@@ -47,6 +47,7 @@ import {
   WORKBUDDY_ACCOUNT_CREDITS_PATH,
   WORKBUDDY_POOL_PATH,
   WORKBUDDY_USAGE_PATH,
+  SESSION_ACCOUNT_BALANCE_PATH,
   WORKBUDDY_POLL_INTERVALS_MS,
   WORKBUDDY_DEFAULT_POLL_INTERVAL_MS,
   withWorkBuddyRegion,
@@ -59,10 +60,11 @@ import { poolFailureText } from './pool-state.ts'
 import { formatCredits } from './credit-format.ts'
 import { lapsingOf } from './credit-lapse.ts'
 import { WORKBUDDY_COMPOSER_CSS } from './styles.ts'
-import type { WorkBuddyWebAccountCredit, WorkBuddyWebModel, WorkBuddyWebRegion, WorkBuddyWebUsage } from '../status-paths.ts'
+import type { WorkBuddySessionBalance, WorkBuddyWebAccountCredit, WorkBuddyWebModel, WorkBuddyWebRegion, WorkBuddyWebUsage } from '../status-paths.ts'
 import type { WorkBuddySettingsKey } from './locales.ts'
 import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
 import { accountDisplayLabel, accountDisplayLabels } from './account-labels.ts'
+import { subscribeSessionAccountChanged } from './session-account-events.ts'
 
 /**
  * Inject the readout's styles into the document head, once, on module load.
@@ -130,6 +132,13 @@ export interface ComposerCreditsProps extends Partial<ComposerCreditsInjected> {
   /** Which region's credits to read when the provider is this plugin's. */
   region?: WorkBuddyWebRegion
   /**
+   * Live session id supplied by the session-scoped slot. When present the
+   * readout shows THIS session's selected balance (manual preferred / automatic
+   * binding / followed global account) and never falls back to another
+   * session's or the global account's number. Absent for legacy/direct renders.
+   */
+  session?: string
+  /**
    * Settings scope from the configForms mirror. Present whenever a row click
    * should switch accounts; without it the table still renders but the rows are
    * inert, because a panel that switches nothing must not pretend to.
@@ -170,6 +179,26 @@ export const WORKBUDDY_COMPOSER_PROVIDERS: Readonly<Record<string, WorkBuddyWebR
 function creditsOf(usage: WorkBuddyWebUsage): number | undefined {
   if (usage.status !== 'signed-in') return undefined
   return usage.credits?.total
+}
+
+/** Local state for the session-scoped balance read; `key` pins it to one session+region. */
+interface SessionBalanceState {
+  key: string
+  value?: WorkBuddySessionBalance
+  failed: boolean
+}
+
+/** Structural check of the protected session-balance wire document. */
+function isSessionBalance(value: unknown): value is WorkBuddySessionBalance {
+  if (typeof value !== 'object' || value === null) return false
+  const row = value as Record<string, unknown>
+  if (row['status'] !== 'ready' && row['status'] !== 'pending' && row['status'] !== 'unavailable') return false
+  if (row['mode'] !== 'manual' && row['mode'] !== 'auto' && row['mode'] !== 'follow') return false
+  if (typeof row['choice'] !== 'string') return false
+  if (row['status'] === 'ready') {
+    return typeof row['accountId'] === 'string' && typeof row['credits'] === 'number' && Number.isFinite(row['credits'])
+  }
+  return true
 }
 
 /**
@@ -302,12 +331,15 @@ function detailLine(...parts: Array<string | undefined>): string | undefined {
 }
 
 export function ComposerCredits(props: ComposerCreditsProps) {
-  const { t, provider, region, settingsScope, onOpenSettings } = props
+  const { t, provider, region, settingsScope, onOpenSettings, session } = props
   if (t === undefined) throw new Error('Composer credits readout requires its translation function')
   const owned = provider === undefined ? undefined : WORKBUDDY_COMPOSER_PROVIDERS[provider]
   const activeRegion = region ?? owned
   const activeRegionRef = useRef(activeRegion)
   activeRegionRef.current = activeRegion
+  const sessionBalanceKey = activeRegion === undefined || session === undefined
+    ? undefined
+    : `${activeRegion}\u0000${session}`
 
   const [usage, setUsage] = useState<WorkBuddyWebUsage | undefined>(undefined)
   /**
@@ -361,6 +393,12 @@ export function ComposerCredits(props: ComposerCreditsProps) {
   const accountsInFlight = useRef(0)
   /** Which account-table read is the newest; see `fetchAccountCredits`. */
   const accountsReadGeneration = useRef(0)
+  /** Session-scoped balance state + latest-wins request generation. */
+  const [sessionBalanceState, setSessionBalanceState] = useState<SessionBalanceState | undefined>(undefined)
+  const sessionBalanceKeyRef = useRef<string | undefined>(sessionBalanceKey)
+  sessionBalanceKeyRef.current = sessionBalanceKey
+  const sessionBalanceSeq = useRef(0)
+  const sessionBalanceInFlight = useRef<{ key: string; controller: AbortController } | undefined>(undefined)
   const mounted = useRef(true)
   const rootRef = useRef<HTMLSpanElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
@@ -514,6 +552,62 @@ export function ComposerCredits(props: ComposerCreditsProps) {
     }
   }, [activeRegion])
 
+  /**
+   * Read THIS session's selected balance for this region from the protected
+   * session-balance route. One account per request: manual preference, automatic
+   * binding, or the global account a following session would bill next. Never
+   * enumerates every account and never changes any selection.
+   *
+   * Latest-wins: a forced action (session account change, global switch, panel
+   * refresh) aborts a previous read and claims the newest generation, so an
+   * older response from the previous choice/session/region cannot overwrite it.
+   * A plain timer tick is skipped while a read for the same key is in flight.
+   * Any failure becomes the explicit unavailable state rather than keeping a
+   * stale balance from the previous choice.
+   */
+  const fetchSessionBalance = useCallback(async (signal?: AbortSignal, force = false): Promise<void> => {
+    const key = sessionBalanceKey
+    if (activeRegion === undefined || session === undefined || key === undefined) return
+    if (signal?.aborted === true || sessionBalanceKeyRef.current !== key) return
+    if (!force && sessionBalanceInFlight.current?.key === key) return
+    sessionBalanceInFlight.current?.controller.abort()
+    const controller = new AbortController()
+    const abort = (): void => controller.abort()
+    signal?.addEventListener('abort', abort, { once: true })
+    sessionBalanceInFlight.current = { key, controller }
+    const generation = ++sessionBalanceSeq.current
+    const accepted = (): boolean => mounted.current && !controller.signal.aborted
+      && sessionBalanceKeyRef.current === key && generation === sessionBalanceSeq.current
+    try {
+      const response = await fetch(resolveRequestUrl(withWorkBuddyRegion(SESSION_ACCOUNT_BALANCE_PATH, activeRegion)), {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ session }),
+        signal: controller.signal,
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const value = await response.json() as unknown
+      if (!isSessionBalance(value)) throw new Error('session-balance')
+      if (!accepted()) return
+      setSessionBalanceState({ key, value, failed: false })
+    } catch {
+      if (!accepted()) return
+      setSessionBalanceState({ key, failed: true })
+    } finally {
+      signal?.removeEventListener('abort', abort)
+      if (sessionBalanceInFlight.current?.controller === controller) sessionBalanceInFlight.current = undefined
+    }
+  }, [activeRegion, session, sessionBalanceKey])
+
+  /** Drop the displayed session balance immediately and cancel any read for it. */
+  const clearSessionBalance = useCallback((): void => {
+    sessionBalanceSeq.current += 1
+    sessionBalanceInFlight.current?.controller.abort()
+    sessionBalanceInFlight.current = undefined
+    setSessionBalanceState(undefined)
+  }, [])
+
   // Fetch usage on mount and whenever the region changes, then keep it fresh.
   // The timer starts only after the first fetch settles, so a slow upstream
   // cannot stack overlapping reads.
@@ -540,6 +634,49 @@ export function ComposerCredits(props: ComposerCreditsProps) {
       controller.abort()
     }
   }, [owned, hostHidden, open, fetchUsage])
+
+  // Session-scoped selected balance: fetched on mount, on session/region change,
+  // and every five minutes while the panel is closed. The panel owns the cadence
+  // while open (its refresh loop reads it beside the table and usage document).
+  // A new session/region never renders the previous key's value: the key check
+  // in render hides it immediately, this effect drops it from state, and the
+  // cleanup invalidates any in-flight response from the old key.
+  useEffect(() => {
+    if (sessionBalanceKey === undefined || activeRegion === undefined || session === undefined || hostHidden || open) return undefined
+    setSessionBalanceState(previous => previous === undefined || previous.key === sessionBalanceKey ? previous : undefined)
+    let cancelled = false
+    let timer: number | undefined
+    const controller = new AbortController()
+    void fetchSessionBalance(controller.signal, true).finally(() => {
+      if (cancelled) return
+      timer = window.setInterval(() => { void fetchSessionBalance() }, COMPOSER_CREDITS_REFRESH_INTERVAL_MS)
+    })
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearInterval(timer)
+      // The fetch links its OWN inner AbortController to this outer signal, so
+      // comparing controllers would never match. Abort the actual in-flight
+      // read and release the slot here; the generation bump rejects its late
+      // response even if a transport settles after the abort.
+      controller.abort()
+      sessionBalanceSeq.current += 1
+      sessionBalanceInFlight.current?.controller.abort()
+      sessionBalanceInFlight.current = undefined
+    }
+  }, [sessionBalanceKey, activeRegion, session, hostHidden, open, fetchSessionBalance])
+
+  // The session menu's choice change and a global switch both invalidate the
+  // displayed balance immediately; wait for the protected refresh instead of
+  // showing the previous account's number under the new marker.
+  useEffect(() => {
+    if (session === undefined || activeRegion === undefined) return undefined
+    return subscribeSessionAccountChanged(detail => {
+      if (detail.region !== activeRegion) return
+      if (detail.session !== undefined && detail.session !== session) return
+      clearSessionBalance()
+      void fetchSessionBalance(undefined, true)
+    })
+  }, [session, activeRegion, clearSessionBalance, fetchSessionBalance])
 
   /**
    * Per-account figures are read on OPEN, then kept fresh while the panel stays
@@ -571,6 +708,7 @@ export function ComposerCredits(props: ComposerCreditsProps) {
       try {
         const completed = await fetchAccountCredits(controller.signal, force)
         if (completed && !cancelled) await fetchUsage(controller.signal)
+        if (!cancelled) await fetchSessionBalance(controller.signal, true)
       } finally {
         refreshing = false
       }
@@ -588,7 +726,7 @@ export function ComposerCredits(props: ComposerCreditsProps) {
       if (timer !== undefined) window.clearInterval(timer)
       controller.abort()
     }
-  }, [open, activeRegion, fetchAccountCredits, fetchUsage, refreshIntervalMs])
+  }, [open, activeRegion, fetchAccountCredits, fetchUsage, fetchSessionBalance, refreshIntervalMs])
 
   // Escape closes the panel, matching the neighbouring popovers.
   useEffect(() => {
@@ -617,6 +755,13 @@ export function ComposerCredits(props: ComposerCreditsProps) {
     if (accountId === currentId) return
     setSwitchingId(accountId)
     setFailed(false)
+    // Capture the scope this switch started in: if the user changes session or
+    // region while the global write is in flight, a failed write must not mark
+    // the NEW session's balance unavailable.
+    const balanceKeyAtSwitch = sessionBalanceKeyRef.current
+    // Switching the global account invalidates a following session's displayed
+    // balance at once; the re-read below fills the new account's figure.
+    clearSessionBalance()
     try {
       await writeAccountSlot(settingsScope, activeRegion, accountId)
       await fetchUsage(undefined, true)
@@ -624,8 +769,14 @@ export function ComposerCredits(props: ComposerCreditsProps) {
       // because a tick was in flight would leave the marker (and the balance)
       // describing the account the panel was showing BEFORE the switch.
       await fetchAccountCredits(undefined, true)
+      await fetchSessionBalance(undefined, true)
     } catch {
-      if (mounted.current) setFailed(true)
+      if (mounted.current && sessionBalanceKeyRef.current === balanceKeyAtSwitch) {
+        setFailed(true)
+        if (balanceKeyAtSwitch !== undefined) {
+          setSessionBalanceState({ key: balanceKeyAtSwitch, failed: true })
+        }
+      }
     } finally {
       if (mounted.current) setSwitchingId(undefined)
     }
@@ -712,9 +863,9 @@ export function ComposerCredits(props: ComposerCreditsProps) {
       if (mounted.current) setTesting(false)
       // `true`: a press must reach the upstream even if a timer tick is in
       // flight, and it claims the newest generation so its answer lands.
-      await Promise.all([fetchUsage(undefined, true), fetchAccountCredits(undefined, true)])
+      await Promise.all([fetchUsage(undefined, true), fetchAccountCredits(undefined, true), fetchSessionBalance(undefined, true)])
     }
-  }, [activeRegion, fetchUsage, fetchAccountCredits, t])
+  }, [activeRegion, fetchUsage, fetchAccountCredits, fetchSessionBalance, t])
 
   /**
    * The header's page control: open this plugin's full page, then close.
@@ -778,6 +929,46 @@ export function ComposerCredits(props: ComposerCreditsProps) {
   const signedOut = signedOutDocument !== undefined && !credentialRejected
   const valueText = total === undefined ? '—' : formatCredits(total)
   const label = t(activeRegion === 'cn' ? 'composer.pointsCn' : 'composer.pointsGlobal')
+  // Session-scoped selected balance (only when the slot supplied a live session).
+  // The displayed state is pinned to the current session+region key, so a value
+  // from a previous session/region can never be rendered even for one frame
+  // while the new read is in flight.
+  const sessionScoped = session !== undefined && activeRegion !== undefined
+  const sessionBalanceCurrent = sessionScoped && sessionBalanceKey !== undefined && sessionBalanceState?.key === sessionBalanceKey
+    ? sessionBalanceState
+    : undefined
+  const sessionBalanceView = sessionBalanceCurrent?.value
+  const sessionBalanceFailed = sessionBalanceCurrent?.failed === true || sessionBalanceView?.status === 'unavailable'
+  const sessionBalancePending = sessionBalanceView?.status === 'pending'
+  const sessionBalanceReady = sessionBalanceView?.status === 'ready'
+  const sessionCredits = sessionBalanceReady && typeof sessionBalanceView?.credits === 'number'
+    ? sessionBalanceView.credits
+    : undefined
+  const sessionPhase: 'loading' | 'pending' | 'unavailable' | 'manual' | 'auto' | 'follow' | undefined = !sessionScoped
+    ? undefined
+    : sessionBalanceCurrent === undefined
+      ? 'loading'
+      : sessionBalanceFailed
+        ? 'unavailable'
+        : sessionBalancePending
+          ? 'pending'
+          : sessionBalanceReady
+            ? sessionBalanceView?.mode
+            : 'unavailable'
+  const sessionModeText = sessionBalanceReady && sessionBalanceView !== undefined
+    ? t(sessionBalanceView.mode === 'manual'
+      ? 'composer.sessionManual'
+      : sessionBalanceView.mode === 'auto' ? 'composer.sessionAuto' : 'composer.sessionFollow')
+    : undefined
+  // Trigger value: in session scope NEVER fall back to the global usage total —
+  // that number belongs to another account when the session picked its own.
+  const triggerValueText = !sessionScoped
+    ? valueText
+    : sessionBalanceFailed
+      ? t('composer.sessionUnavailable')
+      : sessionBalancePending
+        ? t('composer.sessionPending')
+        : sessionCredits !== undefined ? formatCredits(sessionCredits) : '—'
 
   // The "· N 新模型" segment: which ids of this region's roster THIS machine
   // first saw inside the new-model window, as names. Rendered ONLY when
@@ -838,12 +1029,18 @@ export function ComposerCredits(props: ComposerCreditsProps) {
           selected: account.selected,
         })))
   const rows: WorkBuddyWebAccountCredit[] = sourceRows.map(row => {
-    // The selected account's balance is already in the usage document the
-    // readout rendered, so fall back to it when the table request carried no
-    // figure. Without this the row could show "—" while the trigger on the same
-    // screen shows the number for the very same account — two answers to one
-    // question.
-    if (row.id !== selectedId || row.credits !== undefined || total === undefined) return row
+    // The session's selected account is rendered from the SAME session read
+    // the trigger used, so the trigger and its marked row cannot disagree
+    // about one account's balance. Other rows keep the table's own figure.
+    if (sessionScoped && sessionBalanceView?.accountId !== undefined && row.id === sessionBalanceView.accountId
+      && sessionCredits !== undefined && row.credits !== sessionCredits) {
+      return { ...row, credits: sessionCredits }
+    }
+    if (row.credits !== undefined) return row
+    // The globally selected account's balance is already in the usage document
+    // the legacy readout rendered; fall back to it when the table carried no
+    // figure so the table cannot show "—" beside a number for the same account.
+    if (row.id !== selectedId || total === undefined) return row
     return { ...row, credits: total }
   })
   const canSwitch = settingsScope !== undefined && settingsScope.getSnapshot().writable === true
@@ -880,9 +1077,13 @@ export function ComposerCredits(props: ComposerCreditsProps) {
         className="dsm-workbuddy-composer-credits-trigger"
         aria-haspopup="dialog"
         aria-expanded={open}
+        data-session-mode={sessionPhase}
         onClick={() => { setOpen(!open) }}
       >
-        {label} · {valueText}
+        {label} · {triggerValueText}
+        {sessionModeText === undefined
+          ? null
+          : <span className="dsm-workbuddy-composer-credits-mode"> · {sessionModeText}</span>}
       </button>
       {newModelNames.length === 0
         ? null
@@ -1009,6 +1210,25 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                 )}
             </span>
           </div>
+          {sessionScoped
+            ? (
+              <p className="dsm-workbuddy-composer-panel-session" role="status" data-session-mode={sessionPhase}>
+                <span className="dsm-workbuddy-composer-panel-session-label">{t('composer.sessionLabel')}</span>
+                <span className="dsm-workbuddy-composer-panel-session-value">
+                  {sessionBalanceCurrent === undefined
+                    ? '—'
+                    : sessionBalanceFailed
+                      ? t('composer.sessionUnavailable')
+                      : sessionBalancePending
+                        ? t('composer.sessionPending')
+                        : sessionBalanceReady
+                          ? `${accountLabelOf(sessionBalanceView?.accountId, sessionBalanceView?.accountName)} · ${sessionModeText ?? ''}`
+                          : '—'}
+                </span>
+                <span className="dsm-workbuddy-composer-panel-session-hint">{t('composer.globalSwitchHint')}</span>
+              </p>
+            )
+            : null}
           {settingsFailed
             ? <p className="dsm-workbuddy-composer-panel-error" role="status">{t('composer.openSettingsFailed')}</p>
             : null}
@@ -1107,7 +1327,9 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                       // painted in the problem colour. Each gets its own class
                       // and its own tone; the separator is drawn in CSS so the
                       // plain-text reading of the line is unchanged.
-                      const currentMark = live ? t('composer.current') : undefined
+                      // In session scope the live row is the GLOBAL selection; label it
+                      // 「全局选用」 so it cannot contradict the session marker beside it.
+                      const currentMark = live ? t(sessionScoped ? 'composer.globalCurrent' : 'composer.current') : undefined
                       const reasonMark = usable ? undefined : availabilityMark(t, availability)
                       // The credits that are about to lapse (issues #263, #346).
                       //
@@ -1150,8 +1372,19 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                             amount: formatCredits(row.nextExpiry.amount),
                             time: formatShortClock(row.nextExpiry.atMs),
                           })
+                      // Which rule picked this row for THIS session: manual
+                      // preference, automatic binding, or followed global. Same
+                      // wording the trigger renders, so the two surfaces mark
+                      // the same account with the same fact.
+                      const sessionMark = sessionScoped && sessionBalanceView?.accountId !== undefined
+                        && row.id === sessionBalanceView.accountId
+                        ? sessionBalanceFailed
+                          ? t('composer.sessionUnavailable')
+                          : sessionBalanceReady ? sessionModeText : undefined
+                        : undefined
                       const spoken = detailLine(
-                        live ? t('composer.current') : undefined,
+                        currentMark,
+                        sessionMark,
                         usable ? undefined : availabilityLine(t, availability),
                         soonest,
                         nextExpiryHint,
@@ -1170,19 +1403,23 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                               type="button"
                               className="dsm-workbuddy-composer-panel-switch"
                               disabled={!canSwitch || switchingId !== undefined || live}
+                              title={t('composer.switchTo', { account: displayName })}
                               aria-label={t('composer.switchTo', { account: displayName })}
                               onClick={() => { void switchTo(row.id) }}
                             >
                               <span className={dotClass(availability)} aria-hidden="true" />
                               <span className="dsm-workbuddy-composer-panel-who">
                                 <span className="dsm-workbuddy-composer-panel-name">{displayName}</span>
-                                {currentMark === undefined && reasonMark === undefined
+                                {currentMark === undefined && sessionMark === undefined && reasonMark === undefined
                                   ? null
                                   : (
                                       <span className="dsm-workbuddy-composer-panel-mark">
                                         {currentMark === undefined
                                           ? null
                                           : <span className="dsm-workbuddy-composer-panel-mark-current">{currentMark}</span>}
+                                        {sessionMark === undefined
+                                          ? null
+                                          : <span className="dsm-workbuddy-composer-panel-mark-session">{sessionMark}</span>}
                                         {reasonMark === undefined
                                           ? null
                                           : <span className="dsm-workbuddy-composer-panel-mark-reason">{reasonMark}</span>}
