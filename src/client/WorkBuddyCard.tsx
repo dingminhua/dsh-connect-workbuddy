@@ -636,7 +636,15 @@ export function probeResultView(
     // WorkBuddy app is not signed out") over the generic fallback, so the test
     // button does not imply the user's whole account is unusable or that they
     // must re-login in the WorkBuddy app just to run a diagnostic.
-    case 'skipped': return { text: result.message ?? t('row.probeSkipped'), tone: 'warn' }
+    case 'skipped': {
+      const fallback = t('row.probeSkipped')
+      return {
+        text: result.message === undefined || result.message === ''
+          ? fallback
+          : `${fallback} · ${result.message}`,
+        tone: 'warn',
+      }
+    }
     default:
       return {
         text: result.status === undefined
@@ -645,6 +653,29 @@ export function probeResultView(
         tone: 'bad',
       }
   }
+}
+
+/**
+ * The model row's probe verdict. Kept as a component so the actual DOM can be
+ * tested: the old inline renderer appended `inlineProbeReason` even after the
+ * Host message had already become the main text, printing the same English
+ * sentence twice (issue #537 review).
+ */
+export function ProbeResultLine({ result, t }: {
+  result: WorkBuddyWebProbeResult
+  t: Translate
+}): ReturnType<typeof h> {
+  const view = probeResultView(result, t)
+  const reason = result.outcome === 'skipped'
+    ? undefined
+    : inlineProbeReason(result.outcome, result.message)
+  return h('p', {
+    className: `dsm-workbuddy-model-probe-result dsm-workbuddy-model-probe-result-${view.tone}`,
+    role: 'status',
+    // The full upstream text stays reachable even when the visible line is
+    // localized or shortened.
+    ...result.message === undefined ? {} : { title: result.message },
+  }, view.text, reason === undefined ? null : ' · ' + reason)
 }
 
 /**
@@ -4900,21 +4931,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                               </div>
                               {(() => {
                                 const result = probes[activeRegion]?.[model.id]
-                                if (result === undefined) return null
-                                const view = probeResultView(result, t)
-                                const reason = inlineProbeReason(result.outcome, result.message)
-                                return (
-                                  <p
-                                    className={`dsm-workbuddy-model-probe-result dsm-workbuddy-model-probe-result-${view.tone}`}
-                                    role="status"
-                                    // The full upstream text, kept reachable even
-                                    // when the line below shortens or drops it.
-                                    {...result.message === undefined ? {} : { title: result.message }}
-                                  >
-                                    {view.text}
-                                    {reason === undefined ? null : ' · ' + reason}
-                                  </p>
-                                )
+                                return result === undefined ? null : <ProbeResultLine result={result} t={t} />
                               })()}
                               {/* Speed sits on its OWN line, below the
                                   availability verdict: the two are independent
