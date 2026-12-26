@@ -833,6 +833,38 @@ const PRODUCT_UA = 'WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0'
 const APP_CHANNEL_UA = 'WorkBuddy/5.8.3'
 
 /**
+ * The WorkBuddy AI 5.13.x desktop client's `/v3/config` identity (issue #528).
+ *
+ * The global gateway answers a DIFFERENT roster per client channel. The two
+ * legacy UAs this plugin used (`CLI/2.63.2 CodeBuddy/2.63.2` and
+ * `WorkBuddy/5.8.3`) return older rosters that merge into 44 rows — fourteen
+ * of which the installed 5.13.4 desktop app no longer lists. The app itself
+ * sends `WorkBuddy/<app> workbuddy-ai/<app> CLI/<cli>`; that document's
+  * `agents[cli].models` is the real selector (33 rows, 30 after display-name
+  * de-duplication). `X-Domain` still follows the credential's own brand domain,
+  * so a CodeBuddy credential keeps `www.codebuddy.ai` rather than being
+  * relabelled as WorkBuddy.
+ *
+ * `WORKBUDDY_GLOBAL_APP_VERSION` overrides the app version segment when a
+ * user's installed build differs from the fallback; the CLI segment stays
+ * pinned to the version bundled with 5.13.x.
+ */
+export const GLOBAL_DESKTOP_APP_VERSION = '5.13.4'
+export const GLOBAL_DESKTOP_CLI_VERSION = '2.185.0'
+export const WORKBUDDY_GLOBAL_APP_VERSION_ENV = 'WORKBUDDY_GLOBAL_APP_VERSION'
+export const WORKBUDDY_GLOBAL_CATALOG_UA_ENV = 'WORKBUDDY_GLOBAL_CATALOG_UA'
+
+export function globalDesktopCatalogUA(env: NodeJS.ProcessEnv = process.env): string {
+  const override = (env[WORKBUDDY_GLOBAL_CATALOG_UA_ENV] ?? '').trim()
+  if (override !== '') return override
+  const version = (env[WORKBUDDY_GLOBAL_APP_VERSION_ENV] ?? '').trim() || GLOBAL_DESKTOP_APP_VERSION
+  return `WorkBuddy/${version} workbuddy-ai/${version} CLI/${GLOBAL_DESKTOP_CLI_VERSION}`
+}
+
+/** How the global `/v3/config` roster is read. */
+export type GlobalCatalogMode = 'desktop' | 'legacy'
+
+/**
  * The CLI channel's product identity, used to read the SECOND global document.
  *
  * Deliberately not a reference to {@link CLIENT_UA} even though the strings are
@@ -6007,9 +6039,11 @@ export interface WorkBuddyCatalogRead {
  *
  * Both the CN personal-models document and the global `/v3/config` document
  * carry `models` plus an `agents` roster with the same entry shape, so one
- * selector serves them. Without a usable `cli` roster the whole parsed catalog
- * is exposed rather than nothing: the roster is an upstream detail that may
- * change, and an empty answer would silently disarm the provider.
+ * selector serves them. Legacy reads expose the whole parsed catalog when no
+ * usable `cli` roster exists, because an empty answer would silently disarm
+ * the provider. The global desktop read passes `strictCliRoster`: its selector
+ * is the client's authoritative roster, so a missing or empty one is a failed
+ * read that must degrade explicitly instead of exposing unrelated rows.
  *
  * ROUTERS ARE NOT MODELS. The upstream lists `auto` (CN) and its global
  * equivalents alongside real models, but those entries are ROUTING decisions,
@@ -6035,6 +6069,7 @@ export function selectCliModels(
   rawModels: unknown,
   agents: unknown,
   keepIds: readonly string[] = [],
+  strictCliRoster = false,
 ): WorkBuddyUpstreamModel[] {
   const byId = new Map<string, WorkBuddyUpstreamModel>()
   for (const model of Array.isArray(rawModels) ? rawModels : []) {
@@ -6050,6 +6085,9 @@ export function selectCliModels(
         break
       }
     }
+  }
+  if (strictCliRoster && (cliIds === undefined || cliIds.length === 0)) {
+    throw new Error('workbuddy /v3/config returned no agents[cli].models roster')
   }
   const ids = cliIds !== undefined && cliIds.length > 0 ? cliIds : [...byId.keys()]
   const models = ids
@@ -6074,6 +6112,45 @@ export function selectCliModels(
   const resolved = [...models, ...kept]
   if (resolved.length === 0) throw new Error('workbuddy model catalog resolved to an empty list')
   return resolved
+}
+
+/**
+ * De-duplicate a roster by display name, keeping the cheapest variant.
+ *
+ * The WorkBuddy AI 5.13.4 client does exactly this on `agents[cli].models`:
+ * variants such as `hy4.1-flash-paid` / `hy4.1-flash-free` or
+ * `kimi-k3.2-flash-paid` / `kimi-k3.2-flash` share a display name, and the
+ * client shows one row with the lower `credits` multiplier (issue #528).
+ *
+ * `keepIds` (issue #32: never withdraw a model the user is running) wins over
+ * price inside its name group; the rest of the group still collapses to the
+ * cheapest. Ties keep the first occurrence, so the upstream's ordering is
+ * preserved for equal-price variants.
+ */
+export function dedupeByNameKeepingCheapest(
+  models: readonly WorkBuddyUpstreamModel[],
+  keepIds: readonly string[] = [],
+): WorkBuddyUpstreamModel[] {
+  const kept = new Set(keepIds)
+  const byName = new Map<string, WorkBuddyUpstreamModel>()
+  const order: string[] = []
+  for (const model of models) {
+    const key = model.name
+    const current = byName.get(key)
+    if (current === undefined) {
+      byName.set(key, model)
+      order.push(key)
+      continue
+    }
+    const currentKept = kept.has(current.id)
+    const modelKept = kept.has(model.id)
+    const currentPrice = current.creditMultiplier ?? Number.POSITIVE_INFINITY
+    const modelPrice = model.creditMultiplier ?? Number.POSITIVE_INFINITY
+    if (modelKept && !currentKept || (modelKept === currentKept && modelPrice < currentPrice)) {
+      byName.set(key, model)
+    }
+  }
+  return order.map(name => byName.get(name)!)
 }
 
 /**
@@ -6250,6 +6327,13 @@ export class WorkBuddyUpstreamClient {
   private readonly cnBaseOf: () => string
   /** Edge-auth failure observer; the host uses it to demote one file (#404). */
   private readonly onGatewayAuth: WorkBuddyGatewayAuthObserver | undefined
+  /**
+   * Global catalog strategy (issue #528). Defaults to `legacy` for standalone
+   * constructions (unit tests that pin the two-channel merge contract); the
+   * mounted plugin passes `desktop` by default so its roster matches the
+   * installed WorkBuddy AI client.
+   */
+  private readonly globalCatalogMode: GlobalCatalogMode
 
   constructor(
     private readonly onFallback?: (message: string) => void,
@@ -6274,9 +6358,12 @@ export class WorkBuddyUpstreamClient {
       cnBase?: () => string
       /** Observe an edge-auth 401 for one credential file (#404). */
       onGatewayAuth?: WorkBuddyGatewayAuthObserver
+      /** Global `/v3/config` catalog mode; the plugin passes its configured value. */
+      globalCatalogMode?: GlobalCatalogMode
     } = {},
   ) {
     this.onGatewayAuth = options.onGatewayAuth
+    this.globalCatalogMode = options.globalCatalogMode ?? 'legacy'
     this.cnBaseOf = options.cnBase === undefined ? () => '' : options.cnBase
     this.baseIdentity = resolveWireIdentity(identity)
     this.deviceProfiles = options.deviceProfiles
@@ -6548,14 +6635,15 @@ export class WorkBuddyUpstreamClient {
   /**
    * Read the model directory for the credential's region.
    *
-   * Both regions read `/v3/config`, the document the WorkBuddy app itself
-   * consumes, and both read it as the APP's product identity
-   * ({@link PRODUCT_UA}) — the header the app sends, not the CLI channel's.
-   * That is load-bearing, not cosmetic: the CLI channel's answer is a strict
-   * subset of the app channel's and publishes neither `modelPromotions` nor
-   * `modelTiers`, so reading `/v3/config` as the CLI channel is what left the
-   * CN card without a single promotion badge while the app showed one on the
-   * same account (see {@link PRODUCT_UA}).
+   * CN reads `/v3/config` as the APP's product identity ({@link PRODUCT_UA}),
+   * not the CLI channel's: the CLI answer is a strict subset and publishes
+   * neither `modelPromotions` nor `modelTiers`, which is what left the CN card
+   * without a promotion badge (see {@link PRODUCT_UA}).
+   *
+   * Global `desktop` mode reads the installed client's document for its strict
+   * roster, then reads the CLI document as a best-effort settled-price overlay.
+   * Global `legacy` mode retains the two-channel CLI+app merge. In either mode,
+   * a refused read degrades to a surviving channel rather than discarding it.
    *
    * CN falls back to the legacy {@link MODELS_CATALOG_PATH} when `/v3` fails,
    * returns a non-zero envelope, or resolves to no usable model, so a gateway
@@ -6575,11 +6663,10 @@ export class WorkBuddyUpstreamClient {
    *
    * THE ANSWER IS A {@link WorkBuddyCatalogRead}, not a bare roster, because a
    * FALLBACK read is a partial answer and the caller has to be able to tell
-   * (issue #288). The international region reads two documents that publish
-   * different rosters, so "the CLI read was refused and the app document
-   * answered" is a downgrade the user must be told about — and a roster that
-   * silently lost the CLI-only rows would otherwise look like the user's own
-   * selection had shrunk.
+   * (issue #288). The global region can read more than one document, so a
+   * surviving channel is a downgrade the user must be told about — and a roster
+   * that silently lost the refused channel's rows would otherwise look like the
+   * user's own selection had shrunk.
    */
   async fetchModels(
     credential: WorkBuddyCredential,
@@ -6589,18 +6676,7 @@ export class WorkBuddyUpstreamClient {
     const timeout = signal ?? AbortSignal.timeout(JSON_TIMEOUT_MS)
     const global = regionOf(credential.domain) === 'global'
     if (global) {
-      /**
-       * Read the global product configuration ONCE per client channel, then
-       * merge. Both reads are the same endpoint and differ ONLY in
-       * `User-Agent`, which is the header that selects the channel; both are
-       * read-only GETs that spend no credits.
-       *
-       * Neither document is a superset of the other (see
-       * {@link mergeModelRosters}), so reading one of them is what left the
-       * CLI's own free `deepseek-v4.1-flash` row invisible while it was
-       * perfectly usable through this plugin's chat path.
-       */
-      const readChannel = async (userAgent: string): Promise<readonly WorkBuddyUpstreamModel[]> => {
+      const readChannel = async (userAgent: string, strictCliRoster = false): Promise<readonly WorkBuddyUpstreamModel[]> => {
         const response = await fetch(`${globalBase(credential.domain)}${GLOBAL_CONFIG_PATH}`, {
           headers: {
             'Authorization': `Bearer ${credential.accessToken}`,
@@ -6626,8 +6702,87 @@ export class WorkBuddyUpstreamClient {
         const data = typeof envelope.data === 'object' && envelope.data !== null
           ? envelope.data as Record<string, unknown>
           : {}
-        return withPromos(selectCliModels(data['models'], data['agents'], keepModelIds), data)
+        return withPromos(selectCliModels(data['models'], data['agents'], keepModelIds, strictCliRoster), data)
       }
+      if (this.globalCatalogMode === 'desktop') {
+        /**
+         * Issue #528: the desktop document selects the ROSTER (strict
+         * `agents[cli].models`) and carries the client's promos, de-duplicated
+         * by display name (cheapest variant wins). The legacy CLI document is
+         * still read as a best-effort PRICE overlay so the settled multipliers
+         * (e.g. `deepseek-v4.1-flash-sg` CLI x0.03 vs app x0.11) do not change
+         * silently. If the desktop read fails, degrade explicitly to the legacy
+         * merge with a `degraded` marker (issue #288) instead of disarming the
+         * provider. `auto` stays excluded by the router filter.
+         */
+        let desktopRoster: readonly WorkBuddyUpstreamModel[]
+        try {
+          desktopRoster = await readChannel(globalDesktopCatalogUA(), true)
+        } catch (error: unknown) {
+          this.onFallback?.(
+            `global desktop catalog ${GLOBAL_CONFIG_PATH} failed; falling back to legacy CLI+app merge: `
+            + (error instanceof Error ? error.message : String(error)),
+          )
+          // The legacy path's fail-soft contract still applies after the desktop
+          // read fails: a SECOND refusal must not discard a roster that already
+          // answered. Otherwise one desktop 429 followed by an app-channel 429
+          // would throw away the healthy CLI directory (and its `degraded`
+          // marker), even though the caller could have kept the saved rows.
+          let cliRoster: readonly WorkBuddyUpstreamModel[]
+          try {
+            cliRoster = await readChannel(CATALOG_CLI_UA)
+          } catch (cliError: unknown) {
+            this.onFallback?.(
+              `global CLI catalog ${GLOBAL_CONFIG_PATH} failed; using the app document only: `
+              + (cliError instanceof Error ? cliError.message : String(cliError)),
+            )
+            const appRoster = await readChannel(APP_CHANNEL_UA)
+            return {
+              models: appRoster,
+              degraded: { missing: 'cli', used: 'app', body: upstreamBodyOf(error) },
+            }
+          }
+          try {
+            const appRoster = await readChannel(APP_CHANNEL_UA)
+            return {
+              models: mergeModelRosters(cliRoster, appRoster),
+              degraded: { missing: 'app', used: 'legacy', body: upstreamBodyOf(error) },
+            }
+          } catch (appError: unknown) {
+            this.onFallback?.(
+              `global app catalog ${GLOBAL_CONFIG_PATH} failed; using the CLI document only: `
+              + (appError instanceof Error ? appError.message : String(appError)),
+            )
+            return {
+              models: cliRoster,
+              degraded: { missing: 'app', used: 'cli', body: upstreamBodyOf(appError) },
+            }
+          }
+        }
+        let priced = desktopRoster
+        try {
+          const cliPriced = await readChannel(CATALOG_CLI_UA)
+          const cliPrices = new Map(cliPriced.map(model => [model.id, model.creditMultiplier]))
+          priced = desktopRoster.map(model => {
+            const cliPrice = cliPrices.get(model.id)
+            return cliPrice === undefined ? model : { ...model, creditMultiplier: cliPrice }
+          })
+        } catch (error: unknown) {
+          this.onFallback?.(
+            `global CLI price overlay failed; using desktop document credits: `
+            + (error instanceof Error ? error.message : String(error)),
+          )
+        }
+        return { models: dedupeByNameKeepingCheapest(priced, keepModelIds) }
+      }
+      /**
+       * Legacy two-channel read, kept as an explicit rollback option.
+       *
+       * Neither document is a superset of the other (see
+       * {@link mergeModelRosters}), so reading one of them is what left the
+       * CLI's own free `deepseek-v4.1-flash` row invisible while it was
+       * perfectly usable through this plugin's chat path.
+       */
       /**
        * Fail-soft in ONE direction only. If the CLI read fails the app document
        * alone is still a usable roster, so fall back to it rather than
@@ -6795,7 +6950,9 @@ export class WorkBuddyUpstreamClient {
      * no image model" for an account whose app offers one. CN keeps
      * {@link PRODUCT_UA} untouched; there it is the correct app channel.
      */
-    const mediaChannelUA = regionOf(credential.domain) === 'global' ? APP_CHANNEL_UA : PRODUCT_UA
+    const mediaChannelUA = regionOf(credential.domain) === 'global'
+      ? this.globalCatalogMode === 'desktop' ? globalDesktopCatalogUA() : APP_CHANNEL_UA
+      : PRODUCT_UA
     const readMedia = async (path: string): Promise<readonly WorkBuddyMediaModel[]> => {
       const response = await fetch(`${chatBase(credential, this.cnBaseOf())}${path}`, {
         headers: {
