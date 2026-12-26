@@ -1799,6 +1799,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
               h('label', { className: 'sw' },
                 h('input', {
                   type: 'checkbox',
+                  'aria-label': t('row.poolGrowthTravel'),
                   checked: active.growthTravel,
                   disabled: !canEditPool,
                   onChange: (event: { currentTarget: { checked: boolean } }) => {
