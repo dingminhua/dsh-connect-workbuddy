@@ -2144,6 +2144,23 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
       .not.toContain('poolMembersOf')
   })
 
+  it('does not invent other accounts when the pool has only one member', async () => {
+    const authFile = await writeAuthFixture(root)
+    const accountId = await discoverAccountId(authFile)
+    const shim = vi.spyOn(Shim, 'createWorkBuddyShim')
+    try {
+      await mount({ regions: { cn: { enabled: true, pool: { enabled: true, memberAccountIds: [accountId] } } } })
+      const explain = shim.mock.calls[0]?.[0].failoverShortfall
+      expect(explain).toBeTypeOf('function')
+      expect(await explain?.()).toEqual({
+        message: '账号池仅有一个账号，本次请求已尝试该账号',
+        transient: false,
+      })
+    } finally {
+      shim.mockRestore()
+    }
+  })
+
 })
 
 describe('a live failure becomes a measurement the next request reads', () => {

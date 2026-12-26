@@ -4974,6 +4974,9 @@ export function apply(ctx: Context, config: Config): void {
       // Nothing is excluded, yet failover found no candidate: every member was
       // either already tried this request or has no resolvable credential. The
       // first is the common case and the honest one to report.
+      if (members.length === 1) {
+        return { message: '账号池仅有一个账号，本次请求已尝试该账号', transient: false }
+      }
       return { message: '池中其余账号本次请求都已尝试过', transient: false }
     }
     // One clause per DISTINCT reason, with a count, so "三个账号都在冷却" reads

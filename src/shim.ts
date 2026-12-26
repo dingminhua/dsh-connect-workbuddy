@@ -2479,6 +2479,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         : rawShortfall
       const why = shortfall === undefined ? '' : `：${shortfall.message}`
       const transientPoolFailure = shortfall?.transient === true && result.kind === 'hard_credit'
+      const transportFailure = result.status === 0 && /transport error:.*fetch failed/iu.test(result.message)
       const localOversize = isLocalBodyOversizeRefusal(result.message)
       const bodyOversize = isBodyOversizeRefusal(result.message)
       const responseKind = transientPoolFailure ? 'server' : result.kind
@@ -2770,7 +2771,12 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
                 // text that does not exist (caught by this file's own test).
                 ? '这是一次边缘拒绝，插件无法据此判定账号或参数有问题'
                 : '这是一次边缘拒绝，插件无法据此判定账号或参数有问题；请把上面「凭据来源」那行连同本段一起反馈')
-              : shortfall === undefined
+              : transportFailure
+                // A connect/DNS/TLS timeout says nothing about this account's
+                // quota. The old sentence sent users to wait for a balance
+                // reset that does not exist (issue #543).
+                ? '这是网络连接失败，不是账号额度问题；请检查网络、代理或 DNS，稍后重试'
+                : shortfall === undefined
               ? ''
               : '建议换一个模型继续，或稍后等待该账号的额度恢复'
       // `displayTips` and most `msg` bodies already end in a full stop, so gluing
