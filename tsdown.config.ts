@@ -91,6 +91,59 @@ export default [
     },
   },
   {
+    /**
+     * ACP 入口（`dsh-connect-workbuddy/acp`）单独一次构建，且必须与主构建隔离。
+     *
+     * 为什么不放进上面那次：与 index 同一次构建时，rolldown 会因为两个入口
+     * 共享模块把整个 `src/index.ts` 提进公共 chunk——`lib/index.js` 只剩
+     * re-export，`@deepseek-ai/dsh-llm` 等宿主对等导入离开该文件本身，
+     * `tests/host-peers.spec.ts`（钉住 index.js 必须直接 import 这些对等包，
+     * issue #47 的产物级守卫）会红。语义上也确实弱化了「宿主借用」的产物形状。
+     *
+     * 这里也不内联：acp.ts 复用 index 的整个 apply，任何复制都会让两份代码
+     * 随发布漂移。构建产物以 `./index.js` 的相对引用指回主入口（同目录出包，
+     * 运行时零复制、零漂移），由 `scripts/patch-acp-entry.mjs` 在构建后改写。
+     * `dts` 关闭：类型由主构建的 `lib/index.d.ts` 提供。
+     */
+    entry: { acp: 'src/acp.ts' },
+    outDir: 'lib',
+    format: ['esm'],
+    platform: 'node',
+    target: 'es2024',
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    define: VERSION_DEFINE,
+    /**
+     * 镜像源码结构（unbundle）：`src/acp.ts` → `lib/acp.js`，对 `./index.ts`
+     * 的引用原样保留为对 `./index.js` 的相对导入。不打包、不复制、无 hash
+     * 文件名，产物与源码一一对应，patch 脚本只剩校验职责。
+     */
+    unbundle: true,
+    onSuccess: 'node scripts/patch-acp-entry.mjs',
+  },
+  {
+    /**
+     * ACP 入口的声明文件（`lib/acp.d.ts`）。emitDtsOnly：本项只产 d.ts 不产
+     * JS——JS 由上一步的 unbundle 构建产出，两步 `clean: false` 互不清产物。
+     * `build: false`：主构建已经让 tsc 跑过一遍类型检查，这里只需单文件发射。
+     */
+    entry: { acp: 'src/acp.ts' },
+    outDir: 'lib',
+    format: ['esm'],
+    platform: 'node',
+    dts: { emitDtsOnly: true, build: false },
+    clean: false,
+    define: VERSION_DEFINE,
+    /**
+     * 本包是 `"type": "module"` 且固定 `.js` 扩展（fixedExtension: false），
+     * emitDtsOnly 下 dts 插件对 dts chunk 默认落成 `.d.mts`；而主构建（dts:
+     * true，非 emitDtsOnly）发出的声明是 `.d.ts`，exports 也声明 `.d.ts`。
+     * 这里显式对齐，避免出现没人引用的 `.d.mts` 与缺失的 `.d.ts`。
+     */
+    outExtensions: () => ({ dts: '.d.ts' }),
+  },
+  {
     entry: { client: 'src/client/index.tsx' },
     outDir: 'lib',
     format: ['cjs'],
