@@ -40,6 +40,7 @@ import {
   type WorkBuddyCredential,
 } from './auth.ts'
 import { isRenewableCredentialOwner } from './credential-owner.ts'
+import { accountAliases } from './account-alias-store.ts'
 import { deriveCatalog, fallbackModelsFor, withoutRouters, WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyContextBudget, WorkBuddyModelInfo } from './catalog.ts'
 import {
@@ -217,6 +218,8 @@ import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
+import { sessionAccountCandidates, sessionAccounts, sessionForAccountRoute, type AccountSession } from './session-accounts.ts'
+import { sessionAccountAvailability } from './session-account-availability.ts'
 import { assertTrustedAuthority } from './loopback.ts'
 import { clearHostHeartbeat, writeHostHeartbeat, type WorkBuddyHostHeartbeatOwner } from './host-heartbeat.ts'
 
@@ -359,6 +362,7 @@ export {
   type WorkBuddyStatusRouteOptions,
 } from './web-status.ts'
 import {
+  ACCOUNT_ALIAS_PATH,
   WORKBUDDY_ACCOUNTS_REFRESH_PATH,
   WORKBUDDY_CHECKIN_PATH,
   WORKBUDDY_MODELS_REFRESH_PATH,
@@ -404,6 +408,7 @@ import {
   type WorkBuddyCreditPosition,
 } from './status-paths.ts'
 export {
+  ACCOUNT_ALIAS_PATH,
   WORKBUDDY_ACCOUNTS_REFRESH_PATH,
   WORKBUDDY_CHECKIN_PATH,
   WORKBUDDY_MODELS_REFRESH_PATH,
@@ -2184,7 +2189,20 @@ export function apply(ctx: Context, config: Config): void {
   const settingsNs = settingsNamespaceOf(ctx)
 
   const stacks = {} as Record<WorkBuddyRegion, WorkBuddyRegionStack>
+  /** Monotonic per-region write generation: a manual catalog refresh invalidates
+   *  the startup read still in flight, so it cannot land stale rates afterwards. */
+  const catalogRefreshEpoch: Partial<Record<WorkBuddyRegion, number>> = {}
   const cascade = createCascadeGuard({ warn: text => ctx.logger.warn(text) })
+  const lookupSession = (id: string) => (ctx as unknown as { get(key: string): { get(key: string): AccountSession | undefined } | undefined }).get('sessions')?.get(id)
+  const bindings = sessionAccounts(lookupSession)
+  // Private local account aliases (#541): state under DSH_HOME, never settings,
+  // credentials or an upstream payload. One store instance shares its writer
+  // queue across every region/route in this plugin instance.
+  const aliasStore = accountAliases()
+  const events = ctx as unknown as { on(name: string, listener: (session: AccountSession) => void): () => boolean }
+  ctx.effect(() => events.on('session/created', session => {
+    void bindings.created(session)?.catch(() => ctx.logger.warn('WorkBuddy session account initialization failed'))
+  }))
   function guardFor(region: WorkBuddyRegion) {
     if (region !== 'cn') return undefined
     const pool = regionStateOf(current(), region).pool
@@ -2357,7 +2375,7 @@ export function apply(ctx: Context, config: Config): void {
       // Issue #330: remember which model this region is actually using, so the
       // availability probe measures THAT one instead of a separate preference.
       onRequestModel: modelId => { lastRequestModelByRegion[region] = modelId },
-      onUpstreamUsage: usage => {
+      onUpstreamUsage: (usage, accountId) => {
         // Issue #320: count the turn's credits before handing the counts to the
         // body report, so the readout works whether or not reporting is on.
         if (usage !== undefined) {
@@ -2372,9 +2390,7 @@ export function apply(ctx: Context, config: Config): void {
         pendingUsage?.(usage)
         // #411: shorten the balance blind spot after a billed turn. The helper
         // debounces per account and is a no-op unless a credit floor is set.
-        void stacks[region].store.current().then(credential => {
-          if (credential !== undefined) schedulePoolCreditRefresh(region, workbuddyAccountId(credential))
-        }).catch(() => undefined)
+        if (accountId) schedulePoolCreditRefresh(region, accountId)
       },
       // #392: response-side reasoning counts complete the self-check. They are
       // attached to the same body-report line, independently of token usage.
@@ -2386,6 +2402,55 @@ export function apply(ctx: Context, config: Config): void {
       reportRefusal: report => { recordRefusal(report) },
       cascadeGuard: () => guardFor(region),
       cascadeRetryAt: async modelId => (await chatCandidates(region, modelId)).retryAt,
+      onSessionServed: (id, account) => bindings.served(region, id, account),
+      sessionRoute: async (id, modelId, signal) => {
+        const session = sessionForAccountRoute(lookupSession, id)
+        if (!session) return null
+        const { choice, served, confirm } = await bindings.snapshot(region, session)
+        if (choice === 'follow') return undefined
+        const prefs = poolPreferencesOf(current(), region)
+        if (prefs.enabled) {
+          await refreshDepletedPoolCredits(region, signal)
+          await ensurePoolCredits(region, signal)
+        }
+        const routeAccounts = await stacks[region].store.accounts()
+        const routeGuard = modelId ? guardFor(region) : undefined
+        const availability = await sessionAccountAvailability({
+          accounts: routeAccounts,
+          memberIds: new Set(prefs.memberAccountIds),
+          probes: await readPoolProbes(region),
+          credits: await readPoolCredits(region),
+          resets: routeGuard && modelId
+            ? await routeGuard.accountResets(modelId, routeAccounts.map(account => account.id))
+            : undefined,
+          poolEnabled: prefs.enabled,
+          creditFloor: prefs.creditFloor,
+          modelId,
+        })
+        let candidates: string[]
+        if (choice === 'auto') {
+          if (!prefs.enabled) {
+            // Turning the pool off never enables rotation behind the user’s back.
+            return undefined
+          }
+          const { members, retryAt } = await chatCandidates(region, modelId)
+          if (retryAt !== undefined) return retryAt
+          const rows = rankPool(members, Date.now(), prefs.orderAccountIds, store.rotatedAccount(), prefs.creditFloor)
+          candidates = sessionAccountCandidates(choice, rows
+            .filter(row => !row.excludedBy)
+            .map(row => row.account.id), served, availability)
+        } else {
+          // A manual preference is a binding, not a hint. If it is no longer
+          // eligible, fail closed instead of silently billing another account.
+          candidates = sessionAccountCandidates(choice, [], served, availability)
+        }
+        for (const account of candidates) {
+          signal.throwIfAborted()
+          const credential = await store.credentialForUse(account).catch(() => undefined)
+          if (credential && workbuddyAccountId(credential) === account) return { credential, confirm }
+        }
+        throw new Error('No eligible WorkBuddy session account')
+      },
       prepareAccount: async (signal, modelId) => {
         await refreshDepletedPoolCredits(region, signal)
         if (!signal?.aborted) return applyPoolSelection(region, signal, modelId)
@@ -2906,6 +2971,7 @@ export function apply(ctx: Context, config: Config): void {
     region: WorkBuddyRegion,
     read: WorkBuddyCatalogRead,
   ): Promise<void> => {
+    catalogRefreshEpoch[region] = (catalogRefreshEpoch[region] ?? 0) + 1
     const models = rosterOfReadFor(region, read)
     if (models.length === 0) return
     const state = regionStateOf(current(), region)
@@ -3820,6 +3886,57 @@ export function apply(ctx: Context, config: Config): void {
       }
     }
     return registerWorkBuddyStatusRoute(webCtx, {
+    sessionAccount: async (region, body) => {
+      const pool = poolPreferencesOf(current(), region).enabled
+      const allAccounts = await stacks[region].store.accounts()
+      const prefs = poolPreferencesOf(current(), region)
+      const modelId = typeof body['model'] === 'string' && body['model'].length <= 512 ? body['model'] : undefined
+      const guard = modelId ? guardFor(region) : undefined
+      const availability = await sessionAccountAvailability({
+        accounts: allAccounts,
+        memberIds: new Set(prefs.memberAccountIds),
+        probes: await readPoolProbes(region),
+        credits: await readPoolCredits(region),
+        resets: guard && modelId ? await guard.accountResets(modelId, allAccounts.map(account => account.id)) : undefined,
+        poolEnabled: pool,
+        creditFloor: prefs.creditFloor,
+        modelId,
+      })
+      // Default numbering follows the account-management list, never the pool
+      // ranking or the filtered menu order (#541).
+      const ordinalById = new Map(allAccounts.map((account, index) => [account.id, index + 1]))
+      const aliases = await aliasStore.list(region).catch(() => ({} as Record<string, string>))
+      const rows = pool ? await poolMemberAccounts(region) : allAccounts
+      const accounts = rows.map(({ id, accountName }, index) => {
+        const ordinal = ordinalById.get(id) ?? index + 1
+        const alias = aliases[id]
+        // Full, unmasked upstream name. `label` is the legacy pre-localized
+        // field; the current client composes 「alias · full name」 from
+        // accountName/alias/ordinal in the active locale.
+        const label = alias !== undefined && accountName !== ''
+          ? `${alias} · ${accountName}`
+          : alias ?? (accountName !== '' ? accountName : `账号 ${ordinal}`)
+        return {
+          id,
+          label,
+          accountName,
+          ordinal,
+          available: availability.get(id)?.available === true,
+          availability: availability.get(id),
+          ...alias === undefined ? {} : { alias },
+        }
+      })
+      return bindings.menu(region, body, accounts, pool)
+    },
+    accountAliases: {
+      names: region => aliasStore.list(region),
+      set: async (region, accountId, alias) => {
+        const accounts = await stacks[region].store.accounts()
+        if (!accounts.some(account => account.id === accountId)) return undefined
+        const stored = await aliasStore.set(region, accountId, alias)
+        return { accountId, alias: stored }
+      },
+    },
     store: region => stacks[region].store,
     client,
     // Issue #261: the deployer's trusted authorities, read at REQUEST time from
@@ -4317,10 +4434,17 @@ export function apply(ctx: Context, config: Config): void {
        */
       memberNames: async (region: WorkBuddyRegion) => {
         const probes = await readPoolProbes(region)
+        const aliases = await aliasStore.list(region).catch(() => ({} as Record<string, string>))
         const names: Record<string, string> = {}
         for (const [accountId, probe] of Object.entries(probes)) {
-          if (probe.accountName === undefined || probe.accountName === '') continue
-          names[accountId] = probe.accountName
+          const measured = probe.accountName
+          const alias = aliases[accountId]
+          if (alias !== undefined && measured !== undefined && measured !== '') names[accountId] = `${alias} · ${measured}`
+          else if (measured !== undefined && measured !== '') names[accountId] = measured
+          else if (alias !== undefined) names[accountId] = alias
+        }
+        for (const [accountId, alias] of Object.entries(aliases)) {
+          if (names[accountId] === undefined) names[accountId] = alias
         }
         return names
       },
@@ -4743,6 +4867,16 @@ export function apply(ctx: Context, config: Config): void {
        */
       removeOne: async (region, accountId) => {
         const removed = await stacks[region].store.removeAccount(accountId)
+        // An alias belongs to the account it named: deleting that account's
+        // local entry must not leave a stale label behind if the same stable
+        // id signs in again later (#541). Cleanup is best-effort — the
+        // credential is already gone, so an alias-file failure is logged, not
+        // reported as a failed removal — but always keyed to THIS region.
+        try {
+          await aliasStore.remove(region, accountId)
+        } catch (error: unknown) {
+          ctx.logger.warn('dsh-connect-workbuddy: account removed, but its local alias could not be cleaned up', error)
+        }
         try {
           await clearRegionAccountSelection(
             hostSettings(),
@@ -6872,6 +7006,7 @@ export function apply(ctx: Context, config: Config): void {
         // disabled region from contributing an error to the log on every start.
         if (!regionEnabled(current(), region)) continue
         void (async () => {
+          const startupEpoch = catalogRefreshEpoch[region] ?? 0
           try {
             const credential = await stacks[region].store.resolve()
             const read = await client.fetchModels(
@@ -6885,7 +7020,10 @@ export function apply(ctx: Context, config: Config): void {
             // answer. Without them a rate limit could leave the picker with
             // one row and nothing to explain it.
             const models = await withBusyLevels(region, rosterOfReadFor(region, read))
-            if (stopped) return
+            // A manual refresh that started while this startup read was in
+            // flight owns the catalog now; a stale startup answer must not
+            // overwrite its newer rates (issue #214 race).
+            if (stopped || (catalogRefreshEpoch[region] ?? 0) !== startupEpoch) return
             const state = regionStateOf(current(), region)
             // The degradation rides with the roster, so the card can say the
             // directory is partial (issue #288) instead of the user reading
@@ -6934,6 +7072,7 @@ export function apply(ctx: Context, config: Config): void {
             // before writing, and awaiting here is what keeps the two writers
             // from landing out of order.
             await regionsFieldHealed
+            if ((catalogRefreshEpoch[region] ?? 0) !== startupEpoch) return
             // The RAW answer, not the derived roster: the repair merges the
             // saved directory over it, so a degraded read heals the directory
             // instead of shrinking it (issue #288).

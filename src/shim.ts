@@ -26,7 +26,7 @@ import { preferredAccountName, workbuddyAccountId } from './auth.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyRefusalReport } from './off-thinking.ts'
 import { usageOfChunk } from './body-report.ts'
-import { recordWorkBuddyCooldown, recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
+import { accountSessionId, recordWorkBuddyCooldown, recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
 import type { WorkBuddyStreamSummary, WorkBuddyUsageCounts } from './body-report.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { DsmlStreamBuffer } from './dsml-recovery.ts'
@@ -224,6 +224,10 @@ export interface WorkBuddyShimOptions {
    * disconnect. Absent means the store's own selection always serves.
    */
   prepareAccount?: (signal?: AbortSignal, modelId?: string) => Promise<void | number>
+  onSessionServed?: (session: string, account: string) => void | Promise<void>
+  /** Explicit session routes return a request-owned credential, never a store override. */
+  sessionRoute?: (id: string, model: string | undefined, signal: AbortSignal) => Promise<
+    { credential: WorkBuddyCredential; confirm(id: string): Promise<void> } | number | null | undefined>
   /** CN only. Absent for legacy pools; a blocked request never enters the failover loop. */
   cascadeGuard?: () => Pick<CascadeGuard, 'check' | 'enter' | 'limit' | 'finish'> | undefined
   cascadeRetryAt?: (modelId: string) => Promise<number | undefined>
@@ -287,7 +291,7 @@ export interface WorkBuddyShimOptions {
    *
    * Fired without awaiting, and never allowed to fail the request.
    */
-  onUpstreamUsage?: (usage: WorkBuddyUsageCounts) => void
+  onUpstreamUsage?: (usage: WorkBuddyUsageCounts, accountId?: string) => void
   /**
    * Called once when a response stream finishes, with counts of reasoning fields
    * observed in the upstream SSE frames (#392). Zero frames means the upstream
@@ -815,6 +819,10 @@ export class RecoveryStream {
     this.sawResidue ||= seen
   }
 
+  /** A partial reply may have visible content, but cannot promote a replacement account. */
+  private broken = false
+  get completed(): boolean { return !this.broken && this.delivered }
+
   /** Drain one upstream body into the client. */
   async consume(body: ReadableStream<Uint8Array> | null): Promise<void> {
     if (body === null) return
@@ -824,6 +832,7 @@ export class RecoveryStream {
         this.push(this.decoder.decode(chunk as Buffer, { stream: true }))
       }
     } catch (error: unknown) {
+      this.broken = true
       // The old pass-through logged the same way and let the response end with
       // a synthesized terminator; that behaviour is preserved by `finish()`.
       //
@@ -2024,7 +2033,14 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     if (hold !== undefined) return writeCascadePause(req, res, { until: await retryAt(hold) })
     // A deadline is a routing decision, not a selection error. Never fall back
     // to the saved credential when every candidate is known to be cooling.
-    const until = await prepareAccount?.(controller.signal, requestModelId).catch(error => {
+    const session = accountSessionId(req.headers[WORKBUDDY_CREDIT_HEADER])
+    const route = session && options.sessionRoute
+      ? await options.sessionRoute(session, requestModelId, controller.signal).catch(() => null)
+      : undefined
+    if (controller.signal.aborted) return
+    if (route === null) return writeOpenAIError(res, 403, 'account_unavailable', 'WorkBuddy session account unavailable; check the account or pool.')
+    if (typeof route === 'number') return writeCascadePause(req, res, { until: route })
+    const until = route ? undefined : await prepareAccount?.(controller.signal, requestModelId).catch(error => {
       logger?.warn('dsh-connect-workbuddy: pool account selection failed', error)
     })
     if (controller.signal.aborted) return
@@ -2032,7 +2048,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
 
     let credential: WorkBuddyCredential
     try {
-      credential = await store.resolve()
+      credential = route?.credential ?? await store.resolve()
     } catch (error: unknown) {
       writeOpenAIError(res, 401, 'not_signed_in', String(error))
       return
@@ -2065,8 +2081,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     // that dies MID-flight (the `body.on('error')` path below) is deliberately
     // not retried — the client already received a partial answer, and
     // replaying it would duplicate output the model may already have acted on.
-    // The first attempt always uses the store's own resolution, so a token
-    // refresh still happens exactly once, before any retry.
+    // Session routing and legacy resolution both use the store refresh pipeline.
     /**
      * The body to send FIRST, which is the perturbed form once this process has
      * proven the gateway demands it, or when the user selected `always`.
@@ -2892,7 +2907,18 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     // upstream headers and never forwards the loopback request headers.
     const creditRequest = req.headers[WORKBUDDY_CREDIT_HEADER]
     const onCredit = creditRequest === undefined ? undefined : (credit: number) => recordWorkBuddyCredit(creditRequest, credit)
-    const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage, onStreamSummary, onCredit, () => controller.signal.aborted)
+    const confirm = async (target: WorkBuddyCredential) => {
+      if (controller.signal.aborted) return
+      const actual = workbuddyAccountId(target)
+      try {
+        if (session) await options.onSessionServed?.(session, actual)
+        await route?.confirm(actual)
+      } catch {
+        logger?.warn('dsh-connect-workbuddy: could not persist session affinity')
+      }
+    }
+    const usage = (counts: WorkBuddyUsageCounts) => onUpstreamUsage?.(counts, workbuddyAccountId(credential))
+    const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage && usage, onStreamSummary, onCredit, () => controller.signal.aborted)
     await writer.consume(result.response.body)
 
     // The one outcome that can only be recognised AFTER the stream: the turn
@@ -2913,6 +2939,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
           writer.discard()
           const retried = new RecoveryStream(res, gate, logger, undefined, undefined, onStreamSummary, onCredit, () => controller.signal.aborted)
           await retried.consume(attempt.response.body)
+          if (retried.completed) await confirm(retryCredential)
           retried.finish()
           reportFailures()
           return
@@ -2931,6 +2958,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       logger?.warn('dsh-connect-workbuddy: markup-only retry did not start; showing the original text')
     }
 
+    if (writer.completed) await confirm(credential)
     writer.finish()
     reportFailures()
   }

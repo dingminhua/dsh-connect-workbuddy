@@ -84,6 +84,7 @@
     "tests/issue430-selection-lost-picker.spec.tsx",
     "tests/ledger-panel-url.spec.tsx",
     "tests/ledger-fetcher-stable.spec.tsx",
-    "tests/issue537-readonly-probe-copy.spec.tsx"
+    "tests/issue537-readonly-probe-copy.spec.tsx",
+    "tests/account-alias-ui.spec.tsx"
   ]
 }

@@ -28,6 +28,8 @@ import { formatSpent } from './credit-format.ts'
 import { lapsingOf } from './credit-lapse.ts'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
 import { createElement as h } from 'react'
+import { AccountChoices } from './SessionAccount.tsx'
+import { accountDisplayLabel, accountDisplayLabels } from './account-labels.ts'
 import type { ErrorInfo, ReactElement, ReactNode } from 'react'
 import {
   nextRegionCnBase,
@@ -2979,6 +2981,20 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    * placeholder says the honest thing instead.
    */
   const nameOf = (value: string): string => value === '' ? t('row.accountUnnamed') : value
+  /** Alias-aware labels for every account this document lists (#541). */
+  const accountLabels = accountDisplayLabels(status.status === 'error' ? [] : status.accounts.map(account => ({
+    id: account.id,
+    accountName: account.accountName,
+    ...account.alias === undefined ? {} : { alias: account.alias },
+    ...account.ordinal === undefined ? {} : { ordinal: account.ordinal },
+  })), t)
+  const accountLabelOf = (id: string | undefined, fallbackName: string | undefined): string =>
+    accountDisplayLabel(accountLabels, id, fallbackName, t)
+  // Alias edits change menu labels in the session-account panel; remount it
+  // when the Host's alias snapshot changes so its cached menu refetches (#541).
+  const accountAliasKey = status.status === 'error'
+    ? ''
+    : status.accounts.map(account => `${account.id}:${account.alias ?? ''}`).join('|')
   /** The saved choice no longer matches a local sign-in (tokens are fine). */
   const selectionLost = status.status === 'signed-out' && status.selectionLost === true
   const selectionLostAccounts = status.status === 'signed-out' ? status.accounts : []
@@ -3031,9 +3047,12 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    */
   const credentialRejected = status.status !== 'error' && status.credentialRejected === true
   const rejectedAccountName = status.status === 'signed-in'
-    ? status.accountName
+    ? accountLabelOf(status.accountId, status.accountName)
     : status.status === 'signed-out'
-      ? nameOf(status.accounts.find(account => account.selected)?.accountName ?? '')
+      ? accountLabelOf(
+          status.accounts.find(account => account.selected)?.id,
+          status.accounts.find(account => account.selected)?.accountName ?? '',
+        )
       : ''
   const recovery = status.status === 'error' ? undefined : status.recovery
   // What this region's ACTIVE account is about to lose, from the rule all three
@@ -3048,7 +3067,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
       <strong>{t('row.credentialRejectedTitle')}</strong>
       <p>{t('row.credentialRejectedIntro', { accountName: nameOf(rejectedAccountName) })}</p>
       {recovery?.usableAccount !== undefined
-        ? <p>{t('row.credentialRejectedSwitch', { accountName: nameOf(recovery.usableAccount.accountName) })}</p>
+        ? <p>{t('row.credentialRejectedSwitch', { accountName: accountLabelOf(recovery.usableAccount.accountId, recovery.usableAccount.accountName) })}</p>
         : recovery?.reloginRequired === true
           ? <p>{t('row.credentialRejectedRelogin')}</p>
           : <p>{t('row.credentialRejectedChoose')}</p>}
@@ -3065,7 +3084,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
           >
             {switchingAccount
               ? t('row.accountsScanning')
-              : t('row.credentialRejectedSwitchAction', { accountName: nameOf(recovery.usableAccount.accountName) })}
+              : t('row.credentialRejectedSwitchAction', { accountName: accountLabelOf(recovery.usableAccount.accountId, recovery.usableAccount.accountName) })}
           </button>}
     </section>
   )
@@ -3099,7 +3118,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
         // without inventing a fallback that could only ever be wrong.
         accounts={status.status === 'error'
           ? []
-          : status.accounts.map(account => ({ id: account.id, accountName: account.accountName }))}
+          : status.accounts.map(account => ({ id: account.id, accountName: accountLabelOf(account.id, account.accountName) }))}
       />
     </>
   )
@@ -4272,7 +4291,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                             <option value="" disabled>{t('row.selectionLostPlaceholder')}</option>
                             {selectionLostAccounts.map(account => (
                               <option key={account.id} value={account.id}>
-                                {nameOf(account.accountName)}
+                                {accountLabelOf(account.id, account.accountName)}
                               </option>
                             ))}
                           </select>
@@ -4321,7 +4340,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       : <p className="dsm-workbuddy-expiry" role="status">
                           <strong>
                             {t('row.creditExpirySoon', {
-                              accountName: nameOf(status.accountName),
+                              accountName: accountLabelOf(status.accountId, status.accountName),
                               count: formatNumber(lapse.amount),
                             })}
                           </strong>
@@ -4384,6 +4403,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                         `onBusyChange`): both write into ONE region slot and the
                         Host merges per-region, so concurrent saves could revert
                         each other. */}
+                    <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
                     <AccountPool
                       t={t}
                       region={activeRegion}
@@ -5080,7 +5100,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                           : null}
                         <div className="dsm-workbuddy-diag-row">
                           <span className="dsm-workbuddy-diag-label">{t('row.diagAccount')}</span>
-                          <span className="dsm-workbuddy-diag-value">{nameOf(status.accountName)}</span>
+                          <span className="dsm-workbuddy-diag-value">{accountLabelOf(status.accountId, status.accountName)}</span>
                         </div>
                         <div className="dsm-workbuddy-diag-row">
                           <span className="dsm-workbuddy-diag-label">{t('row.diagToken')}</span>

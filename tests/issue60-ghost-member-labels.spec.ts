@@ -45,26 +45,35 @@ describe('ghostMembers', () => {
     expect(ghosts).toEqual([{ id: 'gone-1', label: '账号甲', named: true }])
   })
 
-  it('falls back to an id prefix when no name was ever measured', () => {
-    // An honest label beats a blank: the prefix still tells two ghosts apart,
-    // whereas an invented one (a position, an index) would point the user at
-    // the wrong account to remove.
+  it('falls back to the unnamed label, never an internal id prefix (#541)', () => {
+    // A ghost's internal account id must not be rendered in the UI. With no
+    // measured name the caller-supplied unnamed label is used instead.
     const ghosts = ghostMembers(['e44e62b3-1111-2222'], new Set<string>(), {})
-    expect(ghosts[0]?.label).toBe('e44e62b3…')
+    expect(ghosts[0]?.label).toBe('…')
+    expect(ghosts[0]?.label).not.toContain('e44e62b3')
     expect(ghosts[0]?.named).toBe(false)
+    const localized = ghostMembers(['e44e62b3-1111-2222'], new Set<string>(), {}, '未命名账号')
+    expect(localized[0]?.label).toBe('未命名账号')
   })
 
   it('treats an empty measured name as no name', () => {
     // The desktop app records `accountName: ''` for accounts it cannot name,
     // and an empty chip would render as a gap the user cannot read.
     const ghosts = ghostMembers(['abcdefgh-1'], new Set<string>(), { 'abcdefgh-1': '' })
-    expect(ghosts[0]?.label).toBe('abcdefgh…')
+    expect(ghosts[0]?.label).toBe('…')
+    expect(ghosts[0]?.label).not.toContain('abcdefgh')
     expect(ghosts[0]?.named).toBe(false)
   })
 
   it('keeps the saved order so the list does not reshuffle between polls', () => {
     const ghosts = ghostMembers(['b-2', 'a-1'], new Set<string>(), {})
     expect(ghosts.map(ghost => ghost.id)).toEqual(['b-2', 'a-1'])
+  })
+
+  it('numbers multiple nameless ghosts so they remain distinguishable without ids', () => {
+    const ghosts = ghostMembers(['gone-1', 'gone-2', 'gone-3'], new Set<string>(), {}, '未命名账号')
+    expect(ghosts.map(ghost => ghost.label)).toEqual(['未命名账号', '未命名账号 2', '未命名账号 3'])
+    expect(ghosts.map(ghost => ghost.label).join('|')).not.toContain('gone-')
   })
 
   it('returns nothing for a pool whose members all resolve', () => {
