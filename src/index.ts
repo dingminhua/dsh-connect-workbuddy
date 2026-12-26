@@ -927,10 +927,11 @@ export interface Config {
   /**
    * 出站身份档位（`docs/DEVICE-IDENTITY-AUDIT.md` 的 P1）。
    *
-   * `desktop`（默认，2026-12-25 起）只接管国内区的 chat / refresh：对齐官方
-   * WorkBuddy 5.13.2 桌面端的三段式 UA、X-Client-* / x-stainless-* / X-Agent-*
-   * 头族、会话与链路头，不再发盐派生的 X-Machine-ID / X-Session-ID，chat 与
-   * refresh 默认走 www.workbuddy.cn。国际区与其它路径沿用 `balanced`。
+   * `desktop`（实验性 opt-in，默认仍是 `balanced`）只接管国内区的 chat /
+   * refresh：尝试模仿 WorkBuddy 5.13.2 桌面端的三段式 UA、X-Client-* /
+   * x-stainless-* / X-Agent-* 头族、会话与链路头，不再发盐派生的
+   * X-Machine-ID / X-Session-ID；真实设备 token 仅在确有真 token 时附带。
+   * 尚未做真实账号联网复测，不作为默认；国际区与其它路径沿用 `balanced`。
    *
    * `balanced` 让每一条出站请求说同一种话：`X-Product` / `X-IDE-Name` /
    * `X-IDE-Type` 同值 `WorkBuddy`，加 `X-Agent-Purpose`、`X-CodeBuddy-Request`、
@@ -941,11 +942,10 @@ export interface Config {
    * `conservative` 逐字节还原 5.16.0：**连 `X-Product: SaaS` 这个改名前的值也还原**，
    * 因为"回退了但没完全回退"会造出第三个从未上线过的形状，排查时最误导人。
    *
-   * 为什么改成 `desktop` 默认：国内网关在 2026-12 中下旬起对「旧 CLI UA + 5.8.3
-   * IDE 版本 + 派生设备头」的 CN chat 反复出现首条 200、随后整会话被吊销（#477）。
-   * 同期的 WorkBuddy-Switch2api、TraeWorkAssistant、workbuddy2api-panel/hub 等
-   * 实现均已把 CN chat 对齐官方 5.13.x 桌面端形态。留另外两档是为了让"换回来"
-   * 成为一个配置项而不是一次回滚发版。
+   * 为什么保留 `desktop` 为 opt-in：国内网关在 2026-12 中下旬起对「旧 CLI UA +
+   * 5.8.3 IDE 版本 + 派生设备头」的 CN chat 反复出现首条 200、随后整会话被
+   * 吊销（#477）。该档按公开同类实现尝试对齐，但缺少可审计的官方抓包与线上
+   * 对照，因此不默认改变所有用户；`balanced` / `conservative` 保持原字节。
    */
   wireProfile?: 'conservative' | 'balanced' | 'desktop'
   /**
@@ -1642,8 +1642,8 @@ export const Config: z<Config> = z.object({
   ) as unknown as z<boolean>,
   wireProfile: asVolatile(
     z.union([z.const('conservative'), z.const('balanced'), z.const('desktop')])
-      .default('desktop')
-      .description('Outbound identity profile. "desktop" (default) mirrors the official WorkBuddy 5.13.2 desktop client on CN chat and token refresh (three-part UA, X-Client-* / x-stainless-* / X-Agent-* headers, www.workbuddy.cn, no salt-derived X-Machine-ID/X-Session-ID); other routes and the global region keep the "balanced" shape. "balanced" keeps the previous P1 headers byte-for-byte (WorkBuddy product/IDE/agent headers, X-CodeBuddy-Request, Accept-Language, X-Root-Request-ID, and a per-account X-Machine-ID/X-Session-ID pair). "conservative" restores the 5.16.0 bytes exactly, including X-Product: SaaS.'),
+      .default('balanced')
+      .description('Outbound identity profile. "balanced" (default) keeps the previous P1 headers byte-for-byte. "desktop" is an experimental opt-in that tries to mirror the WorkBuddy 5.13.2 desktop client on CN chat/refresh (three-part UA, X-Client-* / x-stainless-* / X-Agent-* headers, www.workbuddy.cn, no salt-derived X-Machine-ID/X-Session-ID); other routes and the global region keep the balanced shape. "conservative" restores the 5.16.0 bytes exactly, including X-Product: SaaS.'),
   ) as unknown as z<'conservative' | 'balanced' | 'desktop'>,
   /**
    * How often the card re-reads the usage document.

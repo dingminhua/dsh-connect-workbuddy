@@ -5,14 +5,12 @@ import type { WorkBuddyCredential } from '../src/auth.ts'
 import type { TuringTokenSource } from '../src/turing-sdk.ts'
 
 /**
- * `desktop` wire profile (default since 2026-12-25, issue #477).
+ * `desktop` wire profile (experimental opt-in, issue #477).
  *
- * CN chat / token refresh must look like the official WorkBuddy 5.13.2 desktop
- * client instead of the older CLI-shaped `balanced` request. These tests pin
- * the shape against the captured header families used by the sibling
- * implementations (WorkBuddy-Switch2api, TraeWorkAssistant,
- * workbuddy2api-panel/hub). They use a stubbed `fetch` only — no real network,
- * no real credential.
+ * These tests pin the shape against the header families used by the sibling
+ * implementations; they use a stubbed `fetch` only — no real network, no real
+ * credential. The default remains `balanced`; callers opt in with
+ * `wireProfile: 'desktop'`.
  */
 
 const SALT = 'a'.repeat(64)
@@ -52,7 +50,7 @@ async function captureChat(
     captured = { url, init }
     return new Response('data: [DONE]\n\n', { status: 200 })
   })
-  const client = new WorkBuddyUpstreamClient(undefined, identity, options as never)
+  const client = new WorkBuddyUpstreamClient(undefined, { profile: 'desktop', ...identity }, options as never)
   await client.chatStream(cred, '{}')
   if (captured === undefined) throw new Error('chatStream sent no request')
   return captured
@@ -64,8 +62,8 @@ afterEach(() => {
 })
 
 describe('default profile', () => {
-  it('is desktop', () => {
-    expect(DEFAULT_WIRE_PROFILE).toBe('desktop')
+  it('remains balanced to avoid changing all users without live evidence', () => {
+    expect(DEFAULT_WIRE_PROFILE).toBe('balanced')
   })
 
   it('pins the CN desktop version pair the headers claim', () => {
@@ -239,7 +237,7 @@ describe('CN desktop refresh shape', () => {
       captured = { url, init }
       return new Response(JSON.stringify({ code: 0, data: { accessToken: 'next-access-token' } }), { status: 200 })
     })
-    await new WorkBuddyUpstreamClient(undefined, identity, options as never).refreshToken(cred)
+    await new WorkBuddyUpstreamClient(undefined, { profile: 'desktop', ...identity }, options as never).refreshToken(cred)
     if (captured === undefined) throw new Error('refreshToken sent no request')
     return captured
   }
@@ -270,7 +268,7 @@ describe('CN desktop refresh shape', () => {
 
 describe('fallback profiles and the global region are unchanged', () => {
   it('global chat keeps the balanced shape under the default profile', async () => {
-    const { url, init } = await captureChat({ privateData: 'false', deviceSalt: SALT }, {}, personal({ domain: 'www.workbuddy.ai', uid: 'u-1' }))
+    const { url, init } = await captureChat({ profile: 'balanced', privateData: 'false', deviceSalt: SALT }, {}, personal({ domain: 'www.workbuddy.ai', uid: 'u-1' }))
     expect(url).toBe('https://www.workbuddy.ai/v2/chat/completions')
     const h = init.headers
     expect(h['User-Agent']).toBe('CLI/2.63.2 CodeBuddy/2.63.2')
@@ -321,17 +319,42 @@ describe('fallback profiles and the global region are unchanged', () => {
     }
   })
 
-  it('an explicit CN gateway override still wins for desktop chat and refresh', async () => {
+  it('an explicit CN gateway override keeps X-Domain consistent with the resolved host', async () => {
     const base = (): string => 'https://wb.tencentbuddy.com'
     const chat = await captureChat({ privateData: 'false' }, { cnBase: base })
     expect(chat.url).toBe('https://wb.tencentbuddy.com/v2/chat/completions')
-    expect(chat.init.headers['X-Domain']).toBe('www.workbuddy.cn')
+    expect(chat.init.headers['X-Domain']).toBe('wb.tencentbuddy.com')
     let refreshUrl = ''
-    vi.stubGlobal('fetch', async (url: string) => {
+    let refreshDomain = ''
+    vi.stubGlobal('fetch', async (url: string, init: Captured['init']) => {
       refreshUrl = url
+      refreshDomain = init.headers['X-Domain'] ?? ''
       return new Response(JSON.stringify({ code: 0, data: { accessToken: 'next' } }), { status: 200 })
     })
-    await new WorkBuddyUpstreamClient(undefined, {}, { cnBase: base }).refreshToken(credential())
+    await new WorkBuddyUpstreamClient(undefined, { profile: 'desktop' }, { cnBase: base }).refreshToken(credential())
     expect(refreshUrl).toBe('https://wb.tencentbuddy.com/v2/plugin/auth/token/refresh')
+    expect(refreshDomain).toBe('wb.tencentbuddy.com')
+  })
+
+  it('desktop opt-in still resolves the device salt on global paths (#524 review)', async () => {
+    // No salt injected: resolveWireIdentity must still call ensureDeviceSalt
+    // for desktop, otherwise global chat loses X-Machine-ID/X-Session-ID.
+    const { init } = await captureChat({ profile: 'desktop', privateData: 'false' }, {}, personal({ domain: 'www.workbuddy.ai', uid: 'u-1' }))
+    expect(init.headers['X-Machine-ID']).toMatch(/^[0-9a-f]{36}$/)
+    expect(init.headers['X-Session-ID']).toMatch(/^[0-9a-f]{36}$/)
+    expect(init.headers['User-Agent']).toBe('CLI/2.63.2 CodeBuddy/2.63.2')
+  })
+
+  it('probeChat stays on the balanced shape and legacy CN host even with desktop opt-in', async () => {
+    let captured: Captured | undefined
+    vi.stubGlobal('fetch', async (url: string, init: Captured['init']) => {
+      captured = { url, init }
+      return new Response('data: [DONE]\n\n', { status: 200 })
+    })
+    await new WorkBuddyUpstreamClient(undefined, { profile: 'desktop', privateData: 'false' })
+      .probeChat(credential(), '{}')
+    expect(captured?.url).toBe('https://copilot.tencent.com/v2/chat/completions')
+    expect(captured?.init.headers['User-Agent']).toBe('CLI/2.63.2 CodeBuddy/2.63.2')
+    expect(captured?.init.headers['X-Client-Version']).toBeUndefined()
   })
 })

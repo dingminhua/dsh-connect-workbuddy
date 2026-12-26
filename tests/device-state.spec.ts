@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+﻿import { describe, expect, it } from 'vitest'
 import { describeDeviceState } from '../src/device-state.ts'
 import type { DeviceSaltReadout } from '../src/device-salt.ts'
 import type { DeviceTokenReadout } from '../src/device-token.ts'
@@ -35,13 +35,12 @@ function credentialOf(uid: string): WorkBuddyCredential {
 }
 
 describe('describeDeviceState — what is on the wire', () => {
-  it('reports no device header in the default desktop tier — the derived pair is balanced-only', () => {
-    // 2026-12-25: the default wire profile is `desktop`. Its CN chat sends NO
-    // X-Machine-ID / X-Session-ID (the official desktop never sends those header
-    // names); the salt-derived pair is only used by the `balanced` fallback
-    // profile. This report renders the DEFAULT tier, so the honest answer is [].
+  it('reports the derived pair once a salt exists (P1)', () => {
+    // Before P1 this was an empty array: the plugin attached no device identity
+    // at all. It is computed by running the real header builders, so it flips
+    // with the code rather than with a written-down expectation.
     const report = describeDeviceState([credentialOf('u-1')], saltOk())
-    expect(report.onWire).toEqual([])
+    expect(report.onWire).toEqual(['X-Machine-ID', 'X-Session-ID'])
   })
 
   it('reports nothing when the salt is absent or unreadable', () => {
@@ -180,10 +179,8 @@ describe('describeDeviceState — the real tier (P3)', () => {
       // ……但实际发的是虚拟值，且报告把这件事写出来。
       expect(report.tierSent).toBe('virtual')
       expect(report.fallbackToVirtual).toBe(true)
-      // Default `desktop` profile: falling back to the virtual tier attaches
-      // nothing on CN chat (no derived pair). `balanced` would attach the pair.
-      expect(report.onWire).toEqual([])
-      // 派生块仍会给出：它回答的是"派生档会给每个账号算什么"，与是否上线无关。
+      expect(report.onWire).toEqual(['X-Machine-ID', 'X-Session-ID'])
+      // 派生块必须出现：那一档实际发的是派生对。
       expect(report.derived?.accounts).toBe(1)
     })
 
@@ -212,8 +209,7 @@ describe('describeDeviceState — the real tier (P3)', () => {
       })
       expect(report.tierSent).toBeUndefined()
       expect(report.fallbackToVirtual).toBeUndefined()
-      // Default `desktop` profile: the virtual tier sends no device header.
-      expect(report.onWire).toEqual([])
+      expect(report.onWire).toEqual(['X-Machine-ID', 'X-Session-ID'])
     })
   })
 })

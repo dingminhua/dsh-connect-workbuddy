@@ -1,6 +1,6 @@
 # CN 出站形态：`desktop` 档（issue #477）
 
-> 2026-12-25。本文说明为什么把默认出站身份档位从 `balanced` 改为 `desktop`、改了哪些字节、哪些没改、以及证据边界。
+> 2026-12-25（复核后更新）。本文说明实验性 opt-in 档位 `wireProfile: 'desktop'` 改了哪些字节、哪些没改、以及证据边界。默认仍是 `balanced`，未做真实账号联网复测前不默认改变所有用户。
 
 ## 1. 现象与已有结论
 
@@ -8,7 +8,7 @@
 - 维护者 2026-12-24 的结论：证据把触发源收窄到「桥用 desktop 凭据发出的真实 chat 请求」，而不是 probe / 签到 / 成长 / 插件 refresh；5.43.1 的只读门禁（PR #493）只覆盖了诊断与写操作，普通 chat 仍走桌面共享会话。
 - 同一批现场还暴露出出站字段差异：chat 的 UA 与归属头版本/身份不一致；虚拟设备档发的是盐派生的 `X-Machine-ID` / `X-Session-ID`，而官方桌面端从不发这两个头名；真实设备档（真 `X-Device-Token`）能多撑几轮。
 
-## 2. 改了什么（默认 `wireProfile: 'desktop'`）
+## 2. 改了什么（opt-in `wireProfile: 'desktop'`，默认仍是 `balanced`）
 
 `desktop` 只接管 **CN 区的 chat 与 token refresh**；国际区、billing、目录、生图/视频、以及显式选择的 `balanced` / `conservative` 档保持原字节。
 
@@ -76,7 +76,10 @@ wireProfile: conservative  # 回到 5.16.0 字节
 
 ## 5. 证据边界（必须如实告知）
 
-- 以上是**出站形态对齐 + 离线单测**，不是线上有效性证明。本 PR 没有用任何真实账号做联网复测；上游风控策略可能随时变化，也不能排除吊销还叠加了账号、IP、TLS 指纹、调用节奏等因素。
+- 以上是**参考公开同类实现的形态实验 + 离线单测**，**不是官方抓包逐字节复刻，也不是线上有效性证明**。本 PR 没有用任何真实账号做联网复测；上游风控策略可能随时变化，也不能排除吊销还叠加了账号、IP、TLS 指纹、调用节奏等因素。
+- 仍保留本插件自己的 `X-Requested-With`、`X-CodeBuddy-Request`、`acp-connection-id` 与 4 成员 `baggage`；仓库外同版本抓包记录这三者已不发且 baggage 为 8 成员，因此不宣称「完整对齐官方 5.13.2」。
+- `probeChat` 与诊断路径不进入 desktop 档（仍走 balanced + 旧 CN 主机），避免扩大触发面；显式 `cnBase` 覆盖时 `X-Domain` 跟随解析后的实际主机，不再硬编码 `www.workbuddy.cn`。
+- `resolveWireIdentity` 对 desktop 仍解析设备盐，保证国际区/其它 balanced 路径的 `X-Machine-ID` / `X-Session-ID` 不回退丢失。
 - **未改**：TLS / HTTP2 指纹（仍是 Node 原生 undici）、请求体字段（`cache_retention`、`extra_vars` 等未补）、图片/视频/目录/billing 路径、账号归属与共享会话策略。
 - 只要插件仍用 `owner=desktop` 的凭据发 chat，就仍然共用桌面端会话；最稳妥的规避仍是改用插件独立 OAuth（`owner=plugin`）并避免与桌面端共用同一账号（见 #477 的正对照）。
 - 若线上复测发现新的失败形态，先把 `wireProfile` 切回 `balanced` 对照，并保留脱敏时间线。

@@ -64,8 +64,8 @@ describe('describeRequestHeaderNames', () => {
   it('reports the device pair only when the salt is actually available (balanced tier)', () => {
     // The pair is derived FROM the salt; without one there is nothing to send,
     // and reporting it anyway would make `doctor` claim an identity the request
-    // never carried. The default `desktop` tier does not send the pair at all —
-    // see cn-desktop-wire.spec.ts — so this pins the balanced tier explicitly.
+    // never carried. The opt-in `desktop` tier does not send the pair at all —
+    // see cn-desktop-wire.spec.ts — so this pins the default balanced tier.
     expect(describeRequestHeaderNames('chat', credential, { profile: 'balanced' })).not.toContain('X-Machine-ID')
     const withSalt = describeRequestHeaderNames('chat', credential, { profile: 'balanced', deviceSalt: SALT })
     expect(withSalt).toContain('X-Machine-ID')
@@ -84,7 +84,7 @@ describe('describeRequestHeaderNames', () => {
     // balanced 的 refresh 不参与身份统一，永远不带；desktop 档有真 token 时会带。
     expect(describeRequestHeaderNames('refresh', credential, { profile: 'balanced', deviceSalt: SALT, deviceToken: 'v3:abc' }))
       .not.toContain('X-Device-Token')
-    expect(describeRequestHeaderNames('refresh', credential, { deviceSalt: SALT, deviceToken: 'v3:abc' }))
+    expect(describeRequestHeaderNames('refresh', credential, { profile: 'desktop', deviceSalt: SALT, deviceToken: 'v3:abc' }))
       .toContain('X-Device-Token')
   })
 
@@ -137,10 +137,9 @@ describe('describeRequestHeaderNames', () => {
     expect(names).not.toContain('Authorization')
   })
 
-  it('desktop refresh carries both the old access token and the refresh token', () => {
-    // Official 5.13.x refresh sends Authorization + X-Refresh-Token together;
-    // the desktop tier mirrors that captured shape (see cn-desktop-wire.spec.ts).
-    const names = describeRequestHeaderNames('refresh', credential)
+  it('opt-in desktop refresh carries both the old access token and the refresh token', () => {
+    // Experimental desktop refresh sends Authorization + X-Refresh-Token together.
+    const names = describeRequestHeaderNames('refresh', credential, { profile: 'desktop' })
     expect(names).toContain('X-Refresh-Token')
     expect(names).toContain('Authorization')
     expect(names).toContain('X-Client-Version')

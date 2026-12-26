@@ -2511,10 +2511,11 @@ export type WorkBuddyWireProfile = 'conservative' | 'balanced' | 'desktop'
 /**
  * 没有显式配置时用的档位。
  *
- * `desktop`：国内区 chat / refresh 对齐官方桌面端，国际区与其它路径沿用
- * `balanced`。`balanced` / `conservative` 保留为回退档，字节不变。
+ * `desktop`：实验性 opt-in 档，在国内区尝试把 chat / refresh 对齐 5.13.2
+ * 桌面端形态；未做真实账号联网复测，不作为默认。`balanced` 仍是默认档，
+ * `conservative` 为 5.16.0 逐字节回退档。
  */
-export const DEFAULT_WIRE_PROFILE: WorkBuddyWireProfile = 'desktop'
+export const DEFAULT_WIRE_PROFILE: WorkBuddyWireProfile = 'balanced'
 
 /**
  * How the plugin should identify itself where the upstream only RECORDS the
@@ -2745,7 +2746,7 @@ function deviceHeaders(
  *     会因为 `deviceSalt === undefined` 整对不发。**绝不现场造一个临时盐**。
  */
 async function resolveWireIdentity(identity: WorkBuddyWireIdentity): Promise<WorkBuddyWireIdentity> {
-  if (profileOf(identity) !== 'balanced') return identity
+  if (!usesP1Identity(identity)) return identity
   if (identity.deviceSalt !== undefined && identity.deviceSalt !== '') return identity
   const readout = await ensureDeviceSalt()
   if (readout.state !== 'ok') return identity
@@ -2855,10 +2856,16 @@ function desktopConversationHeaders(stableConversationId?: string): Record<strin
  * header names). A real X-Device-Token is attached only when the configured
  * device source actually produced one — never derived or fabricated here.
  */
+/** Hostname of a base URL, used to keep X-Domain consistent with cnBase overrides. */
+function hostOfBase(base: string): string {
+  try { return new URL(base).hostname } catch { return 'www.workbuddy.cn' }
+}
+
 function desktopChatHeaders(
   credential: WorkBuddyCredential,
   identity: WorkBuddyWireIdentity,
   stableConversationId?: string,
+  chatDomain = 'www.workbuddy.cn',
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'Accept': 'application/json',
@@ -2893,9 +2900,9 @@ function desktopChatHeaders(
     headers['X-Enterprise-Id'] = credential.enterpriseId
     headers['X-Tenant-Id'] = credential.enterpriseId
   }
-  // The desktop talks to its own host; X-Domain must agree with that host, not
-  // with whatever domain the OAuth record happened to be issued under.
-  headers['X-Domain'] = 'www.workbuddy.cn'
+  // The desktop talks to its own host; X-Domain must agree with the ACTUAL
+  // resolved host (including an explicit cnBase override), not a hardcoded brand.
+  headers['X-Domain'] = chatDomain
   const deviceToken = identity.deviceTier === 'real'
     ? identity.deviceReal
     : identity.deviceToken
@@ -2913,7 +2920,11 @@ function desktopChatHeaders(
  * renderer, not to this RPC hop). A real device token is attached when one is
  * available; nothing is derived.
  */
-function desktopRefreshHeaders(credential: WorkBuddyCredential, identity: WorkBuddyWireIdentity): Record<string, string> {
+function desktopRefreshHeaders(
+  credential: WorkBuddyCredential,
+  identity: WorkBuddyWireIdentity,
+  refreshDomain = 'www.workbuddy.cn',
+): Record<string, string> {
   const headers: Record<string, string> = {
     'Accept': 'application/json, text/plain, */*',
     'Content-Type': 'application/json',
@@ -2925,7 +2936,7 @@ function desktopRefreshHeaders(credential: WorkBuddyCredential, identity: WorkBu
     'X-Client-Version': CN_DESKTOP_APP_VERSION,
     'X-Client-Platform': 'windows',
     'X-Client-Product': 'WorkBuddy',
-    'X-Domain': 'www.workbuddy.cn',
+    'X-Domain': refreshDomain,
   }
   if (credential.accessToken !== '') headers['Authorization'] = `Bearer ${credential.accessToken}`
   if (credential.uid !== '') headers['X-User-Id'] = credential.uid
@@ -2945,9 +2956,10 @@ function chatHeaders(
   credential: WorkBuddyCredential,
   identity: WorkBuddyWireIdentity = {},
   stableConversationId?: string,
+  cnBase = '',
 ): Record<string, string> {
   if (isCnDesktopWire(credential, identity)) {
-    return desktopChatHeaders(credential, identity, stableConversationId)
+    return desktopChatHeaders(credential, identity, stableConversationId, hostOfBase(chatBase(credential, cnBase, true)))
   }
   const headers: Record<string, string> = {
     ...commonHeaders(credential, identity),
@@ -2972,8 +2984,14 @@ function chatHeaders(
  * 的 CN 凭证改走 {@link desktopRefreshHeaders}（官方 5.13.x 形态）。签名里带上
  * `identity` 正是为了让 refresh 也能感知档位；其余档位忽略它。
  */
-function refreshHeaders(credential: WorkBuddyCredential, identity: WorkBuddyWireIdentity = {}): Record<string, string> {
-  if (isCnDesktopWire(credential, identity)) return desktopRefreshHeaders(credential, identity)
+function refreshHeaders(
+  credential: WorkBuddyCredential,
+  identity: WorkBuddyWireIdentity = {},
+  cnBase = '',
+): Record<string, string> {
+  if (isCnDesktopWire(credential, identity)) {
+    return desktopRefreshHeaders(credential, identity, hostOfBase(chatBase(credential, cnBase, true)))
+  }
   const headers: Record<string, string> = {
     ...legacyCommonHeaders(credential),
     'X-Refresh-Token': credential.refreshToken,
@@ -6571,7 +6589,7 @@ export class WorkBuddyUpstreamClient {
           ? deriveStableConversationId(bodyJson)
           : undefined
       const headers = {
-        ...chatHeaders(credential, identity, stableId),
+        ...chatHeaders(credential, identity, stableId, this.cnBaseOf()),
         'Authorization': `Bearer ${credential.accessToken}`,
       }
       if (signal?.aborted === true) {
@@ -6657,9 +6675,14 @@ export class WorkBuddyUpstreamClient {
     bodyJson: string,
     signal?: AbortSignal,
   ): Promise<WorkBuddyProbeAnswer> {
-    const identity = await this.wireIdentity(credential)
+    // Probe is diagnostic only: it stays on the balanced shape and legacy CN
+    // host even when the user opts into the desktop wire profile (#524 review).
+    const probeIdentity: WorkBuddyWireIdentity = {
+      ...(await this.wireIdentity(credential)),
+      profile: 'balanced',
+    }
     const headers = {
-      ...chatHeaders(credential, identity),
+      ...chatHeaders(credential, probeIdentity),
       'Authorization': `Bearer ${credential.accessToken}`,
     }
     // 调用方在准备阶段就挂断了：一次都不发。真发出去也只是带着已 abort 的
@@ -6673,7 +6696,7 @@ export class WorkBuddyUpstreamClient {
       ceiling.abort(new Error(`no response within ${PROBE_TIMEOUT_MS}ms`))
     }, PROBE_TIMEOUT_MS)
     try {
-      response = await fetch(`${chatBase(credential, this.cnBaseOf(), isCnDesktopWire(credential, identity))}/v2/chat/completions`, {
+      response = await fetch(`${chatBase(credential, this.cnBaseOf())}/v2/chat/completions`, {
         method: 'POST',
         headers,
         body: bodyJson,
@@ -6701,7 +6724,7 @@ export class WorkBuddyUpstreamClient {
     const desktop = isCnDesktopWire(credential, identity)
     const response = await fetch(`${chatBase(credential, this.cnBaseOf(), desktop)}/v2/plugin/auth/token/refresh`, {
       method: 'POST',
-      headers: refreshHeaders(credential, identity),
+      headers: refreshHeaders(credential, identity, this.cnBaseOf()),
       // The official 5.13.x desktop sends a two-byte JSON object, not a zero-length
       // body. Only the desktop profile adopts that shape; the fallback profiles
       // keep their legacy zero-length request byte-for-byte.
