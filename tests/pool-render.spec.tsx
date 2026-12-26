@@ -1763,6 +1763,7 @@ describe('cat travel UI (issue #463)', () => {
     const boxes = Array.from(growth?.querySelectorAll<HTMLInputElement>('input[type=checkbox]') ?? [])
     expect(boxes.length, 'two shared growth switches plus the CN travel switch').toBe(3)
     const travelBox = boxes[2]!
+    expect(travelBox.getAttribute('aria-label')).toBe('row.poolGrowthTravel')
     expect(travelBox.checked, 'travel is opt-in and starts OFF').toBe(false)
     await m.click(travelBox)
     expect(travelBox.checked).toBe(true)
