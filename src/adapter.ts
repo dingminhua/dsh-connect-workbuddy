@@ -1758,8 +1758,8 @@ class EffortNormalizingAdapter extends PiAiAdapter {
     // Old pi-ai loses 429 response headers. Even a CN call without a turn footer
     // needs the local request ID for its cooldown, but must not gain usage fields.
     const accountUsage = options.sessionId !== undefined && options.purpose === undefined
-    if (!accountUsage && options.provider !== WORKBUDDY_PROVIDER) return stream(pinned)
-    return captureWorkBuddyCredits(() => stream(pinned), accountUsage)
+    if (!options.sessionId && options.provider !== WORKBUDDY_PROVIDER) return stream(pinned)
+    return captureWorkBuddyCredits(() => stream(pinned), accountUsage, options.sessionId)
   }
 
   /**

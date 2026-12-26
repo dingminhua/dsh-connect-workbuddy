@@ -28,6 +28,7 @@ import { formatSpent } from './credit-format.ts'
 import { lapsingOf } from './credit-lapse.ts'
 import { Component, useCallback, useEffect, useRef, useState } from 'react'
 import { createElement as h } from 'react'
+import { AccountChoices } from './SessionAccount.tsx'
 import type { ErrorInfo, ReactElement, ReactNode } from 'react'
 import {
   nextRegionCnBase,
@@ -4384,6 +4385,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                         `onBusyChange`): both write into ONE region slot and the
                         Host merges per-region, so concurrent saves could revert
                         each other. */}
+                    <AccountChoices key={activeRegion} region={activeRegion} t={t} />
                     <AccountPool
                       t={t}
                       region={activeRegion}

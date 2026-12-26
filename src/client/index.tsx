@@ -36,6 +36,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 // side-effect imports; whichever the host ships supplies the augmentation.
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { WorkBuddyCard } from './WorkBuddyCard.tsx'
+import { AccountMenu } from './SessionAccount.tsx'
 import { WorkBuddyTurnCredits } from './WorkBuddyTurnCredits.tsx'
 import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
 import { ComposerCreditsGate } from './ComposerCreditsGate.tsx'
@@ -954,6 +955,16 @@ export function apply(ctx: WorkBuddyClientContext): void {
     const registerAllSlots = (): Array<() => void> => [
       registerTurnCredits(),
       registerSettingsSection(),
+      (() => {
+        try {
+          return ctx.slots.inject('conversation.input.model.options' as never, () => (ctx.slots as unknown as {
+            register(options: object, component: unknown): () => void
+          }).register({
+            name: 'conversation.input.model.options', id: 'workbuddy-session-account', order: 8,
+            inject: (session: string) => ({ session, t }),
+          }, AccountMenu))
+        } catch { return undefined } // Older picker hosts do not expose the list.
+      })(),
       registerComposerCredits(),
       registerStatsCredits(),
       registerCliLive(),
