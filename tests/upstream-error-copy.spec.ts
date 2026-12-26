@@ -576,14 +576,33 @@ describe('issue #519: local conservative-token refusal owns its full wording', (
     expect(message).not.toContain('workbuddy 上游失败')
     expect(message).not.toContain('该请求被上游按参数拒绝')
     expect(message).not.toContain('prompt is too long')
+    // No account switch or retry can change this request's local size verdict.
+    expect(message).not.toContain('换账号')
+    expect(message).not.toContain('重试')
+    expect(message).toContain('宿主不会自动折叠历史')
   })
 
-  it('reads the exact code from spaced JSON, nested error, and quoted variants, without swallowing _bytes', () => {
-    expect(isLocalContextPricedRefusal(BILI_TOKEN_PRICED)).toBe(true)
-    expect(isLocalContextPricedRefusal('{"error": {"code": "bili_gate_oversize_refusal_unattributed"}}')).toBe(true)
-    expect(isLocalContextPricedRefusal("{'code': 'bili_gate_oversize_refusal_unattributed'}")).toBe(true)
-    expect(isLocalContextPricedRefusal('{"code":"bili_gate_oversize_refusal_unattributed_bytes"}')).toBe(false)
-    expect(isLocalContextPricedRefusal('request body limit exceeded: token count is too high')).toBe(false)
+  it.each([
+    ['pretty JSON', BILI_TOKEN_PRICED],
+    ['compact JSON', '{"error":{"code":"bili_gate_oversize_refusal_unattributed"}}'],
+    ['spaced JSON', '{"error": { "code" : "bili_gate_oversize_refusal_unattributed" }}'],
+    ['single-quoted JSON-like text', "{'code': 'bili_gate_oversize_refusal_unattributed'}"],
+  ])('reads the exact code from %s', (_name, body) => {
+    expect(isLocalContextPricedRefusal(body)).toBe(true)
+  })
+
+  it.each([
+    ['the byte-refusal sibling code', '{"code":"bili_gate_oversize_refusal_unattributed_bytes"}'],
+    ['an unrelated root field', '{"metadata":{"code":"bili_gate_oversize_refusal_unattributed"}}'],
+    ['an unrelated nested field', '{"error":{"metadata":{"code":"bili_gate_oversize_refusal_unattributed"}}}'],
+    ['a different error code', '{"error":{"code":"some_other_refusal"}}'],
+    ['generic token wording', 'request body limit exceeded: token count is too high'],
+  ])('does not match %s', (_name, body) => {
+    expect(isLocalContextPricedRefusal(body)).toBe(false)
+  })
+
+  it('does not widen the byte matcher into conservative token wording', () => {
     expect(isLocalBodyOversizeRefusal(BILI_TOKEN_PRICED)).toBe(false)
+    expect(isLocalBodyOversizeRefusal('request body limit exceeded: token count is too high')).toBe(false)
   })
 })

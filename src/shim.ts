@@ -2789,7 +2789,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       const oversizeAdvice = localOversize
         ? '。请求未到达 WorkBuddy；可把 `imageRequestBudgetMiB` 设为 5 后重试，或新开会话继续'
         : localContextPriced
-          ? '请求未到达 WorkBuddy；请压缩或精简历史正文、修正宿主声明的模型窗口后重启，或新开会话继续（调整 `imageRequestBudgetMiB` 对本类拒绝无效）。pi-ai 的 isContextOverflow 尚不识别本错误码，宿主不会自动折叠历史'
+          ? '请求未到达 WorkBuddy；请压缩或精简历史正文、修正宿主声明的模型窗口后重启，或新开会话继续（调整 `imageRequestBudgetMiB` 对本类拒绝无效）。pi-ai 当前不把这类 priced-over 文案识别为上下文溢出，宿主不会自动折叠历史'
           : ''
       // The local conservative-token refusal owns its FULL wording: no
       // "workbuddy 上游失败：" wrapper, no generic client parameter advice, and

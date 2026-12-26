@@ -1492,9 +1492,10 @@ export const BODY_OVERSIZE_MARKER = 'prompt is too long (request body exceeded t
  * already recovers from on its own; treating them here would make two
  * authorities compete over the same failure. For the same reason a refusal
  * that has moved to TOKEN wording ("priced over the model's context window")
- * is left to `isContextOverflow` even if a local gateway emitted it — widening
- * this matcher into token territory would claim a failure that is not about
- * BYTES any more.
+ * is left untouched by this byte matcher, even if a local gateway emitted it —
+ * widening this matcher into token territory would claim a failure that is not
+ * about BYTES any more. This says nothing about host rescue: the current pi-ai
+ * `isContextOverflow` returns false for that priced-over wording.
  */
 export function isBodyOversizeRefusal(text: string): boolean {
   if (text === '') return false
@@ -1530,11 +1531,12 @@ export function isBodyOversizeRefusal(text: string): boolean {
 /**
  * A local billion-context refusal priced by CONSERVATIVE TEXT TOKENS, not by
  * bytes (issue #519). Keyed on the exact gateway error code so we do NOT widen
- * the byte matcher into generic token-overflow territory — the host still owns
- * `isContextOverflow` for token wording. The code means the local gateway
- * refused before calling WorkBuddy, so the user needs local actions (trim /
- * compress history, fix the host's declared window, or start a fresh session),
- * not an account swap or `imageRequestBudgetMiB`.
+ * the byte matcher into generic token-overflow territory. The code means the
+ * local gateway refused before calling WorkBuddy, so the user needs local
+ * actions (trim / compress history, fix the host's declared window, or start a
+ * fresh session), not an account swap or `imageRequestBudgetMiB`. This is a
+ * copy-only branch: current pi-ai `isContextOverflow` returns false for the
+ * priced-over wording, so there is no host-side compaction rescue.
  */
 export function isLocalContextPricedRefusal(text: string): boolean {
   const code = 'bili_gate_oversize_refusal_unattributed'
@@ -1548,7 +1550,9 @@ export function isLocalContextPricedRefusal(text: string): boolean {
   }
   try {
     const parsed: unknown = JSON.parse(text)
-    if (nestedCode(parsed) === code) return true
+    // Valid JSON is authoritative: an unrelated object that merely contains
+    // this code must not be rescued by the embedded-fragment fallback below.
+    return nestedCode(parsed) === code
   } catch {
     // Not strict JSON (e.g. a raw text wrapper around a JSON fragment): fall
     // through to the quoted code reader below.
