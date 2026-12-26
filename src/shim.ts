@@ -2725,8 +2725,13 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       // so the advice must not imply an account problem at all: the same request
       // is refused by every account, and the fix is in the request or the model.
       // The pool sentence is emitted only when a search really produced a verdict.
-      const advice = refusedTier !== undefined
-        ? '这不是账号或网络问题：该模型实测拒绝「off」推理档位，请到模型卡片里取消该行的「可关闭思考」勾选后重试'
+      const advice = localContextPriced
+        // This is a LOCAL gateway refusal, not a WorkBuddy parameter rejection.
+        // Skipping the generic client advice prevents the final message from
+        // claiming "该请求被上游按参数拒绝" while the headline says "不是 WorkBuddy 上游错误".
+        ? ''
+        : refusedTier !== undefined
+          ? '这不是账号或网络问题：该模型实测拒绝「off」推理档位，请到模型卡片里取消该行的「可关闭思考」勾选后重试'
         : toolSchemaRefused
           // The upstream's own tips ("请新建任务，或换个模型") are REPLACED for
           // this family: they send the reader to two remedies that cannot work,
@@ -2784,9 +2789,14 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       const oversizeAdvice = localOversize
         ? '。请求未到达 WorkBuddy；可把 `imageRequestBudgetMiB` 设为 5 后重试，或新开会话继续'
         : localContextPriced
-          ? '。请求未到达 WorkBuddy；请压缩或精简历史正文、修正宿主声明的模型窗口后重启，或新开会话继续（调整 `imageRequestBudgetMiB` 对本类拒绝无效）'
+          ? '请求未到达 WorkBuddy；请压缩或精简历史正文、修正宿主声明的模型窗口后重启，或新开会话继续（调整 `imageRequestBudgetMiB` 对本类拒绝无效）。pi-ai 的 isContextOverflow 尚不识别本错误码，宿主不会自动折叠历史'
           : ''
-      const body = `${overflow}${advice === '' ? receipt : `${receipt.replace(/[。.]$/u, '')}。${advice}`}${oversizeAdvice}`
+      // The local conservative-token refusal owns its FULL wording: no
+      // "workbuddy 上游失败：" wrapper, no generic client parameter advice, and
+      // no false promise of host-side compaction rescue.
+      const body = localContextPriced
+        ? oversizeAdvice
+        : `${overflow}${advice === '' ? receipt : `${receipt.replace(/[。.]$/u, '')}。${advice}`}${oversizeAdvice}`
       // ISSUE #316: which credential this request used. Only for kinds where the
       // question "was it this file or another copy of the same account" is live —
       // a `gateway_auth` edge refusal, and a credential rejection. Adding it to
@@ -2799,7 +2809,9 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         res,
         responseStatus,
         responseKind,
-        `workbuddy 上游失败：${failureHeadline}（http ${result.status}）${note}${why}${stamp}。${body}${provenance}`,
+        localContextPriced
+          ? `${failureHeadline}（http ${result.status}）${note}${why}${stamp}。${body}${provenance}`
+          : `workbuddy 上游失败：${failureHeadline}（http ${result.status}）${note}${why}${stamp}。${body}${provenance}`,
         hostErrorCode(responseKind),
         result.kind === 'soft_rate' ? softRateErrorHeaders(result.message) : undefined,
       )

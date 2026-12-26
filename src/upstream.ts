@@ -1537,8 +1537,25 @@ export function isBodyOversizeRefusal(text: string): boolean {
  * not an account swap or `imageRequestBudgetMiB`.
  */
 export function isLocalContextPricedRefusal(text: string): boolean {
-  return text.includes('"code":"bili_gate_oversize_refusal_unattributed"')
-    || text.includes("'code':'bili_gate_oversize_refusal_unattributed'")
+  const code = 'bili_gate_oversize_refusal_unattributed'
+  const nestedCode = (value: unknown): unknown => {
+    if (typeof value !== 'object' || value === null) return undefined
+    const doc = value as Record<string, unknown>
+    if (doc['code'] === code) return code
+    return typeof doc['error'] === 'object' && doc['error'] !== null
+      ? (doc['error'] as Record<string, unknown>)['code']
+      : undefined
+  }
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (nestedCode(parsed) === code) return true
+  } catch {
+    // Not strict JSON (e.g. a raw text wrapper around a JSON fragment): fall
+    // through to the quoted code reader below.
+  }
+  // Tolerate spaces around the colon and either quote style, but require the
+  // closing quote so `..._unattributed_bytes` does not match this exact code.
+  return new RegExp(`["']code["']\\s*:\\s*["']${code}["']`, 'u').test(text)
 }
 
 /**
