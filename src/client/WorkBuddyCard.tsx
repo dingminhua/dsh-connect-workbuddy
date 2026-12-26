@@ -578,7 +578,7 @@ export function tpsResultView(
 /** Runs a complete measurement takes; below this the row says "n runs". */
 const TPS_EXPECTED_RUNS = 3
 
-function probeResultView(
+export function probeResultView(
   result: WorkBuddyWebProbeResult,
   t: Translate,
   nowMs: number = Date.now(),
@@ -632,7 +632,11 @@ function probeResultView(
     case 'model-tier': return { text: t('row.probeModelTier'), tone: 'warn' }
     case 'not-found': return { text: t('row.probeNotFound'), tone: 'bad' }
     case 'unavailable': return { text: t('row.probeUnavailable'), tone: 'bad' }
-    case 'skipped': return { text: t('row.probeSkipped'), tone: 'warn' }
+    // #537: prefer the Host's specific reason ("chat probe skipped so the
+    // WorkBuddy app is not signed out") over the generic fallback, so the test
+    // button does not imply the user's whole account is unusable or that they
+    // must re-login in the WorkBuddy app just to run a diagnostic.
+    case 'skipped': return { text: result.message ?? t('row.probeSkipped'), tone: 'warn' }
     default:
       return {
         text: result.status === undefined
