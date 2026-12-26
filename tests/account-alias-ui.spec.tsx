@@ -196,6 +196,31 @@ describe('#541 account page aliases', () => {
     await m.unmount()
   })
 
+  it('retires a local alias override when a newer Host value arrives', async () => {
+    stubFetch(() => ({ body: { accountId: ID_1, alias: '工作' } }))
+    const props = poolProps()
+    const m = await mount(AccountPool, props)
+    const input = m.container.querySelector<HTMLInputElement>('.dsm-workbuddy-pool-alias-input') as HTMLInputElement
+    await m.typeInto(input, '工作')
+    await m.click(m.container.querySelector('.dsm-workbuddy-pool-alias-save') as Element)
+    await m.settle()
+    expect(rowNames(m.container)).toEqual(['工作 · 账号A', '账号B'])
+
+    await m.update(poolProps({
+      pool: poolOf({
+        enabled: false,
+        memberAccountIds: [ID_1, ID_2],
+        effectiveMemberAccountIds: [ID_1, ID_2],
+        accounts: [
+          accountOf({ accountId: ID_1, accountName: '账号A', alias: '旅行', ordinal: 1, current: true, member: true }),
+          accountOf({ accountId: ID_2, accountName: '账号B', ordinal: 2, current: false, member: true }),
+        ],
+      }),
+    }))
+    expect(rowNames(m.container)).toEqual(['旅行 · 账号A', '账号B'])
+    await m.unmount()
+  })
+
   it('rejects invalid input client-side with localized copy and sends no request', async () => {
     const calls = stubFetch(() => ({ body: { accountId: ID_1, alias: 'never' } }))
     const m = await mount(AccountPool, poolProps())
@@ -320,6 +345,64 @@ describe('#541 session and subtask account options', () => {
     expect(labels).toContain('Account 2')
     expect(labels).toContain('Inherit parent')
     expect(labels).not.toContain('legacy')
+    await m.unmount()
+  })
+
+  it('disables unavailable accounts and shows their local availability reason', async () => {
+    stubFetch(() => ({ body: menuOf({
+      choice: 'follow',
+      accounts: [
+        {
+          id: ID_1,
+          accountName: '账号A',
+          ordinal: 1,
+          available: false,
+          availability: {
+            available: false,
+            reason: 'rate-limited',
+            retryAtMs: Date.now() + 60_000,
+            tokenExpiresAtMs: Date.now() + 86_400_000,
+            poolMember: true,
+            readOnly: false,
+          },
+        },
+        {
+          id: ID_2,
+          accountName: '账号B',
+          ordinal: 2,
+          available: true,
+          availability: {
+            available: true,
+            tokenExpiresAtMs: Date.now() + 86_400_000,
+            credits: 42,
+            poolMember: true,
+            readOnly: true,
+            readOnlyReason: 'desktop',
+          },
+        },
+      ],
+    }) }))
+    const owner = {
+      session: 'session-1',
+      t: zhT,
+      locked: false,
+      dismiss: vi.fn(),
+      reportFailure: vi.fn(),
+      useProjection: () => ({ next: { provider: 'workbuddy', model: 'hy4flash-free' } }),
+    }
+    const m = await mount(AccountMenu as any, owner)
+    await m.settle()
+    await m.click(m.button('会话账号 · 跟随全局'))
+    await m.settle()
+    const unavailable = Array.from(m.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+      .find(button => button.textContent?.includes('账号A')) as HTMLButtonElement
+    expect(unavailable.disabled).toBe(true)
+    expect(unavailable.textContent).toContain('冷却至')
+    const available = Array.from(m.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+      .find(button => button.textContent?.includes('账号B')) as HTMLButtonElement
+    expect(available.disabled).toBe(false)
+    expect(available.textContent).toContain('42 积分')
+    expect(available.textContent).toContain('只读：桌面端凭据')
     await m.unmount()
   })
 })

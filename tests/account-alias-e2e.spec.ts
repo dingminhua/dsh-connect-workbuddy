@@ -52,7 +52,7 @@ const FakeSettings = {
   },
 }
 
-async function writeAuth(): Promise<string> {
+async function writeAuth(expiresAt = Date.now() + 86_400_000): Promise<string> {
   const dir = join(root, 'auth')
   await mkdir(dir, { recursive: true })
   const write = async (name: string, uid: string, uin: string, nickname: string) => {
@@ -63,7 +63,7 @@ async function writeAuth(): Promise<string> {
         refreshToken: 'refresh-' + uid,
         tokenType: 'Bearer',
         domain: 'www.codebuddy.cn',
-        expiresAt: Date.now() + 86_400_000,
+        expiresAt,
         refreshExpiresAt: Date.now() + 7 * 86_400_000,
       },
     }), 'utf8')
@@ -115,7 +115,22 @@ async function call(path: string, options: { url?: string; body?: unknown } = {}
   return { status: status(), body: body() }
 }
 
-interface MenuAccount { id: string; label: string; accountName: string; alias?: string; ordinal: number }
+interface MenuAccount {
+  id: string
+  label: string
+  accountName: string
+  alias?: string
+  ordinal: number
+  available?: boolean
+  availability?: {
+    available: boolean
+    reason?: string
+    tokenExpiresAtMs: number
+    poolMember: boolean
+    readOnly: boolean
+    readOnlyReason?: string
+  }
+}
 
 async function menuAccounts(region: 'cn' | 'global' = 'cn'): Promise<MenuAccount[]> {
   const answer = await call(SESSION_ACCOUNT_PATH, { url: withWorkBuddyRegion(SESSION_ACCOUNT_PATH, region), body: {} })
@@ -212,5 +227,23 @@ describe('#541 mounted plugin', () => {
     const after = await menuAccounts()
     expect(after.map(account => account.id)).toEqual([second.id])
     expect(after[0]).toMatchObject({ accountName: '账号B', alias: '旅行', label: '旅行 · 账号B' })
+  }, 30_000)
+
+  it('projects read-only expiry into the session account menu and disables the account', async () => {
+    const expiredAt = Date.now() - 60_000
+    const authFile = await writeAuth(expiredAt)
+    await mount(authFile)
+    const rows = await menuAccounts()
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row.available).toBe(false)
+      expect(row.availability).toMatchObject({
+        available: false,
+        reason: 'credential-expired',
+        tokenExpiresAtMs: expiredAt,
+        readOnly: true,
+        readOnlyReason: 'desktop',
+      })
+    }
   }, 30_000)
 })

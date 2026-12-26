@@ -115,7 +115,7 @@ export interface GhostMember {
    * An id is not a human-readable label (#541).
    */
   label: string
-  /** True when {@link label} is a name rather than an id prefix. */
+  /** True when {@link label} is a measured name rather than the unnamed fallback. */
   named: boolean
 }
 
@@ -137,12 +137,15 @@ export function ghostMembers(
   names: Readonly<Record<string, string | undefined>> = {},
   unnamedLabel = '…',
 ): GhostMember[] {
+  let unnamedIndex = 0
   return ghostMemberIds(draftMembers, listedIds).map((id) => {
     const measured = names[id]
     const named = typeof measured === 'string' && measured !== ''
+    if (!named) unnamedIndex += 1
     return {
       id,
-      label: named ? measured : unnamedLabel,
+      // Keep multiple nameless ghosts distinguishable without exposing an id.
+      label: named ? measured : unnamedIndex === 1 ? unnamedLabel : `${unnamedLabel} ${unnamedIndex}`,
       named,
     }
   })

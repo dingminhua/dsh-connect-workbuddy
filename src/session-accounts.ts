@@ -9,6 +9,7 @@ interface Header { createdAt: number; origin?: string; parentSession?: string }
 export interface AccountSession { id: string; header?: Header; meta?: Header }
 interface Preference { choice: string; served?: string; revision: string }
 interface Defaults { main: string; child: string; since: number }
+const REGIONS = ['cn', 'global'] as const
 const legacy: Defaults = { main: 'follow', child: 'follow', since: 0 }
 const follow: Preference = { choice: 'follow', revision: '' }
 
@@ -39,34 +40,52 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
     })
   }
   const defaults = async (region: WorkBuddyRegion) => await read<Defaults>(pathOf(region)) ?? legacy
+  /** Region-local initialization: one damaged region must not poison another. */
   const active = new Map<string, Promise<void>>()
-  // A following parent has no sidecar. Remember only its last live serving identity.
+  const activeKey = (session: AccountSession, region: WorkBuddyRegion) => `${session.id}\0${region}`
+  // The in-memory copy serves the current process immediately; the sidecar below
+  // preserves the same fact for child inheritance after a restart.
   const serving = new WeakMap<AccountSession, Partial<Record<WorkBuddyRegion, string>>>()
-  function served(region: WorkBuddyRegion, id: string, account: string) {
+  async function served(region: WorkBuddyRegion, id: string, account: string): Promise<void> {
     const session = lookup(id)
-    if (session) serving.set(session, { ...serving.get(session), [region]: account })
+    if (!session) return
+    serving.set(session, { ...serving.get(session), [region]: account })
+    // Explicit/auto preferences are confirmed with their revision guard by
+    // `snapshot().confirm`. A following session has no request-owned route, so
+    // persist its actual serving identity here. Never overwrite a preference
+    // that the user changed away from follow while the response was in flight.
+    await update<Preference>(pathOf(region, session), row => {
+      if (row !== undefined && row.choice !== 'follow') return row
+      if (row?.served === account) return row
+      return row === undefined
+        ? { choice: 'follow', served: account, revision: randomUUID() }
+        : { ...row, served: account }
+    })
   }
   function created(session: AccountSession) {
     const header = session.header ?? session.meta
     if (!header) return
-    const task = Promise.all((['cn', 'global'] as const).map(async region => {
-      const config = await defaults(region)
-      // Restored sessions without a saved preference predate opt-in.
-      if (!config.since || header.createdAt < config.since) return
-      let choice = header.origin === 'subagent' ? config.child : config.main
-      if (choice === 'inherit') {
-        const parent = header.parentSession && lookup(header.parentSession)
-        if (parent) await active.get(parent.id)
-        const pref = parent ? await read<Preference>(pathOf(region, parent)) : undefined
-        choice = pref?.served ?? (parent ? serving.get(parent)?.[region] : undefined) ?? pref?.choice ?? 'follow'
-      }
-      await update<Preference>(pathOf(region, session), old => old ?? { choice, revision: randomUUID() })
+    return Promise.all(REGIONS.map(region => {
+      const task = (async () => {
+        const config = await defaults(region)
+        // Restored sessions without a saved preference predate opt-in.
+        if (!config.since || header.createdAt < config.since) return
+        let choice = header.origin === 'subagent' ? config.child : config.main
+        if (choice === 'inherit') {
+          const parent = header.parentSession && lookup(header.parentSession)
+          if (parent) await active.get(activeKey(parent, region))
+          const pref = parent ? await read<Preference>(pathOf(region, parent)) : undefined
+          choice = pref?.served ?? (parent ? serving.get(parent)?.[region] : undefined) ?? pref?.choice ?? 'follow'
+        }
+        await update<Preference>(pathOf(region, session), old => old ?? { choice, revision: randomUUID() })
+      })()
+      const key = activeKey(session, region)
+      active.set(key, task)
+      return task.finally(() => { if (active.get(key) === task) active.delete(key) })
     })).then(() => {})
-    active.set(session.id, task)
-    return task.finally(() => { if (active.get(session.id) === task) active.delete(session.id) })
   }
   async function snapshot(region: WorkBuddyRegion, session: AccountSession) {
-    await active.get(session.id)
+    await active.get(activeKey(session, region))
     const file = pathOf(region, session)
     const pref = await read<Preference>(file) ?? follow
     return { ...pref, async confirm(id: string) {
@@ -75,15 +94,16 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
         ? { ...row, served: id } : row)
     } }
   }
-  async function menu(region: WorkBuddyRegion, body: Record<string, unknown>, accounts: { id: string; label: string }[], pool: boolean) {
+  async function menu(region: WorkBuddyRegion, body: Record<string, unknown>, accounts: { id: string; label: string; available?: boolean }[], pool: boolean) {
     const session = typeof body.session === 'string' && body.session.length <= 512 ? lookup(body.session) : undefined
     if (body.session !== undefined && !session) return undefined
     const { field, value } = body
     if (field !== undefined) {
       if (typeof value !== 'string' || (value !== 'follow' && !(pool && value === 'auto') &&
-          !(field === 'child' && value === 'inherit') && !(isVaultAccountId(value) && accounts.some(a => a.id === value)))) return undefined
+          !(field === 'child' && value === 'inherit') &&
+          !(isVaultAccountId(value) && accounts.some(a => a.id === value && a.available !== false)))) return undefined
       if (session && field === 'choice') {
-        await active.get(session.id)
+        await active.get(activeKey(session, region))
         await update<Preference>(pathOf(region, session), () => ({ choice: value, revision: randomUUID() }))
       } else if (!session && (field === 'main' || field === 'child')) {
         await update<Defaults>(pathOf(region), old => ({ ...(old ?? legacy), since: Date.now(), [field]: value }))
@@ -96,8 +116,28 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
   return { created, snapshot, menu, served }
 }
 
+/** `null` means a session route was requested but its session is no longer live. */
+export function sessionForAccountRoute(
+  lookup: (id: string) => AccountSession | undefined,
+  id: string,
+): AccountSession | null {
+  return lookup(id) ?? null
+}
+
 /** An explicit preference changes ordering only after all normal exclusions. */
 export function preferredOrder(eligible: string[], choice: string, served?: string): string[] {
   const first = choice === 'auto' ? served : choice
   return first && eligible.includes(first) ? [first, ...eligible.filter(id => id !== first)] : eligible
+}
+
+/** Manual choices fail closed; automatic choices may use only eligible rows. */
+export function sessionAccountCandidates(
+  choice: string,
+  eligible: readonly string[],
+  served: string | undefined,
+  available: ReadonlyMap<string, { available: boolean }>,
+): string[] {
+  if (choice === 'auto') return preferredOrder(eligible.filter(id => available.get(id)?.available === true), choice, served)
+  if (available.get(choice)?.available !== true) throw new Error('No eligible WorkBuddy session account')
+  return [choice]
 }

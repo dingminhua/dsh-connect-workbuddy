@@ -21,6 +21,32 @@ import type { WorkBuddyCatalogDegradation } from './upstream.ts'
 /** Plugin-owned usage endpoint consumed by its browser half. */
 export const WORKBUDDY_USAGE_PATH = '/plugins/dsh-connect-workbuddy/usage'
 export const SESSION_ACCOUNT_PATH = '/plugins/dsh-connect-workbuddy/session-account'
+export type WorkBuddySessionAccountUnavailableReason =
+  | 'not-pool-member'
+  | 'unusable'
+  | 'credential-expired'
+  | 'rate-limited'
+  | 'model-busy'
+  | 'out-of-credit'
+  | 'credential-rejected'
+  | 'account-restricted'
+  | 'below-credit-floor'
+  | 'not-found'
+  | 'unavailable'
+  | 'failed'
+
+/** Local availability facts projected into the session account menu. */
+export interface WorkBuddySessionAccountAvailability {
+  available: boolean
+  reason?: WorkBuddySessionAccountUnavailableReason
+  tokenExpiresAtMs: number
+  credits?: number
+  creditsAtMs?: number
+  retryAtMs?: number
+  poolMember: boolean
+  readOnly: boolean
+  readOnlyReason?: 'plugin' | 'desktop' | 'import' | 'unknown'
+}
 /**
  * Private local account-alias endpoint (#541): POST + loopback + session
  * admission. Keys aliases by region + stable account id; never touches the

@@ -70,6 +70,12 @@ describe('ghostMembers', () => {
     expect(ghosts.map(ghost => ghost.id)).toEqual(['b-2', 'a-1'])
   })
 
+  it('numbers multiple nameless ghosts so they remain distinguishable without ids', () => {
+    const ghosts = ghostMembers(['gone-1', 'gone-2', 'gone-3'], new Set<string>(), {}, '未命名账号')
+    expect(ghosts.map(ghost => ghost.label)).toEqual(['未命名账号', '未命名账号 2', '未命名账号 3'])
+    expect(ghosts.map(ghost => ghost.label).join('|')).not.toContain('gone-')
+  })
+
   it('returns nothing for a pool whose members all resolve', () => {
     expect(ghostMembers(['live-1'], listed, {})).toEqual([])
   })

@@ -218,7 +218,8 @@ import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
-import { preferredOrder, sessionAccounts, type AccountSession } from './session-accounts.ts'
+import { sessionAccountCandidates, sessionAccounts, sessionForAccountRoute, type AccountSession } from './session-accounts.ts'
+import { sessionAccountAvailability } from './session-account-availability.ts'
 import { assertTrustedAuthority } from './loopback.ts'
 import { clearHostHeartbeat, writeHostHeartbeat, type WorkBuddyHostHeartbeatOwner } from './host-heartbeat.ts'
 
@@ -2403,22 +2404,45 @@ export function apply(ctx: Context, config: Config): void {
       cascadeRetryAt: async modelId => (await chatCandidates(region, modelId)).retryAt,
       onSessionServed: (id, account) => bindings.served(region, id, account),
       sessionRoute: async (id, modelId, signal) => {
-        const session = lookupSession(id)
-        if (!session) return undefined
+        const session = sessionForAccountRoute(lookupSession, id)
+        if (!session) return null
         const { choice, served, confirm } = await bindings.snapshot(region, session)
         if (choice === 'follow') return undefined
         const prefs = poolPreferencesOf(current(), region)
-        let candidates = [choice]
         if (prefs.enabled) {
           await refreshDepletedPoolCredits(region, signal)
           await ensurePoolCredits(region, signal)
+        }
+        const routeAccounts = await stacks[region].store.accounts()
+        const routeGuard = modelId ? guardFor(region) : undefined
+        const availability = await sessionAccountAvailability({
+          accounts: routeAccounts,
+          memberIds: new Set(prefs.memberAccountIds),
+          probes: await readPoolProbes(region),
+          credits: await readPoolCredits(region),
+          resets: routeGuard && modelId
+            ? await routeGuard.accountResets(modelId, routeAccounts.map(account => account.id))
+            : undefined,
+          poolEnabled: prefs.enabled,
+          creditFloor: prefs.creditFloor,
+          modelId,
+        })
+        let candidates: string[]
+        if (choice === 'auto') {
+          if (!prefs.enabled) {
+            // Turning the pool off never enables rotation behind the user’s back.
+            return undefined
+          }
           const { members, retryAt } = await chatCandidates(region, modelId)
           if (retryAt !== undefined) return retryAt
           const rows = rankPool(members, Date.now(), prefs.orderAccountIds, store.rotatedAccount(), prefs.creditFloor)
-          candidates = preferredOrder(rows.filter(row => !row.excludedBy).map(row => row.account.id), choice, served)
-        } else if (choice === 'auto') {
-          // Turning the pool off never enables rotation behind the user’s back.
-          return undefined
+          candidates = sessionAccountCandidates(choice, rows
+            .filter(row => !row.excludedBy)
+            .map(row => row.account.id), served, availability)
+        } else {
+          // A manual preference is a binding, not a hint. If it is no longer
+          // eligible, fail closed instead of silently billing another account.
+          candidates = sessionAccountCandidates(choice, [], served, availability)
         }
         for (const account of candidates) {
           signal.throwIfAborted()
@@ -3865,6 +3889,19 @@ export function apply(ctx: Context, config: Config): void {
     sessionAccount: async (region, body) => {
       const pool = poolPreferencesOf(current(), region).enabled
       const allAccounts = await stacks[region].store.accounts()
+      const prefs = poolPreferencesOf(current(), region)
+      const modelId = typeof body['model'] === 'string' && body['model'].length <= 512 ? body['model'] : undefined
+      const guard = modelId ? guardFor(region) : undefined
+      const availability = await sessionAccountAvailability({
+        accounts: allAccounts,
+        memberIds: new Set(prefs.memberAccountIds),
+        probes: await readPoolProbes(region),
+        credits: await readPoolCredits(region),
+        resets: guard && modelId ? await guard.accountResets(modelId, allAccounts.map(account => account.id)) : undefined,
+        poolEnabled: pool,
+        creditFloor: prefs.creditFloor,
+        modelId,
+      })
       // Default numbering follows the account-management list, never the pool
       // ranking or the filtered menu order (#541).
       const ordinalById = new Map(allAccounts.map((account, index) => [account.id, index + 1]))
@@ -3884,6 +3921,8 @@ export function apply(ctx: Context, config: Config): void {
           label,
           accountName,
           ordinal,
+          available: availability.get(id)?.available === true,
+          availability: availability.get(id),
           ...alias === undefined ? {} : { alias },
         }
       })

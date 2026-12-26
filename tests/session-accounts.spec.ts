@@ -1,8 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { sessionAccounts, preferredOrder, type AccountSession } from '../src/session-accounts.ts'
+import { sessionAccounts, preferredOrder, sessionAccountCandidates, sessionForAccountRoute, type AccountSession } from '../src/session-accounts.ts'
 import { captureWorkBuddyCredits, WORKBUDDY_CREDIT_HEADER, workBuddyCreditRequestId } from '../src/turn-credit-capture.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import { WorkBuddyCatalog } from '../src/catalog.ts'
@@ -16,6 +16,12 @@ it('keeps the recommended account only while eligible and restores manual preced
   expect(preferredOrder([a], 'auto', b)).toEqual([a])
   expect(preferredOrder([b,a], a, b)).toEqual([a,b])
   expect(preferredOrder([], b)).toEqual([])
+})
+
+it('never substitutes another pool account for an unavailable manual choice', () => {
+  const available = new Map([[a, { available: false }], [b, { available: true }]])
+  expect(() => sessionAccountCandidates(a, [b], undefined, available)).toThrow('No eligible WorkBuddy session account')
+  expect(sessionAccountCandidates('auto', [a, b], b, available)).toEqual([b])
 })
 
 it('isolates regions, ignores late confirmations and snapshots the parent at child creation', async () => {
@@ -84,7 +90,10 @@ it('does not bypass a shared cooldown or fall back when a session lookup fails',
     catalog: new WorkBuddyCatalog(),
     cascadeGuard: () => ({ check: async () => held ? Date.now() + 60_000 : undefined } as never),
     sessionRoute: async () => { routed++; throw new Error('unavailable') },
-    client: { chatStream: async () => { sent++; throw new Error('unexpected send') } } as never,
+    client: { chatStream: async () => {
+      sent++
+      return { ok: true, response: new Response('data: {"choices":[{"index":0,"delta":{"content":"global"},"finish_reason":null}]}\n\ndata: [DONE]\n\n') }
+    } } as never,
   })
   try {
     await shim.ready
@@ -105,4 +114,75 @@ it('does not bypass a shared cooldown or fall back when a session lookup fails',
     expect(statuses).toEqual([429, 403])
     expect([routed, resolved, sent]).toEqual([1, 0, 0])
   } finally { await shim.close() }
+})
+
+it('fails closed when a requested session route has no live session', async () => {
+  let resolved = 0, sent = 0
+  const shim = createWorkBuddyShim({
+    store: { resolve: async () => { resolved++; return { uid: 'global' } as WorkBuddyCredential } } as never,
+    catalog: new WorkBuddyCatalog(),
+    sessionRoute: async id => sessionForAccountRoute(() => undefined, id) === null ? null : undefined,
+    client: { chatStream: async () => {
+      sent++
+      return { ok: true, response: new Response('data: {"choices":[{"index":0,"delta":{"content":"global"},"finish_reason":null}]}\n\ndata: [DONE]\n\n') }
+    } } as never,
+  })
+  try {
+    await shim.ready
+    let status = 0
+    async function* stream() {
+      const res = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+        method: 'POST', headers: { authorization: `Bearer ${shim.token()}`, 'content-type': 'application/json',
+          [WORKBUDDY_CREDIT_HEADER]: workBuddyCreditRequestId()! },
+        body: JSON.stringify({ model: 'hy4flash-free', stream: true, messages: [{ role: 'user', content: 'test' }] }),
+      })
+      status = res.status
+      await res.text()
+    }
+    for await (const _ of captureWorkBuddyCredits(stream, true, 'missing-session')) { /* consume */ }
+    expect({ status, resolved, sent }).toEqual({ status: 403, resolved: 0, sent: 0 })
+  } finally { await shim.close() }
+})
+
+it('does not let one region initialization failure poison another region snapshot', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wb-routing-region-'))
+  try {
+    const dir = join(root, 'state', 'workbuddy', 'session-accounts')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'global-defaults.json'), '{bad', 'utf8')
+    const session = { id: 'session', header: { createdAt: Date.now() } }
+    const store = sessionAccounts(() => session, root)
+    void store.created(session)?.catch(() => undefined)
+    await expect(store.snapshot('cn', session)).resolves.toMatchObject({ choice: 'follow' })
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+it('persists a following parent serving account for inheritance after restart', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wb-routing-restart-'))
+  try {
+    const parent = { id: 'parent', header: { createdAt: 1 } }
+    const lookup = (id: string): AccountSession | undefined => id === parent.id ? parent : undefined
+    const first = sessionAccounts(lookup, root)
+    await first.menu('cn', { field: 'child', value: 'inherit' }, accounts, true)
+    await first.served('cn', parent.id, a)
+
+    const restarted = sessionAccounts(lookup, root)
+    const child = { id: 'child', header: { createdAt: Date.now(), origin: 'subagent', parentSession: parent.id } }
+    await restarted.created(child)
+    expect((await restarted.snapshot('cn', child)).choice).toBe(a)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+it('refuses to bind an account that the menu marks unavailable', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wb-routing-unavailable-'))
+  try {
+    const session = { id: 'session', header: { createdAt: Date.now() } }
+    const store = sessionAccounts(() => session, root)
+    await expect(store.menu('cn', { session: session.id, field: 'choice', value: a }, [
+      { id: a, label: '账号A', available: false },
+    ], true)).resolves.toBeUndefined()
+    await expect(store.menu('cn', { session: session.id, field: 'choice', value: a }, [
+      { id: a, label: '账号A', available: true },
+    ], true)).resolves.toMatchObject({ choice: a })
+  } finally { await rm(root, { recursive: true, force: true }) }
 })

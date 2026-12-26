@@ -387,12 +387,27 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
   const modeHintBlocked = realTierUsable === false && deviceMode === 'real'
   const [draft, setDraft] = useState<PoolPreferences | null>(null)
   /**
-   * Alias values written from this page, applied immediately until the next
-   * usage read carries the same stored values in the pool document (#541).
+   * Alias values written from this page, applied immediately until the Host
+   * catches up. `base` is the prop value at write time: while the Host still
+   * reports that value the override stays visible; once it reports the stored
+   * value (or any newer external value) the override retires (#541).
    * `null` = cleared (fall back to the full name / numbered default).
    */
-  const [aliasOverrides, setAliasOverrides] = useState<Record<string, string | null>>({})
+  const [aliasOverrides, setAliasOverrides] = useState<Record<string, { value: string | null; base: string | undefined }>>({})
   useEffect(() => { setAliasOverrides({}) }, [region])
+  useEffect(() => {
+    setAliasOverrides(previous => {
+      let changed = false
+      const next = { ...previous }
+      for (const [accountId, override] of Object.entries(previous)) {
+        const current = pool?.accounts.find(account => account.accountId === accountId)?.alias
+        if (current === override.base) continue
+        delete next[accountId]
+        changed = true
+      }
+      return changed ? next : previous
+    })
+  }, [pool?.accounts])
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | undefined>(undefined)
   // A stale re-read after a VERIFIED write — a different fact from a failed
@@ -442,7 +457,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     const override = aliasOverrides[account.accountId]
     if (override === undefined) return account
     // Empty string = cleared; the label helper treats it as no alias.
-    return { ...account, alias: override ?? '' }
+    return { ...account, alias: override.value ?? '' }
   })
   const accountLabels = accountDisplayLabels(
     mergedAccounts.map(account => ({
@@ -2153,7 +2168,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
             ...account.ordinal === undefined ? {} : { ordinal: account.ordinal },
           })),
         onChanged: (accountId, alias) => {
-          setAliasOverrides(previous => ({ ...previous, [accountId]: alias }))
+          const base = pool?.accounts.find(account => account.accountId === accountId)?.alias
+          setAliasOverrides(previous => ({ ...previous, [accountId]: { value: alias, base } }))
         },
         ...onRefresh === undefined ? {} : { onRefresh },
       }),

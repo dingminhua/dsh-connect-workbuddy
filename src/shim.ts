@@ -224,10 +224,10 @@ export interface WorkBuddyShimOptions {
    * disconnect. Absent means the store's own selection always serves.
    */
   prepareAccount?: (signal?: AbortSignal, modelId?: string) => Promise<void | number>
-  onSessionServed?: (session: string, account: string) => void
+  onSessionServed?: (session: string, account: string) => void | Promise<void>
   /** Explicit session routes return a request-owned credential, never a store override. */
   sessionRoute?: (id: string, model: string | undefined, signal: AbortSignal) => Promise<
-    { credential: WorkBuddyCredential; confirm(id: string): Promise<void> } | number | undefined>
+    { credential: WorkBuddyCredential; confirm(id: string): Promise<void> } | number | null | undefined>
   /** CN only. Absent for legacy pools; a blocked request never enters the failover loop. */
   cascadeGuard?: () => Pick<CascadeGuard, 'check' | 'enter' | 'limit' | 'finish'> | undefined
   cascadeRetryAt?: (modelId: string) => Promise<number | undefined>
@@ -2910,10 +2910,12 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     const confirm = async (target: WorkBuddyCredential) => {
       if (controller.signal.aborted) return
       const actual = workbuddyAccountId(target)
-      if (session) options.onSessionServed?.(session, actual)
-      await route?.confirm(actual).catch(() => {
+      try {
+        if (session) await options.onSessionServed?.(session, actual)
+        await route?.confirm(actual)
+      } catch {
         logger?.warn('dsh-connect-workbuddy: could not persist session affinity')
-      })
+      }
     }
     const usage = (counts: WorkBuddyUsageCounts) => onUpstreamUsage?.(counts, workbuddyAccountId(credential))
     const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage && usage, onStreamSummary, onCredit, () => controller.signal.aborted)
