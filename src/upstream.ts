@@ -839,9 +839,11 @@ const APP_CHANNEL_UA = 'WorkBuddy/5.8.3'
  * legacy UAs this plugin used (`CLI/2.63.2 CodeBuddy/2.63.2` and
  * `WorkBuddy/5.8.3`) return older rosters that merge into 44 rows — fourteen
  * of which the installed 5.13.4 desktop app no longer lists. The app itself
- * sends `WorkBuddy/<app> workbuddy-ai/<app> CLI/<cli>` with `X-Domain:
- * www.workbuddy.ai`; that single document's `agents[cli].models` is the real
- * selector (33 rows, 30 after display-name de-duplication).
+ * sends `WorkBuddy/<app> workbuddy-ai/<app> CLI/<cli>`; that document's
+  * `agents[cli].models` is the real selector (33 rows, 30 after display-name
+  * de-duplication). `X-Domain` still follows the credential's own brand domain,
+  * so a CodeBuddy credential keeps `www.codebuddy.ai` rather than being
+  * relabelled as WorkBuddy.
  *
  * `WORKBUDDY_GLOBAL_APP_VERSION` overrides the app version segment when a
  * user's installed build differs from the fallback; the CLI segment stays
@@ -6002,9 +6004,11 @@ export interface WorkBuddyCatalogRead {
  *
  * Both the CN personal-models document and the global `/v3/config` document
  * carry `models` plus an `agents` roster with the same entry shape, so one
- * selector serves them. Without a usable `cli` roster the whole parsed catalog
- * is exposed rather than nothing: the roster is an upstream detail that may
- * change, and an empty answer would silently disarm the provider.
+ * selector serves them. Legacy reads expose the whole parsed catalog when no
+ * usable `cli` roster exists, because an empty answer would silently disarm
+ * the provider. The global desktop read passes `strictCliRoster`: its selector
+ * is the client's authoritative roster, so a missing or empty one is a failed
+ * read that must degrade explicitly instead of exposing unrelated rows.
  *
  * ROUTERS ARE NOT MODELS. The upstream lists `auto` (CN) and its global
  * equivalents alongside real models, but those entries are ROUTING decisions,
@@ -6596,14 +6600,15 @@ export class WorkBuddyUpstreamClient {
   /**
    * Read the model directory for the credential's region.
    *
-   * Both regions read `/v3/config`, the document the WorkBuddy app itself
-   * consumes, and both read it as the APP's product identity
-   * ({@link PRODUCT_UA}) — the header the app sends, not the CLI channel's.
-   * That is load-bearing, not cosmetic: the CLI channel's answer is a strict
-   * subset of the app channel's and publishes neither `modelPromotions` nor
-   * `modelTiers`, so reading `/v3/config` as the CLI channel is what left the
-   * CN card without a single promotion badge while the app showed one on the
-   * same account (see {@link PRODUCT_UA}).
+   * CN reads `/v3/config` as the APP's product identity ({@link PRODUCT_UA}),
+   * not the CLI channel's: the CLI answer is a strict subset and publishes
+   * neither `modelPromotions` nor `modelTiers`, which is what left the CN card
+   * without a promotion badge (see {@link PRODUCT_UA}).
+   *
+   * Global `desktop` mode reads the installed client's document for its strict
+   * roster, then reads the CLI document as a best-effort settled-price overlay.
+   * Global `legacy` mode retains the two-channel CLI+app merge. In either mode,
+   * a refused read degrades to a surviving channel rather than discarding it.
    *
    * CN falls back to the legacy {@link MODELS_CATALOG_PATH} when `/v3` fails,
    * returns a non-zero envelope, or resolves to no usable model, so a gateway
@@ -6623,11 +6628,10 @@ export class WorkBuddyUpstreamClient {
    *
    * THE ANSWER IS A {@link WorkBuddyCatalogRead}, not a bare roster, because a
    * FALLBACK read is a partial answer and the caller has to be able to tell
-   * (issue #288). The international region reads two documents that publish
-   * different rosters, so "the CLI read was refused and the app document
-   * answered" is a downgrade the user must be told about — and a roster that
-   * silently lost the CLI-only rows would otherwise look like the user's own
-   * selection had shrunk.
+   * (issue #288). The global region can read more than one document, so a
+   * surviving channel is a downgrade the user must be told about — and a roster
+   * that silently lost the refused channel's rows would otherwise look like the
+   * user's own selection had shrunk.
    */
   async fetchModels(
     credential: WorkBuddyCredential,
@@ -6684,15 +6688,40 @@ export class WorkBuddyUpstreamClient {
             `global desktop catalog ${GLOBAL_CONFIG_PATH} failed; falling back to legacy CLI+app merge: `
             + (error instanceof Error ? error.message : String(error)),
           )
+          // The legacy path's fail-soft contract still applies after the desktop
+          // read fails: a SECOND refusal must not discard a roster that already
+          // answered. Otherwise one desktop 429 followed by an app-channel 429
+          // would throw away the healthy CLI directory (and its `degraded`
+          // marker), even though the caller could have kept the saved rows.
+          let cliRoster: readonly WorkBuddyUpstreamModel[]
           try {
-            const cliRoster = await readChannel(CATALOG_CLI_UA)
+            cliRoster = await readChannel(CATALOG_CLI_UA)
+          } catch (cliError: unknown) {
+            this.onFallback?.(
+              `global CLI catalog ${GLOBAL_CONFIG_PATH} failed; using the app document only: `
+              + (cliError instanceof Error ? cliError.message : String(cliError)),
+            )
+            const appRoster = await readChannel(APP_CHANNEL_UA)
+            return {
+              models: appRoster,
+              degraded: { missing: 'cli', used: 'app', body: upstreamBodyOf(error) },
+            }
+          }
+          try {
             const appRoster = await readChannel(APP_CHANNEL_UA)
             return {
               models: mergeModelRosters(cliRoster, appRoster),
               degraded: { missing: 'app', used: 'legacy', body: upstreamBodyOf(error) },
             }
-          } catch {
-            throw error
+          } catch (appError: unknown) {
+            this.onFallback?.(
+              `global app catalog ${GLOBAL_CONFIG_PATH} failed; using the CLI document only: `
+              + (appError instanceof Error ? appError.message : String(appError)),
+            )
+            return {
+              models: cliRoster,
+              degraded: { missing: 'app', used: 'cli', body: upstreamBodyOf(appError) },
+            }
           }
         }
         let priced = desktopRoster

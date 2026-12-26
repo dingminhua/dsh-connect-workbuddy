@@ -942,9 +942,9 @@ export interface Config {
   wireProfile?: 'conservative' | 'balanced'
   /**
    * Global `/v3/config` catalog strategy (issue #528). `desktop` (default)
-   * uses the installed WorkBuddy AI 5.13.x UA and its `agents[cli].models`,
-   * de-duplicated by display name. `legacy` restores the older two-channel
-   * merge for rollback.
+   * uses the installed WorkBuddy AI 5.13.x UA and its strict `agents[cli].models`
+   * roster, de-duplicated by display name, with the CLI document as a settled-
+   * price overlay. `legacy` restores the older two-channel merge for rollback.
    */
   globalCatalogMode?: 'desktop' | 'legacy'
   /**
@@ -1647,7 +1647,7 @@ export const Config: z<Config> = z.object({
   globalCatalogMode: asVolatile(
     z.union([z.const('desktop'), z.const('legacy')])
       .default('desktop')
-      .description('Global /v3/config catalog strategy. "desktop" (default) reads ONE document with the WorkBuddy AI 5.13.x desktop UA and takes agents[cli].models de-duplicated by display name (cheapest variant wins), matching the installed client. "legacy" restores the older two-channel CLI+app merge for rollback.'),
+      .description('Global /v3/config catalog strategy. "desktop" (default) takes the WorkBuddy AI 5.13.x desktop document\'s strict agents[cli].models roster, de-duplicated by display name (cheapest variant wins), and overlays settled CLI prices when available. "legacy" restores the older two-channel CLI+app merge for rollback.'),
   ) as unknown as z<'desktop' | 'legacy'>,
   /**
    * How often the card re-reads the usage document.
