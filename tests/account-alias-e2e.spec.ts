@@ -178,10 +178,12 @@ describe('#541 mounted plugin', () => {
     expect(cleared.find(account => account.id === first.id)?.alias).toBeUndefined()
     expect(cleared.find(account => account.id === second.id)).toMatchObject({ label: '工作 2 · 账号B', alias: '工作 2' })
 
-    // Private state file exists at mode 0600 under the configured DSH_HOME.
+    // Check the stored contents everywhere and POSIX access bits where meaningful.
     const dshHome = process.env['DSH_HOME'] as string
     const aliasFile = join(dshHome, 'state', 'workbuddy', 'account-aliases.json')
-    expect((await stat(aliasFile)).mode & 0o777).toBe(0o600)
+    const info = await stat(aliasFile)
+    expect(info.isFile()).toBe(true)
+    if (process.platform !== 'win32') expect(info.mode & 0o777).toBe(0o600)
     expect(JSON.parse(await readFile(aliasFile, 'utf8')).regions.cn).toEqual({ [second.id]: '工作 2' })
   }, 30_000)
 

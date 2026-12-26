@@ -184,9 +184,14 @@ describe('accountAliases store', () => {
     const file = store.filePath
     expect(file.startsWith(root)).toBe(true)
     const fileStat = await stat(file)
-    expect(fileStat.mode & 0o777).toBe(0o600)
     const dirStat = await stat(join(root, 'state', 'workbuddy'))
-    expect(dirStat.mode & 0o777).toBe(0o700)
+    expect(fileStat.isFile()).toBe(true)
+    expect(dirStat.isDirectory()).toBe(true)
+    // Windows stat synthesizes write bits, not the effective file ACL.
+    if (process.platform !== 'win32') {
+      expect(fileStat.mode & 0o777).toBe(0o600)
+      expect(dirStat.mode & 0o777).toBe(0o700)
+    }
     const raw = JSON.parse(await readFile(file, 'utf8'))
     expect(raw.version).toBe(1)
   })
