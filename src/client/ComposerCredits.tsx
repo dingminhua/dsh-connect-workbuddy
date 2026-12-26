@@ -62,6 +62,7 @@ import { WORKBUDDY_COMPOSER_CSS } from './styles.ts'
 import type { WorkBuddyWebAccountCredit, WorkBuddyWebModel, WorkBuddyWebRegion, WorkBuddyWebUsage } from '../status-paths.ts'
 import type { WorkBuddySettingsKey } from './locales.ts'
 import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
+import { accountDisplayLabel, accountDisplayLabels } from './account-labels.ts'
 
 /**
  * Inject the readout's styles into the document head, once, on module load.
@@ -813,12 +814,27 @@ export function ComposerCredits(props: ComposerCreditsProps) {
   const selectedId = accountCredits?.find(account => account.selected)?.id
     ?? (signedIn === undefined ? undefined : signedIn.accountId)
   const documentAccounts = signedIn?.accounts ?? signedOutDocument?.accounts ?? []
+  // Full upstream name, or 「alias · full name」 (#541); never a masked name.
+  const labelAccounts = documentAccounts.map(account => {
+    const credit = accountCredits?.find(row => row.id === account.id)
+    return {
+      id: account.id,
+      accountName: credit?.accountName ?? account.accountName,
+      ...(credit?.alias ?? account.alias) === undefined ? {} : { alias: credit?.alias ?? account.alias },
+      ...(credit?.ordinal ?? account.ordinal) === undefined ? {} : { ordinal: credit?.ordinal ?? account.ordinal },
+    }
+  })
+  const accountLabels = accountDisplayLabels(labelAccounts, t)
+  const accountLabelOf = (id: string | undefined, fallbackName: string | undefined): string =>
+    accountDisplayLabel(accountLabels, id, fallbackName, t)
   const sourceRows: WorkBuddyWebAccountCredit[] = accountCredits
     ?? (documentAccounts.length === 0
       ? []
       : documentAccounts.map(account => ({
           id: account.id,
           accountName: account.accountName,
+          ...account.alias === undefined ? {} : { alias: account.alias },
+          ...account.ordinal === undefined ? {} : { ordinal: account.ordinal },
           selected: account.selected,
         })))
   const rows: WorkBuddyWebAccountCredit[] = sourceRows.map(row => {
@@ -1009,7 +1025,12 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                   ? <p className="dsm-workbuddy-composer-panel-empty">
                       {signedOutDocument?.recovery?.usableAccount === undefined
                         ? t('composer.credentialRejectedReLogin')
-                        : t('composer.credentialRejectedSwitch', { accountName: signedOutDocument.recovery.usableAccount.accountName })}
+                        : t('composer.credentialRejectedSwitch', {
+                            accountName: accountLabelOf(
+                              signedOutDocument.recovery.usableAccount.accountId,
+                              signedOutDocument.recovery.usableAccount.accountName,
+                            ),
+                          })}
                     </p>
                   : null}
                 <table className="dsm-workbuddy-composer-panel-table">
@@ -1022,6 +1043,7 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                   <tbody>
                     {orderedRows.map(row => {
                       const current = row.id === selectedId
+                      const displayName = accountLabelOf(row.id, row.accountName)
                       // Availability comes from the POOL document, when this
                       // session has one. That is the same array the pool card
                       // renders, so the dot and the wording below are derived
@@ -1135,8 +1157,8 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                         nextExpiryHint,
                       )
                       const whoLabel = spoken === undefined
-                        ? row.accountName
-                        : `${row.accountName} — ${spoken}`
+                        ? displayName
+                        : `${displayName} — ${spoken}`
                       return (
                         <tr
                           key={row.id}
@@ -1148,12 +1170,12 @@ export function ComposerCredits(props: ComposerCreditsProps) {
                               type="button"
                               className="dsm-workbuddy-composer-panel-switch"
                               disabled={!canSwitch || switchingId !== undefined || live}
-                              aria-label={t('composer.switchTo', { account: row.accountName })}
+                              aria-label={t('composer.switchTo', { account: displayName })}
                               onClick={() => { void switchTo(row.id) }}
                             >
                               <span className={dotClass(availability)} aria-hidden="true" />
                               <span className="dsm-workbuddy-composer-panel-who">
-                                <span className="dsm-workbuddy-composer-panel-name">{row.accountName}</span>
+                                <span className="dsm-workbuddy-composer-panel-name">{displayName}</span>
                                 {currentMark === undefined && reasonMark === undefined
                                   ? null
                                   : (

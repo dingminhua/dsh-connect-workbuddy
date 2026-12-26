@@ -111,18 +111,13 @@ export interface GhostMember {
    * What to call it on screen.
    *
    * A measured name when one exists (see `WorkBuddyPoolProbe.accountName`),
-   * otherwise a short id prefix — never a blank. The prefix is a poor label but
-   * an honest one, and it is still enough to tell two ghosts apart; inventing
-   * something friendlier (a position, an index) would point the user at the
-   * wrong account.
+   * otherwise the caller's unnamed label — NEVER the internal account id.
+   * An id is not a human-readable label (#541).
    */
   label: string
   /** True when {@link label} is a name rather than an id prefix. */
   named: boolean
 }
-
-/** How many characters of an id are shown when no name was ever measured. */
-const GHOST_ID_PREFIX = 8
 
 /**
  * Label saved member ids that resolve to no local sign-in (issue #60).
@@ -140,13 +135,14 @@ export function ghostMembers(
   draftMembers: readonly string[],
   listedIds: ReadonlySet<string>,
   names: Readonly<Record<string, string | undefined>> = {},
+  unnamedLabel = '…',
 ): GhostMember[] {
   return ghostMemberIds(draftMembers, listedIds).map((id) => {
     const measured = names[id]
     const named = typeof measured === 'string' && measured !== ''
     return {
       id,
-      label: named ? measured : `${id.slice(0, GHOST_ID_PREFIX)}…`,
+      label: named ? measured : unnamedLabel,
       named,
     }
   })

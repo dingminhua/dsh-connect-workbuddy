@@ -22,6 +22,12 @@ import type { WorkBuddyCatalogDegradation } from './upstream.ts'
 export const WORKBUDDY_USAGE_PATH = '/plugins/dsh-connect-workbuddy/usage'
 export const SESSION_ACCOUNT_PATH = '/plugins/dsh-connect-workbuddy/session-account'
 /**
+ * Private local account-alias endpoint (#541): POST + loopback + session
+ * admission. Keys aliases by region + stable account id; never touches the
+ * upstream account, credentials, pool order or what the model sees.
+ */
+export const ACCOUNT_ALIAS_PATH = '/plugins/dsh-connect-workbuddy/account-alias'
+/**
  * Per-account credit balances for one region, read ONLY while the composer
  * panel is open.
  *
@@ -1514,6 +1520,10 @@ export interface WorkBuddyWebAccount {
    * The card renders its own placeholder for the empty case.
    */
   accountName: string
+  /** Private local alias, when the user set one. */
+  alias?: string
+  /** 1-based ordinal on the account-management list (not a pool ranking). */
+  ordinal?: number
   domain: string
   source: 'desktop' | 'dsh'
   /** Which session owns this credential; the card's owner tag reads this. */
@@ -1542,6 +1552,10 @@ export interface WorkBuddyWebAccount {
 export interface WorkBuddyWebAccountCredit {
   id: string
   accountName: string
+  /** Private local alias, when the user set one. */
+  alias?: string
+  /** 1-based ordinal on the account-management list (not a pool ranking). */
+  ordinal?: number
   selected: boolean
   credits?: number
   /**
@@ -2389,6 +2403,10 @@ export interface WorkBuddyWebBenefit {
 export interface WorkBuddyWebPoolAccount {
   accountId: string
   accountName: string
+  /** Private local alias, when the user set one. */
+  alias?: string
+  /** 1-based ordinal on the account-management list (not a pool ranking). */
+  ordinal?: number
   /**
    * Which session owns this row's credential. ABSENT on legacy hosts that do
    * not send it; the card then renders the tag as 未知.

@@ -45,20 +45,23 @@ describe('ghostMembers', () => {
     expect(ghosts).toEqual([{ id: 'gone-1', label: '账号甲', named: true }])
   })
 
-  it('falls back to an id prefix when no name was ever measured', () => {
-    // An honest label beats a blank: the prefix still tells two ghosts apart,
-    // whereas an invented one (a position, an index) would point the user at
-    // the wrong account to remove.
+  it('falls back to the unnamed label, never an internal id prefix (#541)', () => {
+    // A ghost's internal account id must not be rendered in the UI. With no
+    // measured name the caller-supplied unnamed label is used instead.
     const ghosts = ghostMembers(['e44e62b3-1111-2222'], new Set<string>(), {})
-    expect(ghosts[0]?.label).toBe('e44e62b3…')
+    expect(ghosts[0]?.label).toBe('…')
+    expect(ghosts[0]?.label).not.toContain('e44e62b3')
     expect(ghosts[0]?.named).toBe(false)
+    const localized = ghostMembers(['e44e62b3-1111-2222'], new Set<string>(), {}, '未命名账号')
+    expect(localized[0]?.label).toBe('未命名账号')
   })
 
   it('treats an empty measured name as no name', () => {
     // The desktop app records `accountName: ''` for accounts it cannot name,
     // and an empty chip would render as a gap the user cannot read.
     const ghosts = ghostMembers(['abcdefgh-1'], new Set<string>(), { 'abcdefgh-1': '' })
-    expect(ghosts[0]?.label).toBe('abcdefgh…')
+    expect(ghosts[0]?.label).toBe('…')
+    expect(ghosts[0]?.label).not.toContain('abcdefgh')
     expect(ghosts[0]?.named).toBe(false)
   })
 
