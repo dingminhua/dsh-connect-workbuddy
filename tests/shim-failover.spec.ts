@@ -1237,6 +1237,27 @@ describe('a failed request explains why the pool had nowhere to go', () => {
     expect((await chat(shim)).body).toContain('被限流')
   })
 
+  it('does not blame account quota for a transport failure', async () => {
+    shim = mount({
+      chatStream: async () => ({
+        ok: false,
+        status: 0,
+        kind: 'server',
+        message: 'transport error: TypeError: fetch failed [UND_ERR_CONNECT_TIMEOUT]',
+      }),
+      failover: async () => undefined,
+      shortfall: async () => ({ message: '账号池仅有一个账号，本次请求已尝试该账号', transient: true }),
+    })
+    await shim.ready
+
+    const response = await chat(shim)
+    expect(response.status).toBe(502)
+    expect(response.body).toContain('账号池仅有一个账号，本次请求已尝试该账号')
+    expect(response.body).toContain('网络连接失败，不是账号额度问题')
+    expect(response.body).not.toContain('额度恢复')
+    expect(response.body).not.toContain('建议换一个模型继续')
+  })
+
   it('does not let a final hard-credit failure mask transient pool cooldowns', async () => {
     shim = mount({
       chatStream: async () => ({ ok: false, status: 402, kind: 'hard_credit', message: '{"msg":"Credits exhausted."}' }),
