@@ -171,6 +171,11 @@ function OAuthSignInForRegion({ t, region, onAdded }: OAuthSignInProps): ReactEl
   const endRequest = (controller: AbortController): void => {
     requests.current.delete(controller)
   }
+  const closePlaceholder = (): void => {
+    const placeholder = placeholderWindow.current
+    placeholderWindow.current = null
+    placeholder?.close()
+  }
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -180,8 +185,7 @@ function OAuthSignInForRegion({ t, region, onAdded }: OAuthSignInProps): ReactEl
       // The sign-in page may still be open in the placeholder when the user
       // changes region. It belongs to the discarded flow and must not linger
       // as a second, now-orphaned sign-in surface.
-      placeholderWindow.current?.close()
-      placeholderWindow.current = null
+      closePlaceholder()
     }
   }, [])
 
@@ -343,6 +347,10 @@ function OAuthSignInForRegion({ t, region, onAdded }: OAuthSignInProps): ReactEl
    * and the referrer would only ever have been the settings page.
    */
   function openPlaceholder(): Window | null {
+    // Starting a fresh login replaces the old sign-in surface. Close its
+    // handle first, or overwriting the ref below makes that window unreachable
+    // and leaves an unobserved login running beside the new one.
+    closePlaceholder()
     const placeholder = window.open('', '_blank')
     if (placeholder !== null) {
       placeholder.opener = null
@@ -406,6 +414,10 @@ function OAuthSignInForRegion({ t, region, onAdded }: OAuthSignInProps): ReactEl
   /** Open the dialog and begin the login in the same click: the placeholder
    * window must be created synchronously to count as a user gesture. */
   const beginSignIn = (): void => {
+    // One sign-in owns one login id and one placeholder handle. A new start
+    // while that flow is live would overwrite both, so the UI disables this
+    // button and the handler repeats the guard for programmatic/stale clicks.
+    if (phase.kind === 'opening' || phase.kind === 'waiting' || phase.kind === 'syncing') return
     setDialogOpen(true)
     void start(openPlaceholder())
   }
@@ -442,6 +454,7 @@ function OAuthSignInForRegion({ t, region, onAdded }: OAuthSignInProps): ReactEl
    * screen reader, where a lone 「扫码登录」 has no section to sit in.
    */
 
+  const loginInFlight = phase.kind === 'opening' || phase.kind === 'waiting' || phase.kind === 'syncing'
   const finishText = phase.kind === 'finished'
     ? phase.message === 'added'
       ? t('row.oauthDone', { accountName: phase.accountName === '' || phase.accountName === undefined ? t('row.accountUnnamed') : phase.accountName })
@@ -468,7 +481,7 @@ function OAuthSignInForRegion({ t, region, onAdded }: OAuthSignInProps): ReactEl
         <button
           type="button"
           className="dsm-btn dsm-btn-outline"
-          disabled={phase.kind === 'opening'}
+          disabled={loginInFlight}
           onClick={beginSignIn}
         >
           {phase.kind === 'opening' ? t('row.oauthStarting') : t(startKey)}
@@ -501,7 +514,10 @@ function OAuthSignInForRegion({ t, region, onAdded }: OAuthSignInProps): ReactEl
                       <button
                         type="button"
                         className="dsm-btn dsm-btn-outline"
-                        onClick={() => { setPhase({ kind: 'finished', message: 'cancelled' }) }}
+                        onClick={() => {
+                          closePlaceholder()
+                          setPhase({ kind: 'finished', message: 'cancelled' })
+                        }}
                       >
                         {t('row.oauthCancel')}
                       </button>
