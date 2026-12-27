@@ -511,8 +511,9 @@ function dotStyle(status: WorkBuddyWebUsage['status']): Record<string, string> {
  * one. This adapter supplies the management shell without inventing balances,
  * probes, or a usable batch target. Preferences are retained from the last
  * signed-in snapshot when one exists; a first-load broken credential gets a
- * neutral shell whose settings stay read-only because the card omits the
- * settings scope for it.
+ * neutral projection consumed by `AccountPool`'s management-only view, which
+ * deliberately renders no pool preferences rather than presenting defaults as
+ * if they were the user's saved configuration.
  */
 function accountManagementPool(
   accounts: readonly WorkBuddyWebAccount[],
@@ -3240,10 +3241,10 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    * Account-adding and account-migration controls, defined ONCE and rendered
    * in every state. Once the account workspace has opened, the pool owns them
    * even when the current roster is empty, so deleting the last account cannot
-   * move them elsewhere. Only the compact never-opened signed-out screen and a
-   * Host that supplies no pool block render them directly. Two JSX copies would
-   * be free to drift, and the states are the same feature — a user who learns
-   * these controls in one must find them in the same order in every other.
+   * move them elsewhere. Only the compact never-opened signed-out screen
+   * renders them directly. Two JSX copies would be free to drift, and the
+   * states are the same feature — a user who learns these controls in one must
+   * find them in the same order in every other.
    */
   const accountTools = (
     <>
@@ -3273,31 +3274,35 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
 
   const previousPool = lastPoolByRegion.current[activeRegion]
   /**
-   * The pool block for the account-management workspace.
+   * `AccountPool` receives a projection only after account management has
+   * opened. A real signed-in answer is used unchanged. With a cached answer,
+   * the signed-out projection retains that real configuration while replacing
+   * the roster with the current account list. Without any cached answer, the
+   * same neutral projection feeds the component's management-only view: only
+   * account add/remove actions render, never invented pool preferences.
    *
-   * Signed-in snapshots use the Host's answer unchanged. A signed-out snapshot
-   * with retained accounts gets an account-only projection, because the roster
-   * is still actionable even though no credential resolves. Keeping the cached
-   * configuration through the final deletion also keeps `AccountPool` mounted
-   * with an empty roster instead of letting its own `pool === undefined` guard
-   * unmount it and discard its local operation state.
+   * Keeping a projection available through the final deletion is what holds
+   * one `AccountPool` instance mounted. With a cached answer it is the full
+   * pool shell; without one it is the account-only shell. In both cases a
+   * `pool === undefined` guard inside the component must not erase the
+   * workspace around the action the user just completed.
    */
   const managementPool = signedIn
     ? status.pool
     : status.status === 'signed-out'
       && accountWorkspaceOpened
-      && (status.accounts.length > 0 || previousPool !== undefined)
       ? accountManagementPool(status.accounts, previousPool)
       : undefined
   /**
    * A first-load signed-out document carries no authority for pool preference
-   * values. Omitting the scope keeps the synthetic shell read-only while leaving
-   * its row-removal action available; a cached pool came from a real signed-in
-   * answer and remains safely editable.
+   * values. Its management-only view gets no scope at all; only a pool that
+   * came from a real signed-in answer remains editable.
    */
   const managementSettingsScope = signedIn || previousPool !== undefined
     ? settingsScope
     : undefined
+  const managementOnly =
+    managementPool !== undefined && !signedIn && previousPool === undefined
 
   /**
    * WHERE the readout sits — a two-way choice, active tab's region only
@@ -4590,6 +4595,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       t={t}
                       region={activeRegion}
                       pool={managementPool}
+                      {...managementOnly ? { managementOnly: true } : {}}
                       {...managementSettingsScope === undefined ? {} : { settingsScope: managementSettingsScope }}
                       // Account DISCOVERY lives with the pool now: the pool's
                       // member table is where accounts are chosen, so re-reading
