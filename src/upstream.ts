@@ -43,6 +43,7 @@ import type { DeviceTokenReader } from './device-token.ts'
 import type { TuringTokenSource } from './turing-sdk.ts'
 import { isRouterModelId } from './native-modality.ts'
 import { PRIVATE_DATA_HEADER, privateDataValue } from './private-data.ts'
+import { parseRequestUsageTime } from './request-usage-time.ts'
 import type { PrivateDataValue } from './private-data.ts'
 import { pruneTempDir, TEMP_MEDIA_KEEP } from './temp-files.ts'
 import { parseQueueAnswer } from './queue.ts'
@@ -357,7 +358,7 @@ export interface WorkBuddyRequestUsageRecord {
   requestId: string
   model: string
   credit: number
-  /** `requestTime` parsed as local time (ms). */
+  /** `requestTime` parsed as Asia/Shanghai time (ms). */
   atMs: number
 }
 
@@ -2357,8 +2358,8 @@ function conversationHeaders(
 ): Record<string, string> {
   // CHAT sends UUIDv7 in the 32-hex form the official client uses (issue #132),
   // plus `X-Request-ID` mirroring the message id: the gateway echoes that value
-  // as the SSE `id` and writes it into the usage page, so a hyphenated v4 id
-  // made one account's rows look like two different clients. Per-request ids stay
+  // as the SSE `id`; the per-request billing table is keyed by the sibling
+  // conversation-request id (mapped below for #435). Per-request ids stay
   // per-request; `X-Conversation-ID` alone can be pinned to `stableConversationId`.
   //
   // IMAGE keeps the hyphenated v4 it was measured with (2026-10-21: HTTP 200 at
@@ -8042,13 +8043,15 @@ export class WorkBuddyUpstreamClient {
    * explicitly reported `usage.credit = 0`, because some international models
    * say 0 in the stream while the account is still billed.
    *
-   * `range.startTime` / `range.endTime` are local `YYYY-MM-DD HH:mm:ss` strings
-   * (the API spells the timezone as a string; `Asia/Shanghai` is what the
-   * official page sends). Read-only.
+   * `range.startTime` / `range.endTime` are `YYYY-MM-DD HH:mm:ss` strings in
+   * `Asia/Shanghai` (the API spells the timezone as a string; this is what the
+   * official page sends). Read-only. The optional signal is the caller's total
+   * lookup budget, not a fresh per-request timeout.
    */
   async fetchRequestUsage(
     credential: WorkBuddyCredential,
     range: { startTime: string; endTime: string; pageNum?: number; pageSize?: number },
+    signal?: AbortSignal,
   ): Promise<WorkBuddyRequestUsageRecord[]> {
     const headers = await billingHeaders(credential, await this.wireIdentity(credential))
     headers['Language'] = 'zh-CN'
@@ -8062,7 +8065,7 @@ export class WorkBuddyUpstreamClient {
         pageNum: range.pageNum ?? 1,
         pageSize: range.pageSize ?? 50,
       }),
-      signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
+      signal: signal ?? AbortSignal.timeout(JSON_TIMEOUT_MS),
     })
     const envelope = await this.readEnvelopeFor(response, credential)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
@@ -8076,9 +8079,11 @@ export class WorkBuddyUpstreamClient {
       const row = raw as Record<string, unknown>
       const requestId = typeof row['requestId'] === 'string' ? row['requestId'] : ''
       const model = typeof row['model'] === 'string' ? row['model'] : ''
-      const credit = typeof row['credit'] === 'number' && Number.isFinite(row['credit']) ? row['credit'] : undefined
+      const credit = typeof row['credit'] === 'number' && Number.isFinite(row['credit']) && row['credit'] >= 0
+        ? row['credit']
+        : undefined
       const timeRaw = typeof row['requestTime'] === 'string' ? row['requestTime'] : ''
-      const atMs = timeRaw === '' ? Number.NaN : Date.parse(timeRaw.replace(' ', 'T'))
+      const atMs = timeRaw === '' ? Number.NaN : parseRequestUsageTime(timeRaw)
       if (requestId === '' || model === '' || credit === undefined || Number.isNaN(atMs)) continue
       records.push({ requestId, model, credit, atMs })
     }
