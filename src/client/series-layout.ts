@@ -204,13 +204,38 @@ export function stickyScrollRootOf(page: HTMLElement): HTMLElement {
   return scrollingElement instanceof HTMLElement ? scrollingElement : page
 }
 
+interface Scrollport {
+  top: number
+  bottom: number
+}
+
+function scrollportOf(scrollRoot: HTMLElement): Scrollport {
+  const rect = scrollRoot.getBoundingClientRect()
+  const document = scrollRoot.ownerDocument
+  // The document-scrolling element's border box describes its content height,
+  // not the visual viewport, so use the window height for that one fallback.
+  if (scrollRoot === document.scrollingElement) {
+    return {
+      top: rect.top,
+      bottom: document.defaultView?.innerHeight ?? rect.bottom,
+    }
+  }
+  // `getBoundingClientRect` includes borders and scrollbars; the sticky view
+  // rectangle is the inner scrollport those overlays subtract from.
+  const bottomInset = scrollRoot.offsetHeight - scrollRoot.clientTop - scrollRoot.clientHeight
+  return {
+    top: rect.top + scrollRoot.clientTop,
+    bottom: rect.bottom - bottomInset,
+  }
+}
+
 /** 根据页签与保存栏在真实滚动视口中的吸附位置显示边界。 */
 export function updateStickyTabs(
   page: HTMLElement,
   scrollRoot: HTMLElement = stickyScrollRootOf(page),
 ): void {
   const tabs = page.querySelector<HTMLElement>('[role="tablist"][class$="-panels"]')
-  const viewport = scrollRoot.getBoundingClientRect()
+  const viewport = scrollportOf(scrollRoot)
   const stuck = tabs !== null && scrollRoot.scrollTop > 0 && tabs.getBoundingClientRect().top <= viewport.top + 1
   page.dataset.tabsStuck = String(stuck)
   for (const bar of Array.from(page.querySelectorAll<HTMLElement>('[class$="-pool-save-row"],[class$="-pool-save-bar"]'))) {
@@ -232,10 +257,17 @@ export function updateStickyTabs(
 export function observeStickyLayout(page: HTMLElement): () => void {
   const scrollRoot = stickyScrollRootOf(page)
   const update = (): void => { updateStickyTabs(page, scrollRoot) }
-  update()
-  page.addEventListener('scroll', update, { passive: true })
-  if (scrollRoot !== page) scrollRoot.addEventListener('scroll', update, { passive: true })
   const view = page.ownerDocument.defaultView
+  // Viewport scrolling dispatches on the document/window rather than reliably
+  // reaching the html element returned as `document.scrollingElement`.
+  const scrollEventsBelongToView = scrollRoot === page.ownerDocument.scrollingElement
+  update()
+  if (scrollEventsBelongToView) {
+    view?.addEventListener('scroll', update, { passive: true })
+  } else {
+    page.addEventListener('scroll', update, { passive: true })
+    if (scrollRoot !== page) scrollRoot.addEventListener('scroll', update, { passive: true })
+  }
   view?.addEventListener('resize', update)
   const resizeObserver = typeof ResizeObserver === 'undefined'
     ? undefined
@@ -243,8 +275,12 @@ export function observeStickyLayout(page: HTMLElement): () => void {
   resizeObserver?.observe(page)
   if (scrollRoot !== page) resizeObserver?.observe(scrollRoot)
   return () => {
-    page.removeEventListener('scroll', update)
-    if (scrollRoot !== page) scrollRoot.removeEventListener('scroll', update)
+    if (scrollEventsBelongToView) {
+      view?.removeEventListener('scroll', update)
+    } else {
+      page.removeEventListener('scroll', update)
+      if (scrollRoot !== page) scrollRoot.removeEventListener('scroll', update)
+    }
     view?.removeEventListener('resize', update)
     resizeObserver?.disconnect()
   }

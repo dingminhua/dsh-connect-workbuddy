@@ -1,11 +1,34 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createElement as h } from 'react'
+import { WorkBuddyCard } from '../src/client/WorkBuddyCard.tsx'
 import {
   observeStickyLayout,
   seriesLayoutCss,
   stickyScrollRootOf,
   updateStickyTabs,
 } from '../src/client/series-layout.ts'
+import { fakeScope, mount, stubFetch, t } from './pool-render-helpers.tsx'
+
+afterEach(() => { vi.unstubAllGlobals() })
+
+function usageDocument(): Record<string, unknown> {
+  return {
+    status: 'signed-in',
+    accountId: 'account-a',
+    accountName: '账号A',
+    region: 'cn',
+    domain: 'www.workbuddy.cn',
+    tokenExpiresAtMs: Date.now() + 86_400_000,
+    selectionExplicit: true,
+    accounts: [{ accountId: 'account-a', accountName: '账号A' }],
+    models: [{ id: 'model-a', name: 'Model A', creditMultiplier: 1 }],
+    enabledModelIds: ['model-a'],
+    imageModelIds: [],
+    contextBudgets: {},
+    credits: { total: 100, expiringSoon: 0, packages: [] },
+  }
+}
 
 describe('sticky save bar boundary', () => {
   it('accounts for the negative bottom offset used to cover page padding', () => {
@@ -66,6 +89,38 @@ describe('sticky save bar boundary', () => {
     }
   })
 
+  it('measures inside the scroll root border and scrollbar inset', () => {
+    const host = document.createElement('div')
+    host.style.overflowY = 'auto'
+    const page = document.createElement('div')
+    const tabs = document.createElement('div')
+    tabs.className = 'dsm-workbuddy-panels'
+    tabs.setAttribute('role', 'tablist')
+    const bar = document.createElement('div')
+    bar.className = 'dsm-workbuddy-pool-save-bar'
+    page.append(tabs, bar)
+    host.append(page)
+    document.body.append(host)
+
+    Object.defineProperty(host, 'scrollTop', { configurable: true, value: 12 })
+    Object.defineProperty(host, 'clientTop', { configurable: true, value: 2 })
+    Object.defineProperty(host, 'clientHeight', { configurable: true, value: 494 })
+    Object.defineProperty(host, 'offsetHeight', { configurable: true, value: 500 })
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue({ top: 100, bottom: 600 } as DOMRect)
+    vi.spyOn(tabs, 'getBoundingClientRect').mockReturnValue({ top: 102 } as DOMRect)
+    vi.spyOn(bar, 'getBoundingClientRect').mockReturnValue({ bottom: 596 } as DOMRect)
+    vi.spyOn(bar, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+
+    try {
+      updateStickyTabs(page)
+      expect(page.dataset.tabsStuck).toBe('true')
+      expect(bar.dataset.saveStuck).toBe('true')
+    } finally {
+      host.remove()
+      vi.restoreAllMocks()
+    }
+  })
+
   it('observes the resolved scroll ancestor and removes every listener on cleanup', () => {
     const host = document.createElement('div')
     host.style.overflowY = 'auto'
@@ -97,6 +152,81 @@ describe('sticky save bar boundary', () => {
       expect(page.dataset.tabsStuck).toBe('true')
     } finally {
       host.remove()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('re-arms a ResizeObserver cleanly across StrictMode-style cleanup', () => {
+    const observers: TestResizeObserver[] = []
+    class TestResizeObserver implements ResizeObserver {
+      disconnectCount = 0
+
+      constructor(_callback: ResizeObserverCallback) {
+        observers.push(this)
+      }
+
+      observe(_target: Element, _options?: ResizeObserverOptions): void {}
+
+      unobserve(_target: Element): void {}
+
+      disconnect(): void {
+        this.disconnectCount += 1
+      }
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+
+    const host = document.createElement('div')
+    host.style.overflowY = 'auto'
+    const page = document.createElement('div')
+    host.append(page)
+    document.body.append(host)
+
+    try {
+      const firstCleanup = observeStickyLayout(page)
+      firstCleanup()
+      const secondCleanup = observeStickyLayout(page)
+      secondCleanup()
+      expect(observers).toHaveLength(2)
+      expect(observers.map(observer => observer.disconnectCount)).toEqual([1, 1])
+    } finally {
+      host.remove()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('wires the Settings card to the host column that actually scrolls it', async () => {
+    stubFetch(() => ({ body: usageDocument() }))
+    const Host = () => h(
+      'div',
+      { style: { overflowY: 'auto' } },
+      h(WorkBuddyCard as never, { t, settingsScope: fakeScope(), surface: 'settings' }),
+    )
+    const m = await mount(Host, {})
+    let live = true
+
+    try {
+      await m.settle()
+      const host = m.container.firstElementChild as HTMLElement
+      const page = host.querySelector<HTMLElement>('.dsm-workbuddy-settings')
+      const tabs = page?.querySelector<HTMLElement>('.dsm-workbuddy-panels')
+      expect(page, 'the Settings card did not render').not.toBeNull()
+      expect(tabs, 'the signed-in card rendered no sticky tab strip').not.toBeNull()
+
+      Object.defineProperty(host, 'scrollTop', { configurable: true, value: 12 })
+      vi.spyOn(host, 'getBoundingClientRect').mockReturnValue({ top: 100, bottom: 600 } as DOMRect)
+      const tabRect = vi.spyOn(tabs as HTMLElement, 'getBoundingClientRect')
+        .mockReturnValue({ top: 100 } as DOMRect)
+      host.dispatchEvent(new Event('scroll'))
+
+      expect(page?.dataset.tabsStuck).toBe('true')
+      await m.unmount()
+      live = false
+      Object.defineProperty(host, 'scrollTop', { configurable: true, value: 0 })
+      tabRect.mockReturnValue({ top: 200 } as DOMRect)
+      host.dispatchEvent(new Event('scroll'))
+      expect(page?.dataset.tabsStuck, 'unmount left the host scroll listener attached').toBe('true')
+    } finally {
+      if (live) await m.unmount()
       vi.restoreAllMocks()
     }
   })
