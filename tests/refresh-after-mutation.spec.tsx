@@ -93,7 +93,7 @@ describe('a row removal keeps its veil up until the list re-read lands', () => {
     expect(rows.map(row => row.textContent ?? '').join('\n')).not.toContain('A2')
     expect(rows).toHaveLength(1)
     expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(1)
-    expect(view.container.querySelectorAll('.dsm-workbuddy-pool-alias-row')).toHaveLength(1)
+    expect(view.container.querySelectorAll('.dsm-workbuddy-pool-alias-edit')).toHaveLength(1)
     expect(view.text()).toContain('row.poolRowRemovedStaleRefresh|accountName=A2')
     expect(view.container.querySelector('[role="alert"]')).toBeNull()
     expect(view.text()).not.toContain('row.poolLogBatchFailed')
@@ -116,7 +116,7 @@ describe('a row removal keeps its veil up until the list re-read lands', () => {
     await view.settle()
     expect(view.container.querySelector('.dsm-workbuddy-pool-warn[role="status"]')).toBeNull()
     expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(2)
-    expect(view.container.querySelectorAll('.dsm-workbuddy-pool-alias-row')).toHaveLength(2)
+    expect(view.container.querySelectorAll('.dsm-workbuddy-pool-alias-edit')).toHaveLength(2)
     await view.unmount()
   })
 
