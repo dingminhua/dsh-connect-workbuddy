@@ -260,7 +260,7 @@ One class of state in the pool **does not go through a draft**: probe results, c
 
 ## Install
 
-> ⚠️ **Version requirement: DSH 0.1.7-rc.1 or newer (current window: `0.1.7-rc.1` – `0.4.x`).** Since v2.1.0 this plugin only supports hosts on DSH 0.1.7-rc.1 and above (older hosts cannot resolve the dependencies to install this version); hosts on 0.1.5 and earlier should stay on v2.0.15. The upper bound is **`<0.5.0-0`**; `0.3.0-rc.1` and `0.4.0-alpha.1` are verified on real hosts, and the 0.5.0 line is explicitly refused. See [Supported host range](#supported-host-range) below.
+> ⚠️ **Version requirement: DSH 0.1.7-rc.1 or newer (current window: `0.1.7-rc.1` – `0.4.x`).** Since v2.1.0 this plugin only supports hosts on DSH 0.1.7-rc.1 and above (older hosts cannot resolve the dependencies to install this version); hosts on 0.1.5 and earlier should stay on v2.0.15. The upper bound is **`<0.5.0-0`**; `0.3.0-rc.1`, `0.4.0-alpha.1` and `0.4.0-rc.1` are verified on real hosts, and the 0.5.0 line is explicitly refused. See [Supported host range](#supported-host-range) below.
 
 > ⚠️ **For the CN 「channel verification」 400 (`code 11128`), make sure the plugin is ≥ 5.14.1.** From 5.13.1 the plugin rewrites the known fixed fingerprints **before the request is sent**, and 5.14.0 adds the Web-GUI paragraph's SECOND sentence (#167, the branch still reproducing on 5.13.1); 5.12.x and earlier only had the neutral-head + zero-width ladder, which measured **400 on every rung** for the same body (matrix in [#164](https://github.com/dingminhua/dsh-connect-workbuddy/issues/164)). Anyone left on an older build keeps hitting a 400 that is already fixed, and it looks like "fails every single time, restarting does nothing".
 >
@@ -295,6 +295,7 @@ DSH's shipped gate (`evaluatePluginCompatibility` in `packages/boot/app-boot/src
 | `0.3.0-rc.1` | ✅ supported (verified: peer gate, React 19 client, `SlotCore` from `./client`, pi-ai 1.9) |
 | other `0.3.x` prereleases / GA | ⚠️ inside the declared range, not individually verified |
 | `0.4.0-alpha.1` | ✅ supported (verified: npm host gate, real Loader, Web settings/Models pages, pi-ai 1.11) |
+| `0.4.0-rc.1` | ✅ supported (verified: active Desktop profile load, rc.1 dependency baseline, full suite) |
 | other `0.4.x` prereleases / GA | ⚠️ inside the declared range, not individually verified |
 | `0.5.0-0` and above | ❌ explicitly refused (that line is unverified) |
 | `0.1.6` and earlier | ❌ explicitly refused (0.1.5 users should stay on v2.0.15) |
@@ -310,7 +311,7 @@ DSH's shipped gate (`evaluatePluginCompatibility` in `packages/boot/app-boot/src
 > type-only imports of the retired `@deepseek-ai/dsh-client-ui-settings-plugins` package are gone, `SlotCore` resolves from
 > `@deepseek-ai/dsh-client-ui-slots/client`, and the full suite is green on `0.3.0-rc.1` + React `19.3.1` + pi-ai `1.10.0`.
 
-> **`0.4.0-alpha.1` is verified**: the shipped gate admits the plugin, it installs into an isolated profile, boots through the real Loader, and its settings / Models provider surfaces render on the Web client with zero console errors; typecheck and the full suite are green on `0.4.0-alpha.1` + React `19.3.1` + pi-ai `1.11.0`. Other 0.4.x versions are admitted by the range but not individually verified.
+> **`0.4.0-alpha.1` and `0.4.0-rc.1` are verified**: alpha.1 passed the shipped gate, isolated profile install, real Loader and Web settings/Models rendering; rc.1 is active in the current Desktop profile, and typecheck plus the full suite are green on the rc.1 dependency baseline (`cordis 4.3.0`, `schemastery 3.21.0`, React `19.3.1`, pi-ai `1.11.0`). Other 0.4.x versions are admitted by the range but not individually verified.
 
 > **On `0.2.x` prereleases (corrected in v4.7.0)**: this table previously listed `0.2.0-rc.1` as "✅ supported". That was **wrong**.
 > npm semver admits a prerelease only when a comparator carries a prerelease on the **same `major.minor.patch` tuple**.

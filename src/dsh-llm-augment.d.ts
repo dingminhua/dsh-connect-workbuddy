@@ -2,7 +2,7 @@
  * Module augmentation for `MessageSourceMap`.
  *
  * `MessageSource` is `MessageSourceMap[keyof MessageSourceMap]`, and the map is
- * MERGE-EXTENSIBLE on purpose — `@deepseek-ai/dsh-llm`'s own doc comment on it
+ * MERGE-EXTENSIBLE on purpose — `@deepseek-ai/dsh-llm/types`'s own doc comment on it
  * reads: "each producer declares its own `kind` in its own module; there is no
  * shared catch-all `plugin` kind … consumers fall through unknown kinds."
  *
@@ -14,7 +14,9 @@
  *
  * `dsh-connect-atomcode` does the same thing with `'atomcode-bridge'`.
  */
-declare module '@deepseek-ai/dsh-llm' {
+import type {} from '@deepseek-ai/dsh-llm/types'
+
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'codebuddy-bridge': {
       kind: 'codebuddy-bridge'

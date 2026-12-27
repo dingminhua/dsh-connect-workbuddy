@@ -61,7 +61,7 @@ jobs:
   # The pi-ai generation matrix.
   #
   # WHY THE MAIN JOB IS NOT ENOUGH. `pnpm-workspace.yaml` pins the pi-ai that
-  # the workspace installs. The main baseline is DSH 0.4.0-alpha.1 with pi-ai
+  # the workspace installs. The main baseline is DSH 0.4.0-rc.1 with pi-ai
   # 1.11.0; this matrix deliberately keeps 1.1/1.3 to exercise the other
   # dispositions. A single pin can only ever exercise ONE generation,
   # and this plugin's behaviour around thinking blocks depends on which
