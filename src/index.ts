@@ -215,6 +215,7 @@ import type { RosterSeenStore } from './roster-seen-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import { WorkBuddyUpstreamClient, APP_VERSION, businessCodeOf, knownRegionOf, regionOf, growthHostOf, isTravelNoBuddyError, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
+import { RequestUsageClaims, addSettledTurnCredit, lookupRequestUsageCredit, requestUsageIdForMessage } from './request-usage.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
@@ -2327,6 +2328,31 @@ export function apply(ctx: Context, config: Config): void {
      * actually matters for spending decisions.
      */
     const turnCredits = (turnCreditsByRegion[region] ??= { total: 0, turns: 0, unknownTurns: 0 })
+    /**
+     * #435 follow-up: the real charge of an international request whose stream
+     * explicitly reported `credit = 0`. Attribution is exact-id only and shared
+     * with ordinary positive streams, so a nearby or free request can never
+     * inherit another row's charge.
+     */
+    const requestUsageClaims = new RequestUsageClaims()
+    const lookupRequestCredit = async (
+      credential: WorkBuddyCredential,
+      modelId: string,
+      startedAtMs: number,
+      responseId?: string,
+      signal?: AbortSignal,
+    ): Promise<number | undefined> => {
+      return lookupRequestUsageCredit({
+        client,
+        claims: requestUsageClaims,
+        credential,
+        region,
+        modelId,
+        startedAtMs,
+        ...responseId === undefined ? {} : { responseId },
+        ...signal === undefined ? {} : { signal },
+      })
+    }
     const shim = createWorkBuddyShim({
       store,
       client,
@@ -2375,6 +2401,21 @@ export function apply(ctx: Context, config: Config): void {
       // Issue #330: remember which model this region is actually using, so the
       // availability probe measures THAT one instead of a separate preference.
       onRequestModel: modelId => { lastRequestModelByRegion[region] = modelId },
+      // #435 follow-up: some international models explicitly report
+      // `usage.credit = 0` in the stream while the account is still billed.
+      // The official per-request usage table carries the real charge, so a
+      // zero-reported stream looks its figure up there.
+      lookupRequestCredit,
+      onCreditCorrection: credit => {
+        // onUpstreamUsage already counted the stream's explicit zero. Add only
+        // the settled delta so the card's total and last-turn figure agree with
+        // the reply footer without double-counting positive streams.
+        addSettledTurnCredit(turnCredits, credit)
+      },
+      onRequestUsageClaim: responseId => {
+        const requestId = requestUsageIdForMessage(responseId)
+        if (requestId !== undefined) requestUsageClaims.claim(requestId)
+      },
       onUpstreamUsage: (usage, accountId) => {
         // Issue #320: count the turn's credits before handing the counts to the
         // body report, so the readout works whether or not reporting is on.
