@@ -103,6 +103,12 @@ describe('account-management workspace state', () => {
     // The pool owns the one copy of the add/transfer controls; the compact
     // signed-out fallback must not render a second copy in parallel.
     expect(view.container.querySelectorAll('.dsm-workbuddy-pool-tools')).toHaveLength(1)
+    // There is no authentic pool snapshot behind this screen, so none of its
+    // preference editors may imply that neutral defaults are the saved config.
+    expect(view.container.querySelector('.dsm-workbuddy-pool-settings')).toBeNull()
+    expect(view.container.querySelector('.dsm-workbuddy-pool-aliases')).toBeNull()
+    expect(view.container.querySelector('.dsm-workbuddy-pool-table')).toBeNull()
+    expect(view.button('row.accountsRescan').disabled).toBe(false)
 
     // No tab may point at a control that was omitted for this signed-out state.
     const tabs = Array.from(tablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])
@@ -131,6 +137,43 @@ describe('account-management workspace state', () => {
     const tablist = view.container.querySelector('.dsm-workbuddy-panels')
     const pool = view.container.querySelector('.dsm-workbuddy-pool')
     const tools = view.container.querySelector('.dsm-workbuddy-pool-tools')
+    const settings = view.container.querySelector('.dsm-workbuddy-pool-settings')
+    expect(tablist).not.toBeNull()
+    expect(pool).not.toBeNull()
+    expect(tools).not.toBeNull()
+    expect(settings).not.toBeNull()
+    expect(view.toggles()[0]?.checked, 'the cached real pool config must survive').toBe(true)
+
+    await view.click(view.button('row.poolRowRemove'))
+    await view.settle()
+
+    expect(view.container.querySelector('[aria-label^="row.poolRowRemoveAria|accountName=账号A"]'))
+      .toBeNull()
+    expect(view.container.querySelector('.dsm-workbuddy-panels')).toBe(tablist)
+    expect(view.container.querySelector('.dsm-workbuddy-pool')).toBe(pool)
+    expect(view.container.querySelector('.dsm-workbuddy-pool-tools')).toBe(tools)
+    expect(view.container.querySelector('.dsm-workbuddy-pool-settings')).toBe(settings)
+    expect(view.toggles()[0]?.checked, 'cached config must not be replaced by defaults').toBe(true)
+    expect(view.container.querySelector('#dsm-workbuddy-tab-accounts')?.getAttribute('aria-selected'))
+      .toBe('true')
+    await view.unmount()
+  })
+
+  it('keeps the management-only pool mounted after the final deletion without a cached pool', async () => {
+    let usage: Record<string, unknown> = signedOutWithAccount(true)
+    stubFetch((url: string, init: { method?: string }) => {
+      if (url.includes('action=remove') && init?.method === 'POST') {
+        usage = EMPTY_SIGNED_OUT
+        return { body: { removed: true } }
+      }
+      return url.startsWith(USAGE_PATH) ? { body: usage } : { body: {} }
+    })
+    const view = await mount(WorkBuddyCard, { t, settingsScope: fakeScope(), surface: 'settings' })
+    await view.settle()
+
+    const tablist = view.container.querySelector('.dsm-workbuddy-panels')
+    const pool = view.container.querySelector('.dsm-workbuddy-pool')
+    const tools = view.container.querySelector('.dsm-workbuddy-pool-tools')
     expect(tablist).not.toBeNull()
     expect(pool).not.toBeNull()
     expect(tools).not.toBeNull()
@@ -143,8 +186,7 @@ describe('account-management workspace state', () => {
     expect(view.container.querySelector('.dsm-workbuddy-panels')).toBe(tablist)
     expect(view.container.querySelector('.dsm-workbuddy-pool')).toBe(pool)
     expect(view.container.querySelector('.dsm-workbuddy-pool-tools')).toBe(tools)
-    expect(view.container.querySelector('#dsm-workbuddy-tab-accounts')?.getAttribute('aria-selected'))
-      .toBe('true')
+    expect(view.container.querySelector('.dsm-workbuddy-pool-settings')).toBeNull()
     await view.unmount()
   })
 
