@@ -237,7 +237,10 @@ export interface AccountPoolProps {
    * landed. A row removal keeps its veil up until then: the row is still on
    * screen while the re-read is in flight, and dismissing the veil before the
    * fresh props arrive is precisely what made a delete look like it had not
-   * happened. Callers that cannot await it keep the fire-and-forget void form.
+   * happened. For a removal, resolving `undefined` or `false` means the read
+   * failed after the Host committed the write. Callers that cannot report an
+   * outcome keep the old fire-and-forget void form and are treated as
+   * unobserved rather than as a failed write.
    */
   onRefresh?: () => void | Promise<unknown>
   /**
@@ -299,6 +302,34 @@ const LOG_LIMIT = 60
  * switches.
  */
 const logStore = new Map<WorkBuddyWebRegion, readonly PoolLogEntry[]>()
+
+type RefreshOutcome = 'unobserved' | 'applied' | 'failed'
+
+/**
+ * Await the parent's display refresh without conflating it with the write that
+ * preceded it.
+ *
+ * Production passes `refreshUsage`, which resolves a non-empty usage document
+ * when the new snapshot was applied and `undefined` when the read failed. The
+ * old fire-and-forget `void` form deliberately remains "unobserved": callers
+ * that never promise an outcome do not make a completed write look failed.
+ */
+async function observeRefresh(onRefresh: AccountPoolProps['onRefresh']): Promise<RefreshOutcome> {
+  if (onRefresh === undefined) return 'unobserved'
+  let pending: void | Promise<unknown>
+  try {
+    pending = onRefresh()
+  } catch {
+    return 'failed'
+  }
+  if (pending === undefined) return 'unobserved'
+  try {
+    const result = await pending
+    return result === undefined || result === false ? 'failed' : 'applied'
+  } catch {
+    return 'failed'
+  }
+}
 
 /**
  * Whether two id sets are equal, ignoring order.
@@ -415,6 +446,20 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
   const [staleNotice, setStaleNotice] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState<'checkin' | 'test' | 'growth-redeem' | 'growth-activity' | 'travel' | undefined>(undefined)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
+  /**
+   * A committed write whose consequence could not yet be reconciled with the
+   * parent's snapshot. This is a warning, not an action failure.
+   */
+  const [actionNotice, setActionNotice] = useState<string | undefined>(undefined)
+  /**
+   * Account rows whose removal the Host already accepted, but which the stale
+   * `pool` prop can still contain until a successful refresh arrives.
+   *
+   * Keeping the ids locally is what prevents a committed delete from turning
+   * back into a clickable row when only the follow-up usage read failed. A new
+   * pool document is the Host's newer truth and retires the local overlay.
+   */
+  const [removedAccountIds, setRemovedAccountIds] = useState<ReadonlySet<string>>(() => new Set())
   // Seeded from the shared store so a remount continues the same history.
   const [log, setLog] = useState<readonly PoolLogEntry[]>(() => logStore.get(region) ?? [])
   // The two pools keep separate histories; switching tabs swaps which one is
@@ -422,6 +467,10 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
   useEffect(() => {
     setLog(logStore.get(region) ?? [])
   }, [region])
+  useEffect(() => {
+    setRemovedAccountIds(new Set())
+    setActionNotice(undefined)
+  }, [pool, region])
   // Which region the drafts belong to. Switching tabs must not carry one
   // region's unsaved edits onto the other, and the two pools are independent.
   const [draftRegion, setDraftRegion] = useState<WorkBuddyWebRegion | undefined>(undefined)
@@ -459,6 +508,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     // Empty string = cleared; the label helper treats it as no alias.
     return { ...account, alias: override.value ?? '' }
   })
+  const visibleAccounts = mergedAccounts.filter(account => !removedAccountIds.has(account.accountId))
   const accountLabels = accountDisplayLabels(
     mergedAccounts.map(account => ({
       id: account.accountId,
@@ -1390,6 +1440,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     setRowBusyAccountId(accountId)
     setRowBusyAction('remove')
     setActionError(undefined)
+    setActionNotice(undefined)
     const url = withWorkBuddyRegionAndAction(WORKBUDDY_POOL_PATH, region, 'remove')
       + '&' + WORKBUDDY_POOL_ACCOUNT_PARAM + '=' + encodeURIComponent(accountId)
     try {
@@ -1412,6 +1463,10 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
         }))
       }
       if (!mounted.current) return
+      // From here on the Host has committed the dismissal. Even when the
+      // follow-up read fails, the stale row must not come back as clickable:
+      // a second POST would describe a delete that already succeeded.
+      setRemovedAccountIds(previous => new Set(previous).add(accountId))
       appendLog(
         body?.removed === true
           ? t('row.poolRowRemoved', { accountName: name })
@@ -1420,12 +1475,16 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
             }),
         body?.removed === true ? 'ok' : 'info',
       )
-      // AWAIT the re-read. The row is still rendered from the OLD snapshot
-      // until it lands, and the veil is what covers that gap — dropping it
-      // here (as the fire-and-forget call did) left the deleted row sitting
-      // on screen with no sign that anything was still happening, which reads
-      // as a delete that did not work.
-      await onRefresh?.()
+      // Keep the veil until the re-read settles. A failed/undefined result is
+      // a display-refresh problem after a verified removal, so report it on
+      // that channel instead of entering the catch block that says the action
+      // itself failed and nothing ran.
+      const refreshed = await observeRefresh(onRefresh)
+      if (refreshed === 'failed' && mounted.current) {
+        const notice = t('row.poolRowRemovedStaleRefresh', { accountName: name })
+        setActionNotice(notice)
+        appendLog(notice, 'warn')
+      }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : t('row.requestFailed')
       if (mounted.current) {
@@ -2154,7 +2213,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       h(AccountAliasEditor, {
         t,
         region,
-        accounts: mergedAccounts
+        accounts: visibleAccounts
           .map((account, index) => ({ account, index }))
           .sort((left, right) => {
             const lo = typeof left.account.ordinal === 'number' ? left.account.ordinal : Number.MAX_SAFE_INTEGER
@@ -2178,7 +2237,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
         // the card. The values are self-describing (checkbox + name, credits
         // figure, verdict line, buttons), so the table goes straight to rows.
         ...(() => {
-          const ordered = sortAccountsByOrder(mergedAccounts, orderIds)
+          const ordered = sortAccountsByOrder(visibleAccounts, orderIds)
           // `memberSeen` counts how many member rows we've emitted so far, 0-based
           // among members (not among all rows). The first/last member row needs to
           // know where it sits to disable the ↑ on the first and ↓ on the last.
@@ -2325,6 +2384,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
 
     actionError === undefined ? null
       : h('p', { className: 'dsm-workbuddy-pool-error', role: 'alert' }, actionError),
+    actionNotice === undefined ? null
+      : h('p', { className: 'dsm-workbuddy-pool-warn', role: 'status' }, actionNotice),
 
     renderSettings({
       t, pool, active, dirty, saving, siblingBusy: siblingBusy === true,

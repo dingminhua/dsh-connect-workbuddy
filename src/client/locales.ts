@@ -754,6 +754,7 @@ export const en = {
   'row.poolRowRemoveHint': 'Remove this account from the list. The WorkBuddy desktop app is not signed out — it keeps its own sign-in. Removing only hides the account here; 「Detect accounts again」 brings it back.',
   'row.poolRowRemoveAria': 'Remove the stored credential of {accountName}',
   'row.poolRowRemoved': '{accountName}: hidden from the list. 「Detect accounts again」 re-adds it; the desktop app stays signed in.',
+  'row.poolRowRemovedStaleRefresh': '{accountName} was removed, but the account list could not refresh. This page keeps the row hidden; the next successful refresh will reconcile it with the Host.',
   'row.poolRowRemoving': 'Removing the account…',
   'row.poolRowRemoveDesktopOnly': '{accountName}: hidden from the list — this account comes from the desktop app\'s own sign-in, which is left untouched. 「Detect accounts again」 re-adds it.',
   // Device-header tier and the per-account gear (虚拟值 / 真实值).
@@ -1746,6 +1747,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.poolRowRemoveHint': '把这个账号从列表中移除。桌面 App 不会被退出登录——它保留自己的登录状态。移除只是暂时隐藏，点「重新检测账号」即可找回。',
   'row.poolRowRemoveAria': '删除 {accountName} 的已存凭据',
   'row.poolRowRemoved': '{accountName}：已从列表中隐藏。点「重新检测账号」会重新加入，桌面 App 的登录不受影响。',
+  'row.poolRowRemovedStaleRefresh': '{accountName} 已删除，但账号列表刷新失败。本页会继续隐藏这一行；下次刷新成功后，再与 Host 同步。',
   'row.poolRowRemoving': '正在删除账号…',
   'row.poolRowRemoveDesktopOnly': '{accountName}：已从列表中隐藏——这个账号来自桌面 App 自己的登录，该登录未被改动。点「重新检测账号」会重新加入。',
   // 设备头档位与逐账号齿轮。中文这几句的要点与英文一致：**「真实值」= 所有账号

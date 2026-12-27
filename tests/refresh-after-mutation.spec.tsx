@@ -51,7 +51,7 @@ describe('a row removal keeps its veil up until the list re-read lands', () => {
     // removal does NOT await it, the veil is already gone here — and the row
     // is still on screen from the stale props, which is the defect.
     let releaseRefresh: (() => void) | undefined
-    const refresh = vi.fn(() => new Promise<void>(resolve => { releaseRefresh = resolve }))
+    const refresh = vi.fn(() => new Promise<boolean>(resolve => { releaseRefresh = resolve.bind(null, true) }))
     stubFetch(url => url.includes(POOL_PATH)
       ? { body: { removed: true } }
       : { body: {} })
@@ -67,6 +67,46 @@ describe('a row removal keeps its veil up until the list re-read lands', () => {
     releaseRefresh?.()
     await view.settle()
     expect(view.container.querySelector('.dsm-workbuddy-veil')).toBeNull()
+    await view.unmount()
+  })
+
+  it('keeps a committed removal hidden when the follow-up refresh resolves undefined', async () => {
+    // `refreshUsage` reports a failed read by RESOLVING undefined rather than
+    // throwing. The removal POST has already succeeded, so that undefined must
+    // retire the stale row locally and must not be reported as "nothing ran".
+    const refresh = vi.fn(async () => undefined)
+    stubFetch(url => url.includes(POOL_PATH)
+      ? { body: { removed: true } }
+      : { body: {} })
+    const view = await mount(AccountPool, poolProps({ onRefresh: refresh }))
+    const removeButtons = view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')
+    expect(removeButtons.length).toBe(2)
+    await view.click(removeButtons[1]!)
+    await view.settle()
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(view.container.querySelector('.dsm-workbuddy-veil')).toBeNull()
+    const rows = Array.from(view.container.querySelectorAll<HTMLElement>('.dsm-workbuddy-pool-row'))
+    expect(rows.map(row => row.textContent ?? '').join('\n')).not.toContain('A2')
+    expect(rows).toHaveLength(1)
+    expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(1)
+    expect(view.text()).toContain('row.poolRowRemovedStaleRefresh|accountName=A2')
+    expect(view.container.querySelector('[role="alert"]')).toBeNull()
+    expect(view.text()).not.toContain('row.poolLogBatchFailed')
+    expect(view.text()).not.toContain('row.poolSaveFailed')
+
+    // A later successful snapshot is the Host's newer truth. It retires the
+    // local hide overlay (and the stale-refresh status) without another click.
+    await view.update(poolProps({
+      onRefresh: refresh,
+      pool: poolOf({
+        memberAccountIds: ['a1'],
+        effectiveMemberAccountIds: ['a1'],
+        accounts: [accountOf({ accountId: 'a1', accountName: 'A1', current: true })],
+      }),
+    }))
+    await view.settle()
+    expect(view.container.querySelector('.dsm-workbuddy-pool-warn[role="status"]')).toBeNull()
     await view.unmount()
   })
 })
