@@ -2,12 +2,14 @@
 /**
  * The account-management workspace is not equivalent to a usable credential.
  *
- * Three independent facts have to survive this screen:
+ * Four independent facts have to survive this screen:
  *
  *   ACCOUNTS     a local roster can exist while no credential resolves; those
  *                rows must still be visible and removable;
  *   WORKSPACE    deleting the last row must keep the section shell (and the
  *                mounted pool that owns its operation state) in place;
+ *   REFRESH      a failed read after a committed delete must not replace that
+ *                management projection with the roster-less error variant;
  *   ARIA         a tabpanel may name a tab only while that tab actually exists.
  *
  * The compact signed-out screen has none of the first two facts yet. It is the
@@ -187,6 +189,57 @@ describe('account-management workspace state', () => {
     expect(view.container.querySelector('.dsm-workbuddy-pool')).toBe(pool)
     expect(view.container.querySelector('.dsm-workbuddy-pool-tools')).toBe(tools)
     expect(view.container.querySelector('.dsm-workbuddy-pool-settings')).toBeNull()
+    await view.unmount()
+  })
+
+  it('keeps the management pool and tools mounted when delete succeeds but its refresh fails', async () => {
+    let failRefresh = false
+    stubFetch((url: string, init: { method?: string }) => {
+      if (url.includes('action=remove') && init?.method === 'POST') {
+        failRefresh = true
+        return { body: { removed: true } }
+      }
+      return url.startsWith(USAGE_PATH)
+        ? failRefresh
+          ? { status: 500, body: { error: 'usage unavailable' } }
+          : { body: signedOutWithAccount(true) }
+        : { body: {} }
+    })
+    const view = await mount(WorkBuddyCard, { t, settingsScope: fakeScope(), surface: 'settings' })
+    await view.settle()
+
+    const pool = view.container.querySelector('.dsm-workbuddy-pool')
+    const tools = view.container.querySelector('.dsm-workbuddy-pool-tools')
+    expect(pool).not.toBeNull()
+    expect(tools).not.toBeNull()
+
+    await view.click(view.button('row.poolRowRemove'))
+    await view.settle()
+
+    expect(view.text()).toContain('row.usageErrorHint|message=HTTP 500')
+    expect(view.container.querySelector('.dsm-workbuddy-pool'), 'a failed refresh must not unmount the management pool').toBe(pool)
+    expect(view.container.querySelector('.dsm-workbuddy-pool-tools'), 'a failed refresh must not remount the account tools').toBe(tools)
+    await view.unmount()
+  })
+
+  it('does not lend the cached management roster to another region', async () => {
+    stubFetch((url: string) => url.startsWith(USAGE_PATH)
+      ? url.includes('region=global')
+        ? { status: 500, body: { error: 'usage unavailable' } }
+        : { body: signedOutWithAccount(true) }
+      : { body: {} })
+    const view = await mount(WorkBuddyCard, { t, settingsScope: fakeScope(), surface: 'settings' })
+    await view.settle()
+    expect(view.container.querySelector('.dsm-workbuddy-pool')).not.toBeNull()
+
+    const globalTab = Array.from(view.container.querySelectorAll('button'))
+      .find(button => button.textContent?.includes('row.tabGlobal'))
+    expect(globalTab).toBeDefined()
+    await view.click(globalTab as Element)
+    await view.settle()
+
+    expect(view.text()).toContain('row.usageErrorHint|message=HTTP 500')
+    expect(view.container.querySelector('.dsm-workbuddy-pool')).toBeNull()
     await view.unmount()
   })
 

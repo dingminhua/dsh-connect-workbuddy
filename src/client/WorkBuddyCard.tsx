@@ -26,7 +26,7 @@
 import { resolveRequestUrl } from './request-url.ts'
 import { formatSpent } from './credit-format.ts'
 import { lapsingOf } from './credit-lapse.ts'
-import { Component, useCallback, useEffect, useRef, useState } from 'react'
+import { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createElement as h } from 'react'
 import { AccountChoices } from './SessionAccount.tsx'
 import { accountDisplayLabel, accountDisplayLabels } from './account-labels.ts'
@@ -879,6 +879,19 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    */
   const lastPoolByRegion = useRef<Partial<Record<WorkBuddyWebRegion, WorkBuddyWebPool>>>({})
   /**
+   * Last signed-out account roster, per region.
+   *
+   * A failed usage read replaces a signed-out snapshot with the bare error
+   * variant, which intentionally carries no accounts. The management workspace
+   * still owns the operation that triggered that read (for example a committed
+   * delete), so keep the last roster separately: the pool and its add/import /
+   * export tools must stay mounted while the error banner offers a retry. A
+   * later successful signed-out answer replaces this roster; another region
+   * never inherits it.
+   */
+  const lastSignedOutAccountsByRegion =
+    useRef<Partial<Record<WorkBuddyWebRegion, readonly WorkBuddyWebAccount[]>>>({})
+  /**
    * The Host's loopback gate refused THIS card's own request (403, issue #261).
    *
    * Card-level, not per-region: the gate refuses every plugin route before any
@@ -1395,6 +1408,15 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
     ? panel
     : 'accounts'
   const signedInPool = signedIn ? status.pool : undefined
+  const signedOutAccounts = status.status === 'signed-out' ? status.accounts : undefined
+
+  useEffect(() => {
+    if (signedOutAccounts === undefined) return
+    lastSignedOutAccountsByRegion.current = {
+      ...lastSignedOutAccountsByRegion.current,
+      [activeRegion]: signedOutAccounts,
+    }
+  }, [activeRegion, signedOutAccounts])
 
   useEffect(() => {
     if (!open || !canManageAccounts) return
@@ -3129,8 +3151,16 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    * placeholder says the honest thing instead.
    */
   const nameOf = (value: string): string => value === '' ? t('row.accountUnnamed') : value
+  /**
+   * The roster owned by account management. A bare error has no roster of its
+   * own; fall back to this region's last signed-out answer so a failed refresh
+   * does not turn the still-mounted management tools into an empty shell.
+   */
+  const managementAccounts = status.status === 'error'
+    ? lastSignedOutAccountsByRegion.current[activeRegion]
+    : status.accounts
   /** Alias-aware labels for every account this document lists (#541). */
-  const accountLabels = accountDisplayLabels(status.status === 'error' ? [] : status.accounts.map(account => ({
+  const accountLabels = accountDisplayLabels((managementAccounts ?? []).map(account => ({
     id: account.id,
     accountName: account.accountName,
     ...account.alias === undefined ? {} : { alias: account.alias },
@@ -3262,12 +3292,10 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
         // re-read so the new accounts join the table while the veil is still
         // up, instead of on some later poll the region may not even run.
         onChanged={() => refreshUsage(activeRegion)}
-        // The error branch reports no accounts, and the transfer section is
-        // not rendered there — passing an empty list keeps the type honest
-        // without inventing a fallback that could only ever be wrong.
-        accounts={status.status === 'error'
-          ? []
-          : status.accounts.map(account => ({ id: account.id, accountName: accountLabelOf(account.id, account.accountName) }))}
+        // Keep the last signed-out roster available on a failed refresh. The
+        // management pool stays mounted by design, and its transfer tools must
+        // keep seeing the same accounts instead of silently becoming empty.
+        accounts={(managementAccounts ?? []).map(account => ({ id: account.id, accountName: accountLabelOf(account.id, account.accountName) }))}
       />
     </>
   )
@@ -3277,22 +3305,25 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    * `AccountPool` receives a projection only after account management has
    * opened. A real signed-in answer is used unchanged. With a cached answer,
    * the signed-out projection retains that real configuration while replacing
-   * the roster with the current account list. Without any cached answer, the
-   * same neutral projection feeds the component's management-only view: only
-   * account add/remove actions render, never invented pool preferences.
+   * the roster with the current (or last successfully read) account list.
+   * Without any cached answer, the same neutral projection feeds the
+   * component's management-only view: only account add/remove actions render,
+   * never invented pool preferences.
    *
    * Keeping a projection available through the final deletion is what holds
    * one `AccountPool` instance mounted. With a cached answer it is the full
    * pool shell; without one it is the account-only shell. In both cases a
    * `pool === undefined` guard inside the component must not erase the
-   * workspace around the action the user just completed.
+   * workspace around the action the user just completed. Memoizing the
+   * projection also keeps its identity stable across local state updates: a
+   * caller may use a changed object as evidence that a fresh Host snapshot
+   * arrived, which a failed refresh is not.
    */
-  const managementPool = signedIn
-    ? status.pool
-    : status.status === 'signed-out'
-      && accountWorkspaceOpened
-      ? accountManagementPool(status.accounts, previousPool)
-      : undefined
+  const managementPool = useMemo(() => {
+    if (signedIn) return signedInPool
+    if (!accountWorkspaceOpened || managementAccounts === undefined) return undefined
+    return accountManagementPool(managementAccounts, previousPool)
+  }, [accountWorkspaceOpened, managementAccounts, previousPool, signedIn, signedInPool])
   /**
    * A first-load signed-out document carries no authority for pool preference
    * values. Its management-only view gets no scope at all; only a pool that
