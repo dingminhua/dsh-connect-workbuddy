@@ -92,8 +92,18 @@ function downloadJson(fileName: string, data: unknown): void {
 
 /** The section. Rendered on both sign-in states — a signed-out machine can
  * still import a file exported elsewhere; export without accounts answers
- * the error line. */
-export function AccountTransfer({ t, region, accounts, onChanged }: AccountTransferProps): ReactElement {
+ * the error line.
+ *
+ * `region` keys an inner scope. A tab switch therefore discards this region's
+ * file text, preview and confirmation dialog before rendering the other tab;
+ * none of those pre-region records can be submitted through a later render
+ * that happens to carry the new `region` prop.
+ */
+export function AccountTransfer(props: AccountTransferProps): ReactElement {
+  return h(AccountTransferForRegion, { ...props, key: props.region })
+}
+
+function AccountTransferForRegion({ t, region, accounts, onChanged }: AccountTransferProps): ReactElement {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [dialog, setDialog] = useState<'export' | 'import' | undefined>(undefined)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
@@ -112,9 +122,23 @@ export function AccountTransfer({ t, region, accounts, onChanged }: AccountTrans
    */
   const importText = useRef('')
   const mounted = useRef(true)
+  /** Requests are cancelled when this region scope unmounts. */
+  const requests = useRef(new Set<AbortController>())
+  const beginRequest = (): AbortController => {
+    const controller = new AbortController()
+    requests.current.add(controller)
+    return controller
+  }
+  const endRequest = (controller: AbortController): void => {
+    requests.current.delete(controller)
+  }
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+      for (const controller of requests.current) controller.abort()
+      requests.current.clear()
+    }
   }, [])
 
   const closeDialog = (): void => {
@@ -127,15 +151,17 @@ export function AccountTransfer({ t, region, accounts, onChanged }: AccountTrans
   const runExport = async (): Promise<void> => {
     if (selected.size === 0) return
     setPhase({ kind: 'exporting' })
+    const controller = beginRequest()
     try {
       const response = await fetch(resolveRequestUrl(withWorkBuddyRouteAction(WORKBUDDY_TRANSFER_PATH, region, 'export')), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({ accountIds: [...selected] }),
+        signal: controller.signal,
       })
       const body = await response.json() as { accounts?: unknown, error?: string }
-      if (!mounted.current) return
+      if (!mounted.current || controller.signal.aborted) return
       if (!response.ok || !Array.isArray(body.accounts)) {
         setPhase({ kind: 'error', message: body.error ?? `HTTP ${response.status}` })
         return
@@ -144,9 +170,11 @@ export function AccountTransfer({ t, region, accounts, onChanged }: AccountTrans
       closeDialog()
       setPhase({ kind: 'done', message: t('row.transferExported', { count: body.accounts.length, fileName: exportFileName() }) })
     } catch (error: unknown) {
-      if (mounted.current) {
+      if (mounted.current && !controller.signal.aborted) {
         setPhase({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
       }
+    } finally {
+      endRequest(controller)
     }
   }
 
@@ -177,17 +205,20 @@ export function AccountTransfer({ t, region, accounts, onChanged }: AccountTrans
 
   const readImportFile = async (file: File): Promise<void> => {
     setPhase({ kind: 'importing' })
+    const controller = beginRequest()
     try {
       const text = await file.text()
+      if (!mounted.current || controller.signal.aborted) return
       importText.current = text
       const response = await fetch(resolveRequestUrl(withWorkBuddyRouteAction(WORKBUDDY_TRANSFER_PATH, region, 'preview')), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({ text }),
+        signal: controller.signal,
       })
       const body = await response.json() as WorkBuddyTransferPreview & { error?: string }
-      if (!mounted.current) return
+      if (!mounted.current || controller.signal.aborted) return
       if (!response.ok || !Array.isArray(body.accounts)) {
         setPhase({ kind: 'error', message: body.error ?? `HTTP ${response.status}` })
         return
@@ -196,13 +227,18 @@ export function AccountTransfer({ t, region, accounts, onChanged }: AccountTrans
       setImportSelected(new Set(body.accounts.filter(entry => entry.hasToken).map(entry => entry.index)))
       setPhase({ kind: 'idle' })
     } catch (error: unknown) {
-      if (mounted.current) setPhase({ kind: 'error', message: transportMessage(error, importText.current) })
+      if (mounted.current && !controller.signal.aborted) {
+        setPhase({ kind: 'error', message: transportMessage(error, importText.current) })
+      }
+    } finally {
+      endRequest(controller)
     }
   }
 
   const runImport = async (): Promise<void> => {
     if (preview === undefined || importSelected.size === 0 || importText.current === '') return
     setPhase({ kind: 'importing' })
+    const controller = beginRequest()
     try {
       const text = importText.current
       const response = await fetch(resolveRequestUrl(withWorkBuddyRouteAction(WORKBUDDY_TRANSFER_PATH, region, 'import')), {
@@ -210,9 +246,10 @@ export function AccountTransfer({ t, region, accounts, onChanged }: AccountTrans
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({ text, indexes: [...importSelected] }),
+        signal: controller.signal,
       })
       const body = await response.json() as { imported?: number, skipped?: number, error?: string }
-      if (!mounted.current) return
+      if (!mounted.current || controller.signal.aborted) return
       if (!response.ok || typeof body.imported !== 'number') {
         setPhase({ kind: 'error', message: body.error ?? `HTTP ${response.status}` })
         return
@@ -226,12 +263,14 @@ export function AccountTransfer({ t, region, accounts, onChanged }: AccountTrans
       // Bounded, exactly as the sign-in path is (see REFRESH_SETTLE_TIMEOUT_MS):
       // both veils wait on the same card re-read, so both need the same ceiling.
       await settlesWithin(Promise.resolve(onChanged?.()), REFRESH_SETTLE_TIMEOUT_MS)
-      if (!mounted.current) return
+      if (!mounted.current || controller.signal.aborted) return
       setPhase({ kind: 'done', message })
     } catch (error: unknown) {
-      if (mounted.current) {
+      if (mounted.current && !controller.signal.aborted) {
         setPhase({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
       }
+    } finally {
+      endRequest(controller)
     }
   }
 
