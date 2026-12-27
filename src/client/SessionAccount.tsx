@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import {
   SESSION_ACCOUNT_PATH,
@@ -147,6 +147,29 @@ export function AccountChoices({ region, model, t, owner }: Props & { model?: st
   const [busy, setBusy] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [failed, setFailed] = useState(false)
+  // Match the host menu’s keyboard model: arrows open/move, Home/End jump,
+  // and Escape returns focus to the trigger.
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const submenuRef = useRef<HTMLDivElement>(null)
+  const focusOnExpand = useRef<'first' | 'last' | null>(null)
+  const enabledOptions = (): HTMLButtonElement[] => Array.from(
+    submenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)') ?? [],
+  )
+  const focusOption = (index: number): void => {
+    const items = enabledOptions()
+    if (items.length === 0) return
+    const normalized = (index + items.length) % items.length
+    items[normalized]?.focus()
+  }
+  const closeMenu = (): void => {
+    setExpanded(false)
+    triggerRef.current?.focus()
+  }
+  useEffect(() => {
+    if (!expanded || focusOnExpand.current === null) return
+    focusOption(focusOnExpand.current === 'first' ? 0 : -1)
+    focusOnExpand.current = null
+  }, [expanded])
   async function request(data: object, signal?: AbortSignal): Promise<Menu> {
     const response = await fetch(resolveRequestUrl(withWorkBuddyRegion(SESSION_ACCOUNT_PATH, region)), {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, ...model === undefined ? {} : { model }, ...data }),
@@ -231,19 +254,51 @@ export function AccountChoices({ region, model, t, owner }: Props & { model?: st
   ]
   const name = (id: string) => options.find(item => item.id === id)?.label ?? t('sessionAccount.missing')
   if (owner) return <>
-    <button type="button" role="menuitem" aria-expanded={expanded} aria-haspopup="menu"
+    <button ref={triggerRef} type="button" role="menuitem" aria-expanded={expanded} aria-haspopup="menu"
       className="dsm-workbuddy-session-trigger" disabled={busy || owner.locked}
-      onClick={() => setExpanded(value => !value)}>
+      onClick={() => setExpanded(value => !value)}
+      onKeyDown={event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (expanded) focusOption(event.key === 'ArrowDown' ? 0 : -1)
+          else {
+            focusOnExpand.current = event.key === 'ArrowDown' ? 'first' : 'last'
+            setExpanded(true)
+          }
+        } else if (event.key === 'Escape' && expanded) {
+          event.preventDefault()
+          event.stopPropagation()
+          closeMenu()
+        }
+      }}>
       <span className="dsm-workbuddy-session-trigger-label">{t('sessionAccount.title')}</span>
       <span className="dsm-workbuddy-session-trigger-value">{name(menu.choice)}</span>
       <Chevron expanded={expanded} />
     </button>
-    {expanded && <div className="dsm-workbuddy-session-submenu" role="group" aria-label={t('sessionAccount.title')}>
-      {menu.served && <div className="dsm-workbuddy-session-status">
+    {expanded && <div ref={submenuRef} className="dsm-workbuddy-session-submenu" role="menu" aria-label={t('sessionAccount.title')}
+      onKeyDown={event => {
+        const items = enabledOptions()
+        const current = items.indexOf(document.activeElement as HTMLButtonElement)
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          closeMenu()
+          return
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.key === 'Home') focusOption(0)
+        else if (event.key === 'End') focusOption(-1)
+        else if (event.key === 'ArrowDown') focusOption(current < 0 ? 0 : current + 1)
+        else focusOption(current < 0 ? -1 : current - 1)
+      }}>
+      {menu.served && <div className="dsm-workbuddy-session-status" role="presentation">
         <span className="dsm-workbuddy-session-status-label">{t('sessionAccount.served')}</span>
         <span className="dsm-workbuddy-session-status-value" title={name(menu.served)}>{name(menu.served)}</span>
       </div>}
-      <div className="dsm-workbuddy-session-options">
+      <div className="dsm-workbuddy-session-options" role="none">
         {options.map(({ id, label, available, detail }) => <button type="button" role="menuitemradio" key={id}
           aria-checked={id === menu.choice} className="dsm-workbuddy-session-option"
           disabled={busy || owner.locked || !available} onClick={() => void save('choice', id)}>

@@ -5,10 +5,13 @@
  * 「alias · full name」 labels, unmasked upstream names, numbered fallback in
  * management order, and the session/subtask account menus.
  */
+import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AccountPool } from '../src/client/AccountPool.tsx'
 import { AccountChoices, AccountMenu, resetSessionAccountCache } from '../src/client/SessionAccount.tsx'
 import { en, zh } from '../src/client/locales.ts'
+import { WORKBUDDY_ACCOUNT_CSS } from '../src/client/account-styles.ts'
+import { WORKBUDDY_CARD_CSS } from '../src/client/styles.ts'
 import { accountOf, fakeScope, mount, poolOf, stubFetch } from './pool-render-helpers.tsx'
 
 afterEach(() => { vi.unstubAllGlobals() })
@@ -54,6 +57,15 @@ function rowNames(container: HTMLElement): string[] {
 
 function aliasRows(container: HTMLElement): HTMLElement[] {
   return Array.from(container.ownerDocument.querySelectorAll<HTMLElement>('.dsm-workbuddy-pool-alias-popover'))
+}
+
+/** The last matching rule is the one that wins the cascade for these selectors. */
+function lastRuleOf(css: string, selector: string): string {
+  let index = -1
+  let last = -1
+  while ((index = css.indexOf(selector, index + 1)) >= 0) last = index
+  expect(last, `${selector} disappeared from the stylesheet`).toBeGreaterThanOrEqual(0)
+  return css.slice(last, css.indexOf('}', last))
 }
 
 function accountRow(container: HTMLElement, name: string): HTMLElement {
@@ -311,6 +323,73 @@ describe('#541 account page aliases', () => {
     expect(aliasRows(m.container)).toHaveLength(0)
     await m.unmount()
   })
+
+  it('keeps an in-flight save open through Escape, outside clicks, scroll and resize, then shows its failure', async () => {
+    let rejectFetch: ((error: Error) => void) | undefined
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((_resolve, reject) => { rejectFetch = reject })))
+    const m = await mount(AccountPool, poolProps())
+    try {
+      const trigger = accountRow(m.container, '账号A').querySelector<HTMLButtonElement>('.dsm-workbuddy-pool-alias-edit')
+      if (trigger === null) throw new Error('alias trigger missing')
+      const editor = await openAliasEditor(m, '账号A')
+      const input = editor.querySelector<HTMLInputElement>('.dsm-workbuddy-pool-alias-input')
+      if (input === null) throw new Error('alias input missing')
+      await m.typeInto(input, '工作')
+      await m.click(editor.querySelector('.dsm-workbuddy-pool-alias-save') as Element)
+      expect(trigger.disabled, 'the pencil cannot toggle the popover while its write is pending').toBe(true)
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        window.dispatchEvent(new Event('scroll'))
+        window.dispatchEvent(new Event('resize'))
+        document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }))
+        document.body.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }))
+      })
+      expect(aliasRows(m.container), 'none of the close paths may unmount the failure surface').toHaveLength(1)
+
+      await act(async () => { rejectFetch?.(new Error('offline')) })
+      await m.settle()
+      expect(editor.querySelector('[role="alert"]')?.textContent).toContain('无法保存别名：offline')
+      expect(trigger.disabled).toBe(false)
+    } finally { await m.unmount() }
+  })
+
+  it('returns keyboard focus to the pencil after Escape closes the popover', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mount(AccountPool, poolProps())
+    try {
+      const trigger = accountRow(m.container, '账号A').querySelector<HTMLButtonElement>('.dsm-workbuddy-pool-alias-edit')
+      if (trigger === null) throw new Error('alias trigger missing')
+      await openAliasEditor(m, '账号A')
+      await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+      await m.settle()
+      expect(aliasRows(m.container)).toHaveLength(0)
+      expect(document.activeElement).toBe(trigger)
+    } finally { await m.unmount() }
+  })
+})
+
+describe('account stylesheet bundle and final cascade', () => {
+  it('includes the account-layout stylesheet in the real exported bundle', () => {
+    expect(WORKBUDDY_CARD_CSS).toContain(WORKBUDDY_ACCOUNT_CSS)
+  })
+
+  it('uses the final account-tab cascade for both current badges', () => {
+    // The compact account tab intentionally replaces the legacy filled-green
+    // badges with a subtle success tint and normal text ink. Assert the LAST
+    // matching rule: checking the first occurrence only proved that the old
+    // rule still existed while the newer override could be changed freely.
+    for (const selector of [
+      '.dsm-workbuddy-pool-current-badge{',
+      '.dsm-workbuddy-pool-account-name .dsm-workbuddy-pool-current-tag{',
+    ]) {
+      const rule = lastRuleOf(WORKBUDDY_CARD_CSS, selector)
+      expect(rule, `${selector} lost the success tint`).toContain('var(--wb-success)')
+      expect(rule, `${selector} ink is not the final text token`).toContain('color:var(--wb-text)')
+      expect(rule, `${selector} fell back to the legacy white ink`).not.toContain('color:#fff')
+      expect(rule, `${selector} still carries the pale-blue tint`).not.toContain('rgba(86,134,254,.16)')
+    }
+  })
 })
 
 function menuOf(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -324,6 +403,17 @@ function menuOf(overrides: Record<string, unknown> = {}): Record<string, unknown
       { id: ID_2, accountName: '账号B', ordinal: 2, label: 'legacy-masked' },
     ],
     ...overrides,
+  }
+}
+
+function menuOwner(provider: string, model: string, session = 'session-cache-key') {
+  return {
+    session,
+    t: zhT,
+    locked: false,
+    dismiss: vi.fn(),
+    reportFailure: vi.fn(),
+    useProjection: () => ({ next: { provider, model } }),
   }
 }
 
@@ -496,5 +586,71 @@ describe('#541 session and subtask account options', () => {
     expect(trigger?.getAttribute('aria-busy')).toBeNull()
     expect(trigger?.textContent).toContain('工作 · 账号A')
     await reopened.unmount()
+  })
+
+  it('does not reuse a CN answer for the same session and model in the global region', async () => {
+    stubFetch(() => ({ body: menuOf({ choice: ID_1 }) }))
+    const first = await mount(AccountMenu as any, menuOwner('workbuddy', 'model-shared'))
+    await first.settle()
+    expect(first.container.querySelector('.dsm-workbuddy-session-trigger')?.textContent).toContain('工作 · 账号A')
+    await first.unmount()
+
+    const pending = vi.fn((_url: string, _init?: RequestInit) => new Promise(() => {}))
+    vi.stubGlobal('fetch', pending)
+    const global = await mount(AccountMenu as any, menuOwner('workbuddy-global', 'model-shared'))
+    await global.settle()
+    const trigger = global.container.querySelector<HTMLButtonElement>('.dsm-workbuddy-session-trigger')
+    expect(trigger?.getAttribute('aria-busy')).toBe('true')
+    expect(trigger?.textContent).toContain('加载中')
+    expect(trigger?.textContent).not.toContain('工作 · 账号A')
+    expect(String(pending.mock.calls[0]?.[0])).toContain('region=global')
+    await global.unmount()
+  })
+
+  it('does not reuse an answer across models in the same session and region', async () => {
+    stubFetch(() => ({ body: menuOf({ choice: ID_1 }) }))
+    const first = await mount(AccountMenu as any, menuOwner('workbuddy', 'model-one'))
+    await first.settle()
+    expect(first.container.querySelector('.dsm-workbuddy-session-trigger')?.textContent).toContain('工作 · 账号A')
+    await first.unmount()
+
+    const pending = vi.fn((_url: string, _init?: RequestInit) => new Promise(() => {}))
+    vi.stubGlobal('fetch', pending)
+    const second = await mount(AccountMenu as any, menuOwner('workbuddy', 'model-two'))
+    await second.settle()
+    const trigger = second.container.querySelector<HTMLButtonElement>('.dsm-workbuddy-session-trigger')
+    expect(trigger?.getAttribute('aria-busy')).toBe('true')
+    expect(trigger?.textContent).toContain('加载中')
+    expect(trigger?.textContent).not.toContain('工作 · 账号A')
+    expect(JSON.parse(String(pending.mock.calls[0]?.[1]?.body))).toMatchObject({ model: 'model-two' })
+    await second.unmount()
+  })
+
+  it('exposes a menu popup and supports arrow, Home, End and Escape keyboard navigation', async () => {
+    stubFetch(() => ({ body: menuOf({ choice: ID_1, served: ID_2 }) }))
+    const m = await mount(AccountMenu as any, menuOwner('workbuddy', 'model-keyboard', 'session-keyboard'))
+    try {
+      await m.settle()
+      const trigger = m.container.querySelector<HTMLButtonElement>('.dsm-workbuddy-session-trigger')
+      if (trigger === null) throw new Error('session trigger missing')
+      trigger.focus()
+      await act(async () => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+      const popup = m.container.querySelector<HTMLElement>('.dsm-workbuddy-session-submenu')
+      expect(popup?.getAttribute('role')).toBe('menu')
+      expect(trigger.getAttribute('aria-haspopup')).toBe('menu')
+      const items = Array.from(popup?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])
+      expect(items.length).toBeGreaterThan(1)
+      expect(document.activeElement).toBe(items[0])
+
+      await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(items[1])
+      await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(items[items.length - 1])
+      await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(items[0])
+      await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+      expect(m.container.querySelector('.dsm-workbuddy-session-submenu')).toBeNull()
+      expect(document.activeElement).toBe(trigger)
+    } finally { await m.unmount() }
   })
 })

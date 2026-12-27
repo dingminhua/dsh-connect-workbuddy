@@ -8,7 +8,7 @@
  * @module dsh-connect-workbuddy/client/AccountAliasEditor
  */
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createElement as h } from 'react'
 import { ACCOUNT_ALIAS_PATH, withWorkBuddyRegion, type WorkBuddyWebRegion } from '../status-paths.ts'
 import { normalizeAccountAlias, type AccountAliasError } from '../account-alias.ts'
@@ -33,6 +33,8 @@ export interface AccountAliasEditorProps {
   onChanged: (accountId: string, alias: string | null) => void
   /** Ask the card to re-read its usage document so every surface updates. */
   onRefresh?: () => void | Promise<unknown>
+  /** Keep the parent’s outside-close guards locked while a write is in flight. */
+  onBusyChange?: (busy: boolean) => void
   /** Close this popover (after a successful write or cancel). */
   onClose: () => void
 }
@@ -47,11 +49,25 @@ function validationMessage(reason: AccountAliasError, t: Translate): string {
 }
 
 export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<typeof h> | null {
-  const { t, region, account, anchor, onChanged, onRefresh, onClose } = props
+  const { t, region, account, anchor, onChanged, onRefresh, onBusyChange, onClose } = props
   const saved = account.alias ?? ''
   const [draft, setDraft] = useState(saved)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      onBusyChange?.(false)
+    }
+  }, [onBusyChange])
+
+  const updateBusy = (next: boolean): void => {
+    setBusy(next)
+    onBusyChange?.(next)
+  }
 
   const ordinal = typeof account.ordinal === 'number' && Number.isFinite(account.ordinal) ? account.ordinal : 1
   const upstreamName = account.accountName.trim() !== ''
@@ -77,7 +93,7 @@ export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<t
       setError(validationMessage(parsed.reason, t))
       return
     }
-    setBusy(true)
+    updateBusy(true)
     setError(undefined)
     try {
       const response = await fetch(resolveRequestUrl(withWorkBuddyRegion(ACCOUNT_ALIAS_PATH, region)), {
@@ -89,19 +105,20 @@ export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<t
       const body = await response.json().catch(() => undefined) as
         | { accountId?: unknown; alias?: unknown; error?: unknown; reason?: unknown }
         | undefined
+      if (!mounted.current) return
       if (!response.ok) {
         if (body?.error === 'invalid-account-alias' && typeof body.reason === 'string') {
-          setBusy(false)
+          updateBusy(false)
           setError(validationMessage(body.reason as AccountAliasError, t))
           return
         }
         if (body?.error === 'account-not-found') {
-          setBusy(false)
+          updateBusy(false)
           setError(t('row.accountAliasErrorAccount'))
           return
         }
         if (response.status === 404 || response.status === 405 || response.status === 503) {
-          setBusy(false)
+          updateBusy(false)
           setError(t('row.accountAliasErrorUnavailable'))
           return
         }
@@ -111,14 +128,15 @@ export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<t
         throw new Error(t('row.requestFailed'))
       }
       const stored = body.alias
+      updateBusy(false)
       onChanged(account.accountId, stored)
       // Refresh in the background: the local override already updates every
       // label, and a slow usage read must not hold the popconfirm open.
-      void Promise.resolve(onRefresh?.()).catch(() => undefined)
+      void Promise.resolve().then(() => onRefresh?.()).catch(() => undefined)
       onClose()
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : t('row.requestFailed')
-      setBusy(false)
+      updateBusy(false)
       setError(t('row.accountAliasSaveFailed', { reason }))
     }
   }
@@ -147,12 +165,13 @@ export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<t
         setDraft(event.currentTarget.value)
         setError(undefined)
       },
-      onKeyDown: (event: { key: string; preventDefault: () => void }) => {
+      onKeyDown: (event: { key: string; preventDefault: () => void; stopPropagation: () => void }) => {
         if (event.key === 'Enter') {
           event.preventDefault()
           void submit(false)
         } else if (event.key === 'Escape') {
           event.preventDefault()
+          event.stopPropagation()
           if (!busy) onClose()
         }
       },

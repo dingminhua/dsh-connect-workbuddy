@@ -459,15 +459,38 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     accountId: string
     anchor: { top: number; left: number; bottom: number; right: number }
   } | undefined>(undefined)
+  const aliasTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const aliasWasOpen = useRef(false)
+  const [aliasBusy, setAliasBusy] = useState(false)
+  const closeAlias = useCallback((): void => {
+    setAliasEditing(undefined)
+    setAliasBusy(false)
+  }, [])
   useEffect(() => {
     setAliasOverrides({})
+    aliasTriggerRef.current = null
+    setAliasBusy(false)
     setAliasEditing(undefined)
   }, [region])
   useEffect(() => {
+    if (aliasWasOpen.current && aliasEditing === undefined) {
+      const trigger = aliasTriggerRef.current
+      aliasTriggerRef.current = null
+      if (trigger !== null && trigger.isConnected) trigger.focus()
+    }
+    aliasWasOpen.current = aliasEditing !== undefined
+  }, [aliasEditing])
+  useEffect(() => {
     if (aliasEditing === undefined) return
-    const close = (): void => setAliasEditing(undefined)
+    const close = (): void => { if (!aliasBusy) closeAlias() }
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') close()
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      if (aliasBusy) {
+        event.stopImmediatePropagation()
+        return
+      }
+      close()
     }
     const onOutside = (event: Event): void => {
       const target = event.target
@@ -475,6 +498,14 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
         target.closest('.dsm-workbuddy-pool-alias-popover') !== null
         || target.closest('.dsm-workbuddy-pool-alias-edit') !== null
       )) return
+      if (aliasBusy) {
+        // A save owns the popover until it settles. Blocking the outside
+        // pointer/click also keeps a region switch or row action from
+        // unmounting the only surface that can show the eventual error.
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       close()
     }
     window.addEventListener('resize', close)
@@ -489,7 +520,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       document.removeEventListener('pointerdown', onOutside, true)
       document.removeEventListener('click', onOutside, true)
     }
-  }, [aliasEditing])
+  }, [aliasEditing, aliasBusy, closeAlias])
   useEffect(() => {
     setAliasOverrides(previous => {
       let changed = false
@@ -2398,10 +2429,17 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
               checked: isMember,
               canEdit: canEditPool,
               checkinSupported: pool.checkinSupported,
-              onEditAlias: anchor => setAliasEditing(current => current?.accountId === account.accountId
-                ? undefined
-                : { accountId: account.accountId, anchor }),
+              onEditAlias: (anchor, trigger) => {
+                if (aliasBusy) return
+                if (aliasEditing?.accountId === account.accountId) {
+                  closeAlias()
+                  return
+                }
+                aliasTriggerRef.current = trigger
+                setAliasEditing({ accountId: account.accountId, anchor })
+              },
               aliasEditing: aliasEditing?.accountId === account.accountId,
+              aliasEditDisabled: aliasBusy,
               ...aliasEditing?.accountId === account.accountId && typeof document !== 'undefined' ? {
                 aliasEditor: createPortal(h(AccountAliasEditor, {
                   key: `alias-${account.accountId}`,
@@ -2414,7 +2452,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
                     setAliasOverrides(previous => ({ ...previous, [accountId]: { value: alias, base } }))
                   },
                   ...onRefresh === undefined ? {} : { onRefresh },
-                  onClose: () => setAliasEditing(undefined),
+                  onBusyChange: setAliasBusy,
+                  onClose: closeAlias,
                 }), document.body),
               } : {},
               onToggle: next => toggleMember(account.accountId, next),
@@ -2609,8 +2648,9 @@ function renderAccountRow(input: {
   /** Whether this region has a check-in at all; the column is omitted when not. */
   checkinSupported: boolean
   /** Toggle the inline alias editor for this row. */
-  onEditAlias: (anchor: { top: number; left: number; bottom: number; right: number }) => void
+  onEditAlias: (anchor: { top: number; left: number; bottom: number; right: number }, trigger: HTMLButtonElement) => void
   aliasEditing: boolean
+  aliasEditDisabled: boolean
   /** Editor mounted inside this row only while open. */
   aliasEditor?: ReactNode
   onToggle: (next: boolean) => void
@@ -2676,7 +2716,7 @@ function renderAccountRow(input: {
   deviceGearBlocked: boolean
 }): ReturnType<typeof h> {
   const {
-    t, account, displayName, checked, canEdit, checkinSupported, onEditAlias, aliasEditing, aliasEditor, onToggle, busy, rowBusy, testDisabled,
+    t, account, displayName, checked, canEdit, checkinSupported, onEditAlias, aliasEditing, aliasEditDisabled, aliasEditor, onToggle, busy, rowBusy, testDisabled,
     targetHint, onTest, onRemove, onClaim, rowBusyAction, claimBusy, orderIndex, orderIsManual, moveEnabled,
     onMoveUp, onMoveDown, moveUpDisabled, moveDownDisabled, poolModelId,
     onEditDevice, deviceGearBlocked,
@@ -2869,8 +2909,10 @@ function renderAccountRow(input: {
           title: t('row.accountAliasesHint'),
           'aria-label': t('row.accountAliasEditAria', { accountName: name }),
           'aria-expanded': aliasEditing,
-          onClick: (event: { currentTarget: { getBoundingClientRect: () => { top: number; left: number; bottom: number; right: number } } }) => {
-            onEditAlias(event.currentTarget.getBoundingClientRect())
+          'aria-haspopup': 'dialog',
+          disabled: aliasEditDisabled,
+          onClick: (event: { currentTarget: HTMLButtonElement }) => {
+            onEditAlias(event.currentTarget.getBoundingClientRect(), event.currentTarget)
           },
         },
           h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
