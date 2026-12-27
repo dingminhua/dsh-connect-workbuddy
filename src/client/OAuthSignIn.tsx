@@ -124,8 +124,18 @@ async function copyUrl(url: string): Promise<boolean> {
  * The section. Rendered on BOTH sign-in states: a signed-out machine gains
  * its first account here; a signed-in one can add another without leaving
  * the card.
+ *
+ * The region is the identity of the work below it. A keyed scope makes a tab
+ * switch unmount the old flow instead of handing its waiting phase, popup and
+ * in-flight requests to the other region. The inner component owns all of
+ * that state, so callers only pass the current region and cannot forget a
+ * second key at the call site.
  */
-export function OAuthSignIn({ t, region, onAdded }: OAuthSignInProps): ReactElement {
+export function OAuthSignIn(props: OAuthSignInProps): ReactElement {
+  return h(OAuthSignInForRegion, { ...props, key: props.region })
+}
+
+function OAuthSignInForRegion({ t, region, onAdded }: OAuthSignInProps): ReactElement {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [dialogOpen, setDialogOpen] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -143,9 +153,36 @@ export function OAuthSignIn({ t, region, onAdded }: OAuthSignInProps): ReactElem
    */
   const [addedAccountName, setAddedAccountName] = useState('')
   const mounted = useRef(true)
+  /**
+   * Every request belongs to this mounted region scope.
+   *
+   * Keeping the controllers in a set, rather than one lifetime controller,
+   * makes React's StrictMode setup/cleanup preflight harmless: there is no
+   * already-aborted controller left for the real mount, while an actual
+   * region-keyed unmount still aborts every request that is in flight.
+   */
+  const requests = useRef(new Set<AbortController>())
+  const placeholderWindow = useRef<Window | null>(null)
+  const beginRequest = (): AbortController => {
+    const controller = new AbortController()
+    requests.current.add(controller)
+    return controller
+  }
+  const endRequest = (controller: AbortController): void => {
+    requests.current.delete(controller)
+  }
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+      for (const controller of requests.current) controller.abort()
+      requests.current.clear()
+      // The sign-in page may still be open in the placeholder when the user
+      // changes region. It belongs to the discarded flow and must not linger
+      // as a second, now-orphaned sign-in surface.
+      placeholderWindow.current?.close()
+      placeholderWindow.current = null
+    }
   }, [])
 
   // The waiting clock: one tick a second only while a login is in flight. A
@@ -172,14 +209,17 @@ export function OAuthSignIn({ t, region, onAdded }: OAuthSignInProps): ReactElem
     if (phase.kind !== 'waiting') return
     const { loginId } = phase
     let cancelled = false
+    let controller: AbortController | undefined
     const timer = setTimeout(() => {
       void (async () => {
+        controller = beginRequest()
         try {
           const response = await fetch(resolveRequestUrl(withWorkBuddyRouteAction(WORKBUDDY_OAUTH_PATH, region, 'poll')), {
             method: 'POST',
             headers: { 'content-type': 'application/json', accept: 'application/json' },
             credentials: 'same-origin',
             body: JSON.stringify({ loginId }),
+            signal: controller.signal,
           })
           const body = await response.json() as PollBody
           if (cancelled || !mounted.current) return
@@ -207,15 +247,20 @@ export function OAuthSignIn({ t, region, onAdded }: OAuthSignInProps): ReactElem
             setAddedAccountName(accountName)
           }
         } catch {
+          if (cancelled || !mounted.current || controller.signal.aborted) return
           // A transport blip is not a dead login; the next tick retries, and
           // the session deadline on the Host eventually ends a stuck login.
           setPollTick(tick => tick + 1)
+        } finally {
+          if (controller !== undefined) endRequest(controller)
         }
       })()
     }, OAUTH_POLL_INTERVAL_MS)
     return () => {
       cancelled = true
       clearTimeout(timer)
+      controller?.abort()
+      if (controller !== undefined) endRequest(controller)
     }
   }, [onAdded, phase, pollTick, region])
 
@@ -299,7 +344,10 @@ export function OAuthSignIn({ t, region, onAdded }: OAuthSignInProps): ReactElem
    */
   function openPlaceholder(): Window | null {
     const placeholder = window.open('', '_blank')
-    if (placeholder !== null) placeholder.opener = null
+    if (placeholder !== null) {
+      placeholder.opener = null
+      placeholderWindow.current = placeholder
+    }
     return placeholder
   }
 
@@ -314,17 +362,20 @@ export function OAuthSignIn({ t, region, onAdded }: OAuthSignInProps): ReactElem
   const start = async (placeholder: Window | null): Promise<void> => {
     setPhase({ kind: 'opening' })
     setCopied(false)
+    const controller = beginRequest()
     try {
       const response = await fetch(resolveRequestUrl(withWorkBuddyRouteAction(WORKBUDDY_OAUTH_PATH, region, 'start')), {
         method: 'POST',
         headers: { accept: 'application/json' },
         credentials: 'same-origin',
+        signal: controller.signal,
       })
       const body = await response.json() as
         | { loginId?: string, verificationUri?: string, expiresIn?: number, error?: string }
-      if (!mounted.current) { placeholder?.close(); return }
+      if (!mounted.current || controller.signal.aborted) { placeholder?.close(); return }
       if (!response.ok || typeof body.loginId !== 'string' || typeof body.verificationUri !== 'string') {
         placeholder?.close()
+        if (placeholderWindow.current === placeholder) placeholderWindow.current = null
         setPhase({ kind: 'finished', message: 'error', error: body.error ?? `HTTP ${response.status}` })
         return
       }
@@ -343,9 +394,12 @@ export function OAuthSignIn({ t, region, onAdded }: OAuthSignInProps): ReactElem
       setNowMs(Date.now())
     } catch (error: unknown) {
       placeholder?.close()
-      if (mounted.current) {
+      if (placeholderWindow.current === placeholder) placeholderWindow.current = null
+      if (mounted.current && !controller.signal.aborted) {
         setPhase({ kind: 'finished', message: 'error', error: error instanceof Error ? error.message : String(error) })
       }
+    } finally {
+      endRequest(controller)
     }
   }
 

@@ -48,6 +48,7 @@
     "tests/issue46-namespace-binding.spec.tsx",
     "tests/client-runtime-imports.spec.ts",
     "tests/refresh-after-mutation.spec.tsx",
+    "tests/region-switch-tools.spec.tsx",
     "tests/oauth-wording.spec.tsx",
     "tests/oauth-auto-open.spec.tsx",
     "tests/issue51-sync-veil.spec.tsx",
