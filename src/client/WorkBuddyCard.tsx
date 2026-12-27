@@ -73,9 +73,12 @@ import {
 import { WORKBUDDY_MULTIPLIER_REFRESH_HOURS } from '../multiplier-schedule.ts'
 import type {
   WorkBuddyCreditPosition,
+  WorkBuddyWebAccount,
   WorkBuddyWebCatalogDegradation,
   WorkBuddyWebMediaModel,
   WorkBuddyWebModel,
+  WorkBuddyWebPool,
+  WorkBuddyWebPoolAccount,
   WorkBuddyWebProbeResult,
   WorkBuddyWebTpsResult,
   WorkBuddyWebRegion,
@@ -500,6 +503,71 @@ function dotStyle(status: WorkBuddyWebUsage['status']): Record<string, string> {
 }
 
 /**
+ * Build the account-management view from a signed-out usage document.
+ *
+ * A rejected or otherwise unusable credential is still an account the user must
+ * be able to inspect and remove. The signed-out document carries that roster,
+ * but not the pool block: `AccountPool` deliberately renders nothing without
+ * one. This adapter supplies the management shell without inventing balances,
+ * probes, or a usable batch target. Preferences are retained from the last
+ * signed-in snapshot when one exists; a first-load broken credential gets a
+ * neutral shell whose settings stay read-only because the card omits the
+ * settings scope for it.
+ */
+function accountManagementPool(
+  accounts: readonly WorkBuddyWebAccount[],
+  previous?: WorkBuddyWebPool,
+): WorkBuddyWebPool {
+  const previousRows = new Map((previous?.accounts ?? []).map(account => [account.accountId, account]))
+  const ids = new Set(accounts.map(account => account.id))
+  const rows: WorkBuddyWebPoolAccount[] = accounts.map((account, index) => {
+    const previousRow = previousRows.get(account.id)
+    const credentialOwner = account.credentialOwner ?? previousRow?.credentialOwner
+    const enterprise = account.enterprise ?? previousRow?.enterprise
+    const ordinal = account.ordinal ?? previousRow?.ordinal ?? index + 1
+    return {
+      accountId: account.id,
+      accountName: account.accountName,
+      ...account.alias === undefined ? {} : { alias: account.alias },
+      ...credentialOwner === undefined ? {} : { credentialOwner },
+      ...enterprise === undefined ? {} : { enterprise },
+      ...account.tokenExpiresAtMs > 0 ? { credentialExpiresAtMs: account.tokenExpiresAtMs } : {},
+      current: account.selected,
+      // Membership is configuration, not proof of a usable credential. Keep it
+      // for rows that still exist, while effectiveMemberAccountIds below stays
+      // empty so a batch action cannot run without a resolved sign-in.
+      member: previousRow?.member ?? false,
+      ordinal,
+    }
+  })
+  const base: WorkBuddyWebPool = previous ?? {
+    enabled: false,
+    checkinSupported: false,
+    targetModelSource: 'none',
+    accounts: [],
+  }
+  const keepKnown = (values: readonly string[] | undefined): readonly string[] =>
+    (values ?? []).filter(id => ids.has(id))
+  const {
+    autoCheckinToday: _autoCheckinToday,
+    growthRedeemToday: _growthRedeemToday,
+    growthActivityToday: _growthActivityToday,
+    targetModelId: _targetModelId,
+    staleTargetModelId: _staleTargetModelId,
+    ...saved
+  } = base
+  return {
+    ...saved,
+    targetModelSource: 'none',
+    memberAccountIds: keepKnown(base.memberAccountIds),
+    effectiveMemberAccountIds: [],
+    orderAccountIds: keepKnown(base.orderAccountIds),
+    accounts: rows,
+    catalog: [],
+  }
+}
+
+/**
  * The sentence a probe result gets, and how it should be coloured.
  *
  * The cooldown wording is the part that had to be got right. The upstream names
@@ -788,6 +856,27 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    * appear before anything billing-side has answered.
    */
   const [statusByRegion, setStatusByRegion] = useState<Partial<Record<WorkBuddyWebRegion, WorkBuddyWebUsage>>>({})
+  /**
+   * Regions whose account-management workspace has already opened.
+   *
+   * A signed-out document with no accounts is deliberately one compact screen.
+   * Once this component has shown accounts for a region, however, deleting the
+   * last one must not tear down the navigation around the action the user just
+   * performed. Keeping this per region preserves that history without making a
+   * different, never-used region inherit it.
+   */
+  const [openedAccountWorkspaces, setOpenedAccountWorkspaces] =
+    useState<Partial<Record<WorkBuddyWebRegion, true>>>({})
+  /**
+   * Last signed-in pool snapshot, per region.
+   *
+   * A signed-out document lists accounts but carries no pool block. Retaining
+   * only this configuration lets `AccountPool` stay mounted across the final
+   * deletion while its rows come from the current account list (and therefore
+   * disappear immediately). Volatile balances and probes are never copied into
+   * that signed-out view by {@link accountManagementPool}.
+   */
+  const lastPoolByRegion = useRef<Partial<Record<WorkBuddyWebRegion, WorkBuddyWebPool>>>({})
   /**
    * The Host's loopback gate refused THIS card's own request (403, issue #261).
    *
@@ -1231,9 +1320,9 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
   /**
    * Whether the ACTIVE region has a usable sign-in.
    *
-   * The section tabs render only here: a signed-out card is one screen of
-   * instructions, and splitting that into panels would hide the only thing it
-   * has to say behind a tab.
+   * This is ONE fact, not a synonym for "there are accounts" or "show the
+   * section workspace". A rejected credential can leave a locally readable
+   * account roster behind, and that roster still needs its management controls.
    */
   const signedIn = status.status === 'signed-in'
   /**
@@ -1263,6 +1352,48 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
    * refreshed, so the list stayed empty until the card was reopened.
    */
   const hasAccounts = status.status !== 'error' && status.accounts.length > 0
+  /**
+   * Whether the current snapshot proves that account management has something
+   * to show: either a usable credential or at least one known local account.
+   */
+  const canManageAccounts = signedIn || hasAccounts
+  /**
+   * Whether the section workspace has opened for this region in this mount.
+   *
+   * The second half is the lifecycle bit. A live account count alone would
+   * unmount the tabs and pool at the exact moment the final account is deleted,
+   * losing the navigation and the operation state that surrounded that action.
+   * It is scoped per region so a never-used signed-out region keeps the compact
+   * first-run screen.
+   */
+  const accountWorkspaceOpened =
+    canManageAccounts || openedAccountWorkspaces[activeRegion] === true
+  /**
+   * A panel selected before the credential stopped resolving cannot remain the
+   * visible destination once its tab is disabled. Accounts and global
+   * capabilities work without a credential; every data-backed section falls
+   * back to accounts until sign-in resolves again.
+   */
+  const activePanel = signedIn || panel === 'accounts' || panel === 'capabilities'
+    ? panel
+    : 'accounts'
+  const signedInPool = signedIn ? status.pool : undefined
+
+  useEffect(() => {
+    if (!open || !canManageAccounts) return
+    setOpenedAccountWorkspaces(previous =>
+      previous[activeRegion] === true
+        ? previous
+        : { ...previous, [activeRegion]: true })
+  }, [open, activeRegion, canManageAccounts])
+
+  useEffect(() => {
+    if (signedInPool === undefined) return
+    lastPoolByRegion.current = {
+      ...lastPoolByRegion.current,
+      [activeRegion]: signedInPool,
+    }
+  }, [activeRegion, signedInPool])
 
   useEffect(() => {
     // Gate on HAVING AN ACCOUNT, not on `signed-in`. A region whose only
@@ -3091,11 +3222,12 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
 
   /**
    * Account-adding and account-migration controls, defined ONCE and rendered
-   * in both sign-in states: inside the pool settings block when an account
-   * exists, and in the signed-out branch when it does not (the pool section is
-   * not rendered there at all). Two JSX copies would be free to drift, and the
-   * two states are the same feature — a user who learns these controls in one
-   * must find them in the same order in the other.
+   * in every state. Once the account workspace has opened, the pool owns them
+   * even when the current roster is empty, so deleting the last account cannot
+   * move them elsewhere. Only the compact never-opened signed-out screen and a
+   * Host that supplies no pool block render them directly. Two JSX copies would
+   * be free to drift, and the states are the same feature — a user who learns
+   * these controls in one must find them in the same order in every other.
    */
   const accountTools = (
     <>
@@ -3122,6 +3254,34 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
       />
     </>
   )
+
+  const previousPool = lastPoolByRegion.current[activeRegion]
+  /**
+   * The pool block for the account-management workspace.
+   *
+   * Signed-in snapshots use the Host's answer unchanged. A signed-out snapshot
+   * with retained accounts gets an account-only projection, because the roster
+   * is still actionable even though no credential resolves. Keeping the cached
+   * configuration through the final deletion also keeps `AccountPool` mounted
+   * with an empty roster instead of letting its own `pool === undefined` guard
+   * unmount it and discard its local operation state.
+   */
+  const managementPool = signedIn
+    ? status.pool
+    : status.status === 'signed-out'
+      && accountWorkspaceOpened
+      && (status.accounts.length > 0 || previousPool !== undefined)
+      ? accountManagementPool(status.accounts, previousPool)
+      : undefined
+  /**
+   * A first-load signed-out document carries no authority for pool preference
+   * values. Omitting the scope keeps the synthetic shell read-only while leaving
+   * its row-removal action available; a cached pool came from a real signed-in
+   * answer and remains safely editable.
+   */
+  const managementSettingsScope = signedIn || previousPool !== undefined
+    ? settingsScope
+    : undefined
 
   /**
    * WHERE the readout sits — a two-way choice, active tab's region only
@@ -4135,15 +4295,15 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   scrolls with the content like any other header row.
                   「统计」(ledger) 是新增的第五个分栏（其后还有「SDK」共六个）：它只读 Host
                   每日写下的积分快照（不访问上游、不写盘），所以和「诊断」一样放在编辑类分栏之后。 */}
-              {signedIn
+              {accountWorkspaceOpened
                 ? <div className="dsm-workbuddy-panels" role="tablist" aria-label={t('row.panelAria')}>
                     <button
                       type="button"
                       role="tab"
                       id="dsm-workbuddy-tab-accounts"
                       aria-controls="dsm-workbuddy-panel-accounts"
-                      aria-selected={panel === 'accounts'}
-                      className={`dsm-workbuddy-panel-tab${panel === 'accounts' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      aria-selected={activePanel === 'accounts'}
+                      className={`dsm-workbuddy-panel-tab${activePanel === 'accounts' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
                       onClick={() => { setPanel('accounts') }}
                     >
                       {t('row.panelAccounts')}
@@ -4153,8 +4313,9 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       role="tab"
                       id="dsm-workbuddy-tab-models"
                       aria-controls="dsm-workbuddy-panel-models"
-                      aria-selected={panel === 'models'}
-                      className={`dsm-workbuddy-panel-tab${panel === 'models' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      aria-selected={activePanel === 'models'}
+                      className={`dsm-workbuddy-panel-tab${activePanel === 'models' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      disabled={!signedIn}
                       onClick={() => { setPanel('models') }}
                     >
                       {t('row.panelModels')}
@@ -4164,8 +4325,8 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       role="tab"
                       id="dsm-workbuddy-tab-capabilities"
                       aria-controls="dsm-workbuddy-panel-capabilities"
-                      aria-selected={panel === 'capabilities'}
-                      className={`dsm-workbuddy-panel-tab${panel === 'capabilities' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      aria-selected={activePanel === 'capabilities'}
+                      className={`dsm-workbuddy-panel-tab${activePanel === 'capabilities' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
                       onClick={() => { setPanel('capabilities') }}
                     >
                       {t('row.panelCapabilities')}
@@ -4175,8 +4336,9 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       role="tab"
                       id="dsm-workbuddy-tab-diag"
                       aria-controls="dsm-workbuddy-panel-diag"
-                      aria-selected={panel === 'diag'}
-                      className={`dsm-workbuddy-panel-tab${panel === 'diag' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      aria-selected={activePanel === 'diag'}
+                      className={`dsm-workbuddy-panel-tab${activePanel === 'diag' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      disabled={!signedIn}
                       onClick={() => { setPanel('diag') }}
                     >
                       {t('row.panelDiag')}
@@ -4188,8 +4350,9 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       role="tab"
                       id="dsm-workbuddy-tab-ledger"
                       aria-controls="dsm-workbuddy-panel-ledger"
-                      aria-selected={panel === 'ledger'}
-                      className={`dsm-workbuddy-panel-tab${panel === 'ledger' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      aria-selected={activePanel === 'ledger'}
+                      className={`dsm-workbuddy-panel-tab${activePanel === 'ledger' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      disabled={!signedIn}
                       onClick={() => { setPanel('ledger') }}
                     >
                       {t('row.panelLedger')}
@@ -4203,8 +4366,9 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       role="tab"
                       id="dsm-workbuddy-tab-sdk"
                       aria-controls="dsm-workbuddy-panel-sdk"
-                      aria-selected={panel === 'sdk'}
-                      className={`dsm-workbuddy-panel-tab${panel === 'sdk' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      aria-selected={activePanel === 'sdk'}
+                      className={`dsm-workbuddy-panel-tab${activePanel === 'sdk' ? ' dsm-workbuddy-panel-tab-active' : ''}`}
+                      disabled={!signedIn}
                       onClick={() => { setPanel('sdk') }}
                     >
                       {t('row.panelSdk')}
@@ -4217,13 +4381,14 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   the top instead of three screens down a single column. */}
               <div
                 className="dsm-workbuddy-panel"
-                role="tabpanel"
+                role={accountWorkspaceOpened ? 'tabpanel' : undefined}
                 id="dsm-workbuddy-panel-accounts"
-                aria-labelledby="dsm-workbuddy-tab-accounts"
-                /* `signedIn &&` — a signed-out card has no section tabs, so its
-                   one screen of instructions must not be hidden by a panel
-                   state the user cannot see or change. */
-                hidden={signedIn && panel !== 'accounts'}
+                aria-labelledby={accountWorkspaceOpened ? 'dsm-workbuddy-tab-accounts' : undefined}
+                /* The first empty signed-out screen has no tabs, so it must not
+                   claim to be a tabpanel or hide content behind an unreachable
+                   selection. Once the workspace opens, this panel participates
+                   in the same accessible relationship as the other sections. */
+                hidden={accountWorkspaceOpened && activePanel !== 'accounts'}
               >
               {!activeRegionOn
                 ? <p className="dsm-workbuddy-tab-off-notice">{t('row.tabOffNotice')}</p>
@@ -4393,22 +4558,23 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                                 {t('row.turnCreditsUnknown', { count: formatNumber(status.turnCredits.unknownTurns) })}
                               </span>}
                         </p>}
-                    {/* The account pool. Rendered only when the Host reports
-                        pool state, so an older Host shows an unmodified card.
-                        It owns the rotation-vs-manual conflict: while rotation
-                        is on it reports `locked` and the account picker above
-                        is disabled, because two writers deciding the same slot
-                        is how "shows A, bills B" happens. The two sections'
-                        save buttons are also serialized (`siblingBusy` /
-                        `onBusyChange`): both write into ONE region slot and the
-                        Host merges per-region, so concurrent saves could revert
-                        each other. */}
-                    <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
+                  </>
+                : null}
+              {/* Account choices read the resolved account flow and therefore
+                  remain signed-in-only. The management pool below has the wider
+                  lifecycle: a signed-out roster is still deletable, and its
+                  cached shell stays mounted after the final row disappears. */}
+              {signedIn
+                ? <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
+                : null}
+              {managementPool === undefined
+                ? null
+                : (
                     <AccountPool
                       t={t}
                       region={activeRegion}
-                      {...status.pool === undefined ? {} : { pool: status.pool }}
-                      {...settingsScope === undefined ? {} : { settingsScope }}
+                      pool={managementPool}
+                      {...managementSettingsScope === undefined ? {} : { settingsScope: managementSettingsScope }}
                       // Account DISCOVERY lives with the pool now: the pool's
                       // member table is where accounts are chosen, so re-reading
                       // the local sign-ins belongs beside it rather than in the
@@ -4463,18 +4629,19 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                         ...deviceSettings.realTier === undefined ? {} : { realTier: deviceSettings.realTier },
                       }}
                     />
-                  </>
-                : null}
+                  )}
               </div>
 
-              {signedIn
+              {accountWorkspaceOpened
                 ? <div
                   className="dsm-workbuddy-panel"
-                  role="tabpanel"
+                  role={accountWorkspaceOpened ? 'tabpanel' : undefined}
                   id="dsm-workbuddy-panel-models"
-                  aria-labelledby="dsm-workbuddy-tab-models"
-                  hidden={panel !== 'models'}
+                  aria-labelledby={accountWorkspaceOpened ? 'dsm-workbuddy-tab-models' : undefined}
+                  hidden={!signedIn || activePanel !== 'models'}
                 >
+                  {signedIn
+                    ? <>
                     <section className="dsm-workbuddy-models" aria-label={t('row.modelsTitle')}>
                       {/* The model list no longer folds. It used to be a native
                           <details>: a header that toggled on click, with a
@@ -5004,6 +5171,8 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       </div>
                       </div>
                     </section>
+                    </>
+                    : null}
               </div>
                 : null}
               {/* CAPABILITIES — what the plugin is allowed to DO, as opposed to
@@ -5011,16 +5180,16 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   each one commits on the click, which is exactly why they cannot
                   sit inside a section whose note promises 「点保存才生效」.
 
-                  `signedIn &&` matches the accounts panel: a signed-out card has
-                  no tab bar, so the section must stay reachable (and it is the
-                  only place the CLI switch lives on an older Host that reports no
-                  pool state). */}
+                  These are global permissions, not properties of a resolved
+                  credential. In the compact never-opened signed-out state there
+                  is no tab bar and the section stays directly visible; once the
+                  workspace has tabs, it becomes an ordinary selectable panel. */}
               <div
                 className="dsm-workbuddy-panel"
-                role="tabpanel"
+                role={accountWorkspaceOpened ? 'tabpanel' : undefined}
                 id="dsm-workbuddy-panel-capabilities"
-                aria-labelledby="dsm-workbuddy-tab-capabilities"
-                hidden={signedIn && panel !== 'capabilities'}
+                aria-labelledby={accountWorkspaceOpened ? 'dsm-workbuddy-tab-capabilities' : undefined}
+                hidden={accountWorkspaceOpened && activePanel !== 'capabilities'}
               >
                 <p className="dsm-workbuddy-panel-note">{t('row.panelCapabilitiesHint')}</p>
                 {/* The CN gateway override, first: it is the only control here
@@ -5054,10 +5223,10 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   control lives here, on purpose. */}
               <div
                 className="dsm-workbuddy-panel"
-                role="tabpanel"
+                role={accountWorkspaceOpened ? 'tabpanel' : undefined}
                 id="dsm-workbuddy-panel-diag"
-                aria-labelledby="dsm-workbuddy-tab-diag"
-                hidden={!signedIn || panel !== 'diag'}
+                aria-labelledby={accountWorkspaceOpened ? 'dsm-workbuddy-tab-diag' : undefined}
+                hidden={!signedIn || activePanel !== 'diag'}
               >
                 {status.status !== 'signed-in'
                   ? null
@@ -5179,12 +5348,12 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   should not pay for that request. */}
               <div
                 className="dsm-workbuddy-panel"
-                role="tabpanel"
+                role={accountWorkspaceOpened ? 'tabpanel' : undefined}
                 id="dsm-workbuddy-panel-ledger"
-                aria-labelledby="dsm-workbuddy-tab-ledger"
-                hidden={!signedIn || panel !== 'ledger'}
+                aria-labelledby={accountWorkspaceOpened ? 'dsm-workbuddy-tab-ledger' : undefined}
+                hidden={!signedIn || activePanel !== 'ledger'}
               >
-                {panel === 'ledger'
+                {activePanel === 'ledger'
                   ? <>
                       <label className="dsm-workbuddy-pref" title={t('row.creditLedgerHint')}>
                         <input
@@ -5219,12 +5388,12 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   for that. Hidden-on-503 is handled inside the panel. */}
               <div
                 className="dsm-workbuddy-panel"
-                role="tabpanel"
+                role={accountWorkspaceOpened ? 'tabpanel' : undefined}
                 id="dsm-workbuddy-panel-sdk"
-                aria-labelledby="dsm-workbuddy-tab-sdk"
-                hidden={!signedIn || panel !== 'sdk'}
+                aria-labelledby={accountWorkspaceOpened ? 'dsm-workbuddy-tab-sdk' : undefined}
+                hidden={!signedIn || activePanel !== 'sdk'}
               >
-                {panel === 'sdk'
+                {activePanel === 'sdk'
                   ? <DeviceSdkPanel
                       t={t}
                       path={WORKBUDDY_DEVICE_SDK_PATH}
@@ -5280,30 +5449,27 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                         uses, so a healthy local account becomes the one-click
                         fix instead of an invisible option behind "未登录". */}
                     {credentialRefusedBlock}
-                    {/* Re-detect stays HERE as well, not only in the pool block:
-                        the pool renders for a signed-in region only, and "I just
-                        signed in over there, look again" is precisely a
-                        signed-OUT action. Moving the control without this copy
-                        would have removed the only way out of that state. */}
-                    <div className="dsm-workbuddy-usage-account-actions">
-                      <button
-                        type="button"
-                        className="dsm-btn dsm-btn-outline"
-                        disabled={busy}
-                        onClick={() => { void rescanAccounts() }}
-                      >
-                        {busy ? t('row.accountsScanning') : t('row.accountsRescan')}
-                      </button>
-                    </div>
-                    {/* Account tools, signed-OUT flavour. The pool section
-                        that normally hosts these does not render without an
-                        account, and a signed-out machine is exactly where both
-                        matter most: QR is the only way to add an account
-                        without the desktop app, and a file exported from
-                        another computer is how this one gains its accounts.
-                        Same container and same order as the signed-in copy, so
-                        the two states do not read as two different features. */}
-                    <div className="dsm-workbuddy-pool-tools">{accountTools}</div>
+                    {/* The compact never-opened screen owns its rescan and
+                        account tools directly. As soon as the management pool
+                        renders, those controls belong to it: keeping both copies
+                        would duplicate them when a credential breaks, and moving
+                        them here again would make the final deletion jump the
+                        toolbar out of the workspace whose state it is preserving. */}
+                    {managementPool === undefined
+                      ? <>
+                          <div className="dsm-workbuddy-usage-account-actions">
+                            <button
+                              type="button"
+                              className="dsm-btn dsm-btn-outline"
+                              disabled={busy}
+                              onClick={() => { void rescanAccounts() }}
+                            >
+                              {busy ? t('row.accountsScanning') : t('row.accountsRescan')}
+                            </button>
+                          </div>
+                          <div className="dsm-workbuddy-pool-tools">{accountTools}</div>
+                        </>
+                      : null}
                     {searched.length > 0 ? <SearchedPaths items={searched} t={t} /> : null}
                   </>
                 : null}
