@@ -51,7 +51,7 @@ describe('a row removal keeps its veil up until the list re-read lands', () => {
     // removal does NOT await it, the veil is already gone here — and the row
     // is still on screen from the stale props, which is the defect.
     let releaseRefresh: (() => void) | undefined
-    const refresh = vi.fn(() => new Promise<boolean>(resolve => { releaseRefresh = resolve.bind(null, true) }))
+    const refresh = vi.fn(() => new Promise<void>(resolve => { releaseRefresh = resolve }))
     stubFetch(url => url.includes(POOL_PATH)
       ? { body: { removed: true } }
       : { body: {} })
@@ -67,14 +67,17 @@ describe('a row removal keeps its veil up until the list re-read lands', () => {
     releaseRefresh?.()
     await view.settle()
     expect(view.container.querySelector('.dsm-workbuddy-veil')).toBeNull()
+    // A legacy Promise<void> signals completion, not refresh failure. It must
+    // keep working without borrowing the stale-refresh warning.
+    expect(view.text()).not.toContain('row.poolRowRemovedStaleRefresh')
     await view.unmount()
   })
 
-  it('keeps a committed removal hidden when the follow-up refresh resolves undefined', async () => {
-    // `refreshUsage` reports a failed read by RESOLVING undefined rather than
-    // throwing. The removal POST has already succeeded, so that undefined must
-    // retire the stale row locally and must not be reported as "nothing ran".
-    const refresh = vi.fn(async () => undefined)
+  it('keeps a committed removal hidden when the follow-up refresh resolves false', async () => {
+    // The parent translates `refreshUsage`'s failure-by-undefined into false.
+    // The removal POST has already succeeded, so false must retire the stale
+    // row locally and must not be reported as "nothing ran".
+    const refresh = vi.fn(async () => false)
     stubFetch(url => url.includes(POOL_PATH)
       ? { body: { removed: true } }
       : { body: {} })
@@ -90,23 +93,89 @@ describe('a row removal keeps its veil up until the list re-read lands', () => {
     expect(rows.map(row => row.textContent ?? '').join('\n')).not.toContain('A2')
     expect(rows).toHaveLength(1)
     expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(1)
+    expect(view.container.querySelectorAll('.dsm-workbuddy-pool-alias-row')).toHaveLength(1)
     expect(view.text()).toContain('row.poolRowRemovedStaleRefresh|accountName=A2')
     expect(view.container.querySelector('[role="alert"]')).toBeNull()
     expect(view.text()).not.toContain('row.poolLogBatchFailed')
     expect(view.text()).not.toContain('row.poolSaveFailed')
 
     // A later successful snapshot is the Host's newer truth. It retires the
-    // local hide overlay (and the stale-refresh status) without another click.
+    // local hide overlay and warning even when the SAME account id appears
+    // again, as happens after an explicit "detect accounts again".
     await view.update(poolProps({
       onRefresh: refresh,
       pool: poolOf({
-        memberAccountIds: ['a1'],
-        effectiveMemberAccountIds: ['a1'],
-        accounts: [accountOf({ accountId: 'a1', accountName: 'A1', current: true })],
+        memberAccountIds: ['a1', 'a2'],
+        effectiveMemberAccountIds: ['a1', 'a2'],
+        accounts: [
+          accountOf({ accountId: 'a1', accountName: 'A1', current: true }),
+          accountOf({ accountId: 'a2', accountName: 'A2' }),
+        ],
       }),
     }))
     await view.settle()
     expect(view.container.querySelector('.dsm-workbuddy-pool-warn[role="status"]')).toBeNull()
+    expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(2)
+    expect(view.container.querySelectorAll('.dsm-workbuddy-pool-alias-row')).toHaveLength(2)
+    await view.unmount()
+  })
+
+  it('accepts a rejected follow-up refresh as a post-commit refresh failure', async () => {
+    const refresh = vi.fn(async () => { throw new Error('usage unavailable') })
+    stubFetch(url => url.includes(POOL_PATH)
+      ? { body: { removed: true } }
+      : { body: {} })
+    const view = await mount(AccountPool, poolProps({ onRefresh: refresh }))
+    const removeButtons = view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')
+    await view.click(removeButtons[1]!)
+    await view.settle()
+
+    expect(view.container.querySelector('.dsm-workbuddy-veil')).toBeNull()
+    expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(1)
+    expect(view.text()).toContain('row.poolRowRemovedStaleRefresh|accountName=A2')
+    expect(view.container.querySelector('[role="alert"]')).toBeNull()
+    expect(view.text()).not.toContain('row.poolLogBatchFailed')
+    await view.unmount()
+  })
+
+  it('keeps committed-removal overlays and warnings isolated by region', async () => {
+    let finishRefresh: ((refreshed: boolean) => void) | undefined
+    const refresh = vi.fn(() => new Promise<boolean>(resolve => { finishRefresh = resolve }))
+    const cnPool = poolProps().pool
+    const globalPool = poolOf({
+      memberAccountIds: ['a1', 'a2'],
+      effectiveMemberAccountIds: ['a1', 'a2'],
+      accounts: [
+        accountOf({ accountId: 'a1', accountName: 'A1', current: true }),
+        accountOf({ accountId: 'a2', accountName: 'A2' }),
+      ],
+    })
+    stubFetch(url => url.includes(POOL_PATH)
+      ? { body: { removed: true } }
+      : { body: {} })
+    const view = await mount(AccountPool, poolProps({ pool: cnPool, onRefresh: refresh }))
+    const removeButtons = view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')
+    await view.click(removeButtons[1]!)
+    await view.settle()
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    // Switch while the CN removal's refresh is still in flight. The same id in
+    // the international pool is unrelated and must remain visible.
+    await view.update(poolProps({ region: 'global', pool: globalPool, onRefresh: refresh }))
+    await view.settle()
+    expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(2)
+
+    finishRefresh?.(false)
+    await view.settle()
+    expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(2)
+    expect(view.text()).not.toContain('row.poolRowRemovedStaleRefresh')
+
+    // Returning to the still-stale CN snapshot keeps its committed removal
+    // hidden and its warning scoped there; a tab switch is not fresh data.
+    await view.update(poolProps({ region: 'cn', pool: cnPool, onRefresh: refresh }))
+    await view.settle()
+    expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(1)
+    expect(view.text()).toContain('row.poolRowRemovedStaleRefresh|accountName=A2')
     await view.unmount()
   })
 })

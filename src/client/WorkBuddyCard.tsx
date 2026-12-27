@@ -4444,9 +4444,13 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       // reported as a save failure.
                       onSaved={async () => (await refreshUsage(activeRegion)) !== undefined}
                       // Hands the PROMISE back, not a fire-and-forget call: the
-                      // pool keeps its row veil up until the fresh snapshot has landed
-                      // (see the `onRefresh` prop note in AccountPool).
-                      onRefresh={() => refreshUsage(activeRegion)}
+                      // pool keeps its row veil up until the fresh snapshot has
+                      // landed (see the `onRefresh` prop note in AccountPool).
+                      // `refreshUsage` signals failure by RESOLVING undefined,
+                      // so translate it to the explicit boolean outcome the pool
+                      // needs to distinguish a failed display refresh from the
+                      // removal write that already committed.
+                      onRefresh={async () => (await refreshUsage(activeRegion)) !== undefined}
                       // 设备头设置（「虚拟值 / 真实值」+ 每账号齿轮）。三件一起
                       // 只在 Host 真的回了设置时才传：一个没有这条路由的 Host
                       // 不该出现一个点不动的开关。
