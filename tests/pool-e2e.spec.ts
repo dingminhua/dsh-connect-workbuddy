@@ -2076,18 +2076,35 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     // threw it away passed the weaker form.
     expect(selection, 'the ranked winner is computed but never applied')
       .toMatch(/setRotatedAccount\((?!undefined)[^)]*\)/)
+    expect(selection, 'the request path does not apply the shared resolver result')
+      .toContain('resolvePoolSelection(region, modelId)')
     expect(selection, 'the winner is not the ranked account')
-      .toContain('winner?.account.id')
+      .toContain('selection.accountId')
     // The request path must not fetch credits per member: that is a network call
     // on the hot path, and one page of chat would become N extra requests.
     expect(selection, 'the request path fetches credits').not.toContain('client.fetchCredits')
     const from = host.indexOf('async function chatCandidates(')
     expect(from).toBeGreaterThan(-1)
     const candidates = host.slice(from, host.indexOf('\n  }', host.indexOf('> {', from)))
-    expect(candidates).toContain('localPoolMembers(region)')
+    expect(candidates).toContain('localPoolMembers(region, sharedCredits)')
     expect(candidates).not.toContain('poolMembersOf')
-    expect(selection, 'routing does not use the local-only member builder')
-      .toContain('chatCandidates(region, modelId)')
+    const resolverAt = host.indexOf('const resolvePoolSelection =')
+    expect(resolverAt, 'the shared pure resolver is missing').toBeGreaterThan(-1)
+    const resolver = host.slice(resolverAt, host.indexOf('\n  }', resolverAt))
+    expect(resolver, 'routing does not use the local-only member builder')
+      .toContain('chatCandidates(region, modelId, sharedCredits)')
+    expect(resolver, 'the resolver does not adopt the shared rotation')
+      .toContain('readPoolRotation(region)')
+    expect(resolver, 'the resolver does not read shared credits')
+      .toContain('readPoolCredits(region)')
+    expect(resolver, 'the resolver does not rank the candidates')
+      .toContain('rankPool(')
+    expect(resolver, 'the pure resolver mutates runtime rotation')
+      .not.toContain('setRotatedAccount(')
+    expect(resolver, 'the pure resolver writes shared rotation')
+      .not.toContain('writePoolRotation(')
+    expect(resolver, 'the pure resolver fetches balances')
+      .not.toContain('client.fetchCredits')
     // The FAILOVER path is on the request path too — worse, it runs while the
     // user is already waiting on a request that just failed. It used the
     // credits-fetching `poolMembersOf`, so one failed chat turned into N extra
@@ -2104,7 +2121,7 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     // And the card must report the same decision the router makes, or the panel
     // and the traffic disagree.
     expect(host, 'the card does not share the routing decision')
-      .toContain('await applyPoolSelection(region).catch(() => undefined)')
+      .toContain('await resolvePoolSelection(region).catch(')
   })
 
   it('wires the shortfall explanation into the shim', async () => {

@@ -990,8 +990,18 @@ export const en = {
   'composer.panelTitleGlobal': 'WB AI credits',
   'composer.account': 'Account',
   'composer.credits': 'Credits',
-  'composer.switchTo': 'Switch to {account}',
+  // Row clicks keep switching the GLOBAL account; the label says so explicitly
+  // now that the readout itself is session-scoped.
+  'composer.switchTo': 'Switch global account to {account}',
   'composer.current': 'In use',
+  'composer.globalCurrent': 'Global in use',
+  'composer.sessionLabel': 'Session account',
+  'composer.sessionManual': 'session preferred',
+  'composer.sessionAuto': 'current binding',
+  'composer.sessionFollow': 'follows global',
+  'composer.sessionPending': 'pending selection',
+  'composer.sessionUnavailable': 'unavailable',
+  'composer.globalSwitchHint': 'Row clicks switch the GLOBAL account; the session account is chosen in the model menu.',
   // Hover-only, and the ONLY place this panel names an expiry instant
   // (issue #263). The visible warning reuses `row.poolCreditSoon` — same fact,
   // same measurement, so the two surfaces cannot drift apart — and this key
@@ -1952,8 +1962,17 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'composer.panelTitleGlobal': 'WB AI 积分',
   'composer.account': '账号',
   'composer.credits': '积分',
-  'composer.switchTo': '切换到 {account}',
+  // 行点击仍是切换全局账号；现在读数按会话显示，标签必须把「全局」说清楚。
+  'composer.switchTo': '切换全局账号到 {account}',
   'composer.current': '当前选用',
+  'composer.globalCurrent': '全局选用',
+  'composer.sessionLabel': '会话账号',
+  'composer.sessionManual': '会话首选',
+  'composer.sessionAuto': '当前绑定',
+  'composer.sessionFollow': '跟随全局',
+  'composer.sessionPending': '待选择',
+  'composer.sessionUnavailable': '不可用',
+  'composer.globalSwitchHint': '点击账号行切换的是全局账号；会话账号请在模型菜单中设置。',
   // 只在悬停时出现，也是这个面板唯一说出「几点到期」的地方（issue #263）。
   // 可见的那条提醒复用 `row.poolCreditSoon`——同一个事实、同一次测量，两处
   // 措辞因此不会各自漂移；这里只补「什么时候」，而 5.20.22 明确把日期从

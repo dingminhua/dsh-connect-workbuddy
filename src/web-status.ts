@@ -88,6 +88,7 @@ import {
   WORKBUDDY_ACCOUNT_CREDITS_PATH,
   WORKBUDDY_USAGE_PATH,
   SESSION_ACCOUNT_PATH,
+  SESSION_ACCOUNT_BALANCE_PATH,
   ACCOUNT_ALIAS_PATH,
   WORKBUDDY_LEDGER_PATH,
   WORKBUDDY_POLL_INTERVALS_MS,
@@ -223,6 +224,13 @@ function snapshotOf(
 /** Constructor dependencies. */
 export interface WorkBuddyStatusRouteOptions {
   sessionAccount?: (region: WorkBuddyRegion, body: Record<string, unknown>) => Promise<unknown>
+  /**
+   * Per-session selected balance. Receives the protected POST body carrying
+   * the live session id; returns undefined when the request is malformed
+   * (reported as 400). The protected answer includes the selected account's
+   * local hashed id and display name, never its credential material.
+   */
+  sessionBalance?: (region: WorkBuddyRegion, body: Record<string, unknown>) => Promise<unknown>
   /**
    * Private local account aliases (#541). Names are keyed by stable account
    * id; the optional writer is exposed through the protected POST route below.
@@ -2569,6 +2577,21 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
       const result = await deps.sessionAccount?.(region, await readJsonBody(req, 4096))
       if (!result) return json(res, 400, { error: 'invalid-session-account' })
       json(res, 200, result)
+    })
+    // Per-session selected balance. Same protected skeleton as the session
+    // menu: POST only, loopback Host/Origin checks, and the default session
+    // admission (never anonymous). The answer is live per-session state, so it
+    // must not be cached by an intermediary or the browser.
+    if (deps.sessionBalance) endpointRegion({ path: SESSION_ACCOUNT_BALANCE_PATH, method: 'POST' }, async (req, res, region) => {
+      let body: Record<string, unknown>
+      try {
+        body = await readJsonBody(req, 4096)
+      } catch {
+        return json(res, 400, { error: 'invalid-request' })
+      }
+      const result = await deps.sessionBalance?.(region, body)
+      if (result === undefined) return json(res, 400, { error: 'invalid-session-account-balance' })
+      jsonPrivate(res, 200, result)
     })
     // Private local alias write (#541). Goes through the same protected
     // skeleton as every other mutation: POST only, Host AND Origin loopback

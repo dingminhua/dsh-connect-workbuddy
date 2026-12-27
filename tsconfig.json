@@ -85,6 +85,7 @@
     "tests/ledger-panel-url.spec.tsx",
     "tests/ledger-fetcher-stable.spec.tsx",
     "tests/issue537-readonly-probe-copy.spec.tsx",
-    "tests/account-alias-ui.spec.tsx"
+    "tests/account-alias-ui.spec.tsx",
+    "tests/session-balance-ui.spec.tsx"
   ]
 }

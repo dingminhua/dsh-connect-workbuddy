@@ -1830,6 +1830,7 @@ export const WORKBUDDY_COMPOSER_CSS = `
 }
 .dsm-workbuddy-composer-credits-trigger:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}
 .dsm-workbuddy-composer-credits-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+.dsm-workbuddy-composer-credits-mode{color:var(--dsw-alias-label-dimmed,rgba(127,127,127,.6))}
 /* The new-model marker ("· 2 新模型") is its OWN button, a sibling of the credit
    trigger inside the same pill — not text bolted into it, so the row is not one
    giant click target and a screen reader can take a user straight to "which
@@ -2052,6 +2053,20 @@ export const WORKBUDDY_COMPOSER_CSS = `
 .dsm-workbuddy-composer-panel-mark-current+.dsm-workbuddy-composer-panel-mark-reason::before{
   content:" · ";color:var(--dsw-alias-label-dimmed,rgba(127,127,127,.6));
 }
+.dsm-workbuddy-composer-panel-mark-session{color:var(--dsw-alias-label-secondary,#777)}
+.dsm-workbuddy-composer-panel-mark-current+.dsm-workbuddy-composer-panel-mark-session::before,
+.dsm-workbuddy-composer-panel-mark-session+.dsm-workbuddy-composer-panel-mark-reason::before{
+  content:" · ";color:var(--dsw-alias-label-dimmed,rgba(127,127,127,.6));
+}
+/* Session-scoped status line: which account THIS session selected and how the
+   rule picked it; the hint spells out that row clicks still switch GLOBAL. */
+.dsm-workbuddy-composer-panel-session{
+  display:flex;flex-direction:column;gap:2px;margin:0 0 8px;
+  font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#999);
+}
+.dsm-workbuddy-composer-panel-session-label{color:var(--dsw-alias-label-secondary,#777)}
+.dsm-workbuddy-composer-panel-session-value{color:var(--dsw-alias-label-primary,CanvasText)}
+.dsm-workbuddy-composer-panel-session-hint{color:var(--dsw-alias-label-dimmed,rgba(127,127,127,.6))}
 /* Hover belongs to the switch, not the row: the number cell is not clickable,
    so lighting it up would promise an action it cannot perform. */
 .dsm-workbuddy-composer-panel-switch:hover:not(:disabled){

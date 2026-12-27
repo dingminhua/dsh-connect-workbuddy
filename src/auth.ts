@@ -2308,6 +2308,21 @@ export class WorkBuddyCredentialStore {
     }
   }
 
+  /** The saved selection without the pool's runtime override, no refresh. */
+  async savedCredential(): Promise<WorkBuddyCredential | undefined> {
+    return this.savedCredentialOf(await this.readAll())
+  }
+
+  private savedCredentialOf(credentials: readonly WorkBuddyCredential[]): WorkBuddyCredential | undefined {
+    // A saved account can disappear when WorkBuddy replaces its login or
+    // cleans up backups. Do NOT silently fall back to a different account: that
+    // would bill a different account than the one the user selected. Return
+    // undefined so the caller surfaces "no signed-in account" and the user can
+    // re-select instead of the plugin quietly switching accounts.
+    if (this.accountId === undefined) return this.preferred(credentials)
+    return credentials.find(credential => workbuddyAccountId(credential) === this.accountId)
+  }
+
   /** The freshest stored credential for the current selection, no refresh. */
   async current(): Promise<WorkBuddyCredential | undefined> {
     const credentials = await this.readAll()
@@ -2323,13 +2338,7 @@ export class WorkBuddyCredentialStore {
       )
       if (rotated !== undefined) return rotated
     }
-    if (this.accountId === undefined) return this.preferred(credentials)
-    // A saved account can disappear when WorkBuddy replaces its login or
-    // cleans up backups. Do NOT silently fall back to a different account: that
-    // would bill a different account than the one the user selected. Return
-    // undefined so the caller surfaces "no signed-in account" and the user can
-    // re-select instead of the plugin quietly switching accounts.
-    return credentials.find(credential => workbuddyAccountId(credential) === this.accountId)
+    return this.savedCredentialOf(credentials)
   }
 
   /**

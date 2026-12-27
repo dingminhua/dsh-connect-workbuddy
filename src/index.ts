@@ -218,7 +218,7 @@ import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
-import { sessionAccountCandidates, sessionAccounts, sessionForAccountRoute, type AccountSession } from './session-accounts.ts'
+import { sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession } from './session-accounts.ts'
 import { sessionAccountAvailability } from './session-account-availability.ts'
 import { assertTrustedAuthority } from './loopback.ts'
 import { clearHostHeartbeat, writeHostHeartbeat, type WorkBuddyHostHeartbeatOwner } from './host-heartbeat.ts'
@@ -3928,6 +3928,103 @@ export function apply(ctx: Context, config: Config): void {
       })
       return bindings.menu(region, body, accounts, pool)
     },
+    /**
+     * Per-session selected balance. Reads ONLY the one account the session's
+     * own rule selects: a manual preference, the automatic binding, or the
+     * global account the next followed request would bill. It never enumerates
+     * the account list for balances and never changes global selection,
+     * credentials or pool order.
+     *
+     * Follow-global resolves the same account as the request path and global
+     * panel — NOT the session's historical `served` value — so a shared pool
+     * rotation moves a following session's readout too. The resolver never
+     * applies a rotation, fetches other balances or changes credentials.
+     * Automatic keeps its actual binding and is pending until one exists.
+     * Any unreadable preference/credential/balance is reported as unavailable
+     * rather than silently answering with another account's number.
+     */
+    sessionBalance: async (region, body) => {
+      const sessionId = body['session']
+      if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 512) return undefined
+      const session = sessionForAccountRoute(lookupSession, sessionId)
+      if (!session) return { status: 'unavailable', mode: 'follow', choice: 'follow', reason: 'session-not-found' }
+      let choice = 'follow'
+      let served: string | undefined
+      try {
+        const snapshot = await bindings.snapshot(region, session)
+        choice = snapshot.choice
+        served = snapshot.served
+      } catch {
+        return { status: 'unavailable', mode: 'follow', choice: 'follow', reason: 'preference-unreadable' }
+      }
+      const base = {
+        choice,
+        ...served === undefined ? {} : { served },
+      }
+      let globalAccountId: string | undefined
+      let globalReadFailed = false
+      if (choice === 'follow') {
+        // READ ONLY: resolve the account a followed request would bill with the
+        // SAME pure selector used by the request path and the global panel. The
+        // resolver reads the runtime override, fresh shared rotation/credits,
+        // local probes and cooldowns; it never seeds balances, sets a runtime
+        // rotation or writes the shared rotation file.
+        try {
+          const selection = await resolvePoolSelection(region)
+          if (selection.retryAt !== undefined) globalReadFailed = true
+          else globalAccountId = selection.accountId
+        } catch {
+          globalReadFailed = true
+        }
+      }
+      const target = sessionBalanceTarget(choice, served, globalAccountId, globalReadFailed)
+      if (target.status === 'pending') {
+        return { status: 'pending', ...base, mode: target.mode, reason: target.reason ?? 'unbound' }
+      }
+      if (target.status === 'unavailable') {
+        return { status: 'unavailable', ...base, mode: target.mode, reason: target.reason ?? 'preference-unreadable' }
+      }
+      const accountId = target.accountId as string
+      const mode = target.mode
+      let accounts
+      try {
+        accounts = await stacks[region].store.accounts()
+      } catch {
+        return { status: 'unavailable', ...base, mode, accountId, reason: 'accounts-unreadable' }
+      }
+      const index = accounts.findIndex(account => account.id === accountId)
+      const account = index < 0 ? undefined : accounts[index]
+      if (account === undefined) {
+        return { status: 'unavailable', ...base, mode, accountId, reason: 'account-not-found' }
+      }
+      const aliases = await aliasStore.list(region).catch(() => ({} as Record<string, string>))
+      const alias = aliases[accountId]
+      const identity = {
+        accountId,
+        accountName: account.accountName,
+        ...alias === undefined ? {} : { alias },
+        ordinal: index + 1,
+      }
+      let credential
+      try {
+        credential = await stacks[region].store.credentialFor(accountId)
+      } catch {
+        credential = undefined
+      }
+      if (credential === undefined) {
+        return { status: 'unavailable', ...base, mode, ...identity, reason: 'credential-unreadable' }
+      }
+      let credits
+      try {
+        credits = await client.fetchCredits(credential)
+      } catch {
+        credits = undefined
+      }
+      if (credits === undefined || typeof credits.total !== 'number' || !Number.isFinite(credits.total)) {
+        return { status: 'unavailable', ...base, mode, ...identity, reason: 'credits-unreadable' }
+      }
+      return { status: 'ready', ...base, mode, ...identity, credits: credits.total, creditsAtMs: Date.now() }
+    },
     accountAliases: {
       names: region => aliasStore.list(region),
       set: async (region, accountId, alias) => {
@@ -4601,24 +4698,10 @@ export function apply(ctx: Context, config: Config): void {
         if (cached !== undefined) delete cached[accountId]
       },
       async currentAccountId(region) {
-        // Apply the SAME selection the request path applies, then report what the
-        // store would bill. Going through `applyPoolSelection` instead of
-        // re-deriving "who should serve" here is what keeps the card and the
-        // router from disagreeing: one rule, one answer.
-        //
-        // It also means the card is correct immediately on a settings change,
-        // rather than only after the next chat request happens to re-point the
-        // store.
-        await applyPoolSelection(region).catch(() => undefined)
-        const credential = await stacks[region].store.current().catch(() => undefined)
-        if (credential === undefined) return undefined
-        // With a member measured unusable and nobody else to take over, the
-        // request still falls back to the saved selection — but reporting that
-        // account as "in use" would contradict the table right below it, which
-        // says the same account is rate-limited. Answer "nobody" instead: the
-        // card already has a state for that, and it is the truth.
-        if (await servingAccountIsExcluded(region).catch(() => false)) return undefined
-        return workbuddyAccountId(credential)
+        // The card and the session readout ask the SAME pure resolver as the
+        // request path. Neither may apply a rotation just to paint a number.
+        const selection = await resolvePoolSelection(region).catch((): PoolSelection => ({}))
+        return selection.accountId
       },
       /**
        * Only the CN app rewards a daily check-in; the international region has
@@ -5189,7 +5272,10 @@ export function apply(ctx: Context, config: Config): void {
    * paths. Before a request, `refreshDepletedPoolCredits` separately checks only
    * recorded credit failures, at most once per minute, even with no card open.
    */
-  async function localPoolMembers(region: WorkBuddyRegion): Promise<WorkBuddyPoolMember[]> {
+  async function localPoolMembers(
+    region: WorkBuddyRegion,
+    sharedCredits: Awaited<ReturnType<typeof readPoolCredits>> = {},
+  ): Promise<WorkBuddyPoolMember[]> {
     const accounts = await poolMemberAccounts(region)
     const probes = await readPoolProbes(region)
     const now = Date.now()
@@ -5199,6 +5285,14 @@ export function apply(ctx: Context, config: Config): void {
       const reading = credits?.get(account.id)
       const atMs = times?.get(account.id)
       const fresh = reading !== undefined && atMs !== undefined && now - atMs <= CREDITS_SNAPSHOT_MS
+      const shared = sharedCredits[account.id]
+      const sharedFresh = shared !== undefined && now - shared.atMs <= CREDITS_SNAPSHOT_MS
+      // A cold reader has no in-memory snapshot. Prefer the freshest shared
+      // reading WITHOUT copying it into the runtime cache: selection must be a
+      // pure read, while the request path may still seed/fetch before resolving.
+      const selected = sharedFresh && (!fresh || shared.atMs > (atMs ?? 0))
+        ? shared
+        : fresh ? { credits: reading, atMs } : undefined
       return {
         account: {
           id: account.id,
@@ -5206,7 +5300,7 @@ export function apply(ctx: Context, config: Config): void {
           ...account.credentialOwner === undefined ? {} : { credentialOwner: account.credentialOwner },
           ...account.enterprise === true ? { enterprise: true } : {},
         },
-        ...fresh ? { credits: reading } : {},
+        ...selected === undefined ? {} : { credits: selected.credits },
         ...probes[account.id] === undefined ? {} : { probe: probes[account.id] as WorkBuddyPoolProbe },
         tokenExpiresAtMs: account.tokenExpiresAtMs,
         ...account.credentialIssuedAtMs === undefined ? {} : { tokenIssuedAtMs: account.credentialIssuedAtMs },
@@ -5215,10 +5309,14 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   /** Routing uses the actual outgoing model, not the UI's last probe target. */
-  async function chatCandidates(region: WorkBuddyRegion, modelId?: string): Promise<{
+  async function chatCandidates(
+    region: WorkBuddyRegion,
+    modelId?: string,
+    sharedCredits: Awaited<ReturnType<typeof readPoolCredits>> = {},
+  ): Promise<{
     members: WorkBuddyPoolMember[], retryAt?: number
   }> {
-    const members = await localPoolMembers(region)
+    const members = await localPoolMembers(region, sharedCredits)
     const guard = modelId && guardFor(region)
     if (!guard || !modelId) return { members }
     const resets = await guard.accountResets(modelId, members.map(m => m.account.id))
@@ -5529,23 +5627,70 @@ export function apply(ctx: Context, config: Config): void {
     })
   }
 
+  interface PoolSelection {
+    accountId?: string
+    /** The runtime/shared incumbent used for the stable-tie rule. */
+    incumbent?: string
+    retryAt?: number
+  }
+
   /**
-   * Point this region's store at whoever the pool's ranking says should serve.
+   * Resolve who the next request would bill WITHOUT changing selection state.
    *
-   * Called once per chat request. With the pool ON the ranking decides the
-   * serving account — the whole point of the switch, and the reason the card can
-   * show a "current account" that is not simply the saved selection. With the
-   * pool OFF the override is CLEARED, which restores the user's own choice
-   * immediately: leaving a stale override in place would keep billing under a
-   * switch that reads as off.
+   * Request routing, the global panel and the session balance readout all call
+   * this one rule. It reads the runtime override, a fresh shared rotation and
+   * the freshest local/shared credit snapshots, then applies the same probes,
+   * model cooldowns and credit floor as routing. It never fetches balances,
+   * renews credentials, calls `setRotatedAccount` or writes the shared file.
    *
-   * The override is runtime-only and never written to settings, so the user's
-   * recorded choice survives untouched either way — turning the pool off gives
-   * it back verbatim.
+   * With the pool off it reads the SAVED credential, ignoring any stale runtime
+   * override left by an earlier pool-on period.
+   */
+  const resolvePoolSelection = async (region: WorkBuddyRegion, modelId?: string): Promise<PoolSelection> => {
+    const store = stacks[region].store
+    const prefs = poolPreferencesOf(current(), region)
+    if (!prefs.enabled) {
+      const credential = await store.savedCredential()
+      return credential === undefined ? {} : { accountId: workbuddyAccountId(credential) }
+    }
+
+    // WHO IS SERVING RIGHT NOW, so a tie cannot flip the pool (issue #347).
+    // Prefer this process's override; a new process adopts the last shared
+    // decision so desktop/acp/headless do not all pick the same first account.
+    let incumbent = store.rotatedAccount()
+    if (incumbent === undefined) {
+      const shared = await readPoolRotation(region)
+      if (shared !== undefined && shared.accountId !== '' && Date.now() - shared.atMs <= CREDITS_SNAPSHOT_MS) {
+        incumbent = shared.accountId
+      }
+    }
+    const sharedCredits = await readPoolCredits(region)
+    const { members, retryAt } = await chatCandidates(region, modelId, sharedCredits)
+    if (retryAt !== undefined) return { retryAt }
+    const winner = rankPool(
+      members,
+      Date.now(),
+      prefs.orderAccountIds,
+      incumbent,
+      prefs.creditFloor,
+    ).find(row => row.excludedBy === undefined)
+    return {
+      ...winner === undefined ? {} : { accountId: winner.account.id },
+      ...incumbent === undefined ? {} : { incumbent },
+    }
+  }
+
+  /**
+   * Apply the pure resolver's result to this process and the shared rotation.
    *
-   * Best-effort: a failure here leaves the previous state in effect, and the
-   * request still goes out (to the user's account when the pool is off, which is
-   * the safe default).
+   * Called once per chat request. The request path may first seed/fetch missing
+   * credit-floor balances (#411); read-only surfaces deliberately skip that
+   * network step and call `resolvePoolSelection` directly. With the pool OFF the
+   * override is cleared so the user's saved choice is billed immediately.
+   *
+   * The override is runtime-only and never written to settings. Best-effort: a
+   * failure leaves the previous state in effect, and the request still goes out
+   * to the user's saved account when the pool is off.
    */
   const applyPoolSelection = async (region: WorkBuddyRegion, signal?: AbortSignal, modelId?: string): Promise<void | number> => {
     const store = stacks[region].store
@@ -5558,55 +5703,12 @@ export function apply(ctx: Context, config: Config): void {
     await ensurePoolCredits(region, signal)
     if (signal?.aborted) return
 
-    // WHO IS SERVING RIGHT NOW, so a tie cannot flip the pool (issue #347).
-    // Prefer this process's override; a new process adopts the last shared
-    // decision so desktop/acp/headless do not all pick the same first account.
-    let incumbent = store.rotatedAccount()
-    if (incumbent === undefined) {
-      const shared = await readPoolRotation(region)
-      if (shared !== undefined && shared.accountId !== '' && Date.now() - shared.atMs <= CREDITS_SNAPSHOT_MS) {
-        incumbent = shared.accountId
-      }
+    const selection = await resolvePoolSelection(region, modelId)
+    if (selection.retryAt !== undefined) return selection.retryAt
+    store.setRotatedAccount(selection.accountId)
+    if ((selection.accountId ?? '') !== (selection.incumbent ?? '')) {
+      void writePoolRotation(region, selection.accountId ?? '', Date.now())
     }
-    const prefs = poolPreferencesOf(current(), region)
-    const { members, retryAt } = await chatCandidates(region, modelId)
-    if (retryAt !== undefined) return retryAt
-    const winner = rankPool(
-      members,
-      Date.now(),
-      prefs.orderAccountIds,
-      incumbent,
-      prefs.creditFloor,
-    ).find(row => row.excludedBy === undefined)
-    // Retain the legacy saved-selection fallback only outside known rate cooldowns.
-    store.setRotatedAccount(winner?.account.id)
-    if ((winner?.account.id ?? '') !== (incumbent ?? '')) {
-      void writePoolRotation(region, winner?.account.id ?? '', Date.now())
-    }
-  }
-
-  /**
-   * Whether the account the store would bill is one the pool has measured as
-   * unusable.
-   *
-   * The two questions differ exactly when the pool runs out of usable members: a
-   * REQUEST still has to go somewhere (the saved selection), but the CARD must
-   * not label that account "in use" while the same table says it is rate-limited.
-   * One screen contradicting itself is how a user learns to trust neither half —
-   * and "the pool moved to an available account" is unverifiable if the display
-   * keeps naming an account the table calls excluded.
-   */
-  const servingAccountIsExcluded = async (region: WorkBuddyRegion): Promise<boolean> => {
-    if (!poolPreferencesOf(current(), region).enabled) return false
-    const credential = await stacks[region].store.current().catch(() => undefined)
-    if (credential === undefined) return false
-    const servingId = workbuddyAccountId(credential)
-    const prefs = poolPreferencesOf(current(), region)
-    const row = rankPool(await localPoolMembers(region), Date.now(), prefs.orderAccountIds, undefined, prefs.creditFloor)
-      .find(candidate => candidate.account.id === servingId)
-    // Not a member at all (unchecked, or the pool is empty) means the pool has no
-    // opinion, so it must not assert one.
-    return row !== undefined && row.excludedBy !== undefined
   }
 
   /**

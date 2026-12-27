@@ -92,6 +92,7 @@
     "tests/issue377-diag-empty-selection.spec.tsx",
     "tests/issue537-readonly-probe-copy.spec.tsx",
     "tests/ledger-panel-url.spec.tsx",
-    "tests/account-alias-ui.spec.tsx"
+    "tests/account-alias-ui.spec.tsx",
+    "tests/session-balance-ui.spec.tsx"
   ]
 }

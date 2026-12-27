@@ -13,6 +13,7 @@ import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
 import { accountDisplayLabels } from './account-labels.ts'
 import { formatShortClock } from './account-state.ts'
 import { formatCredits } from './credit-format.ts'
+import { notifySessionAccountChanged } from './session-account-events.ts'
 
 type Copy = WorkBuddyCardInjected['t']
 interface Props { region: WorkBuddyWebRegion; t: Copy }
@@ -119,6 +120,9 @@ export function AccountChoices({ region, model, t, owner }: Props & { model?: st
     setFailed(false)
     try {
       setMenu(await request({ field, value }))
+      // A session choice change is visible immediately to the composer readout:
+      // its cached balance belongs to the previous choice and must be cleared.
+      if (session !== undefined && owner !== undefined) notifySessionAccountChanged(region, session)
       owner?.dismiss()
     } catch {
       setFailed(true)

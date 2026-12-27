@@ -1219,6 +1219,17 @@ describe('WorkBuddyCredentialStore rotation override', () => {
     expect((await store.current())?.nickname).toBe('Beta')
   })
 
+  it('reads the saved credential without consulting a stale runtime override', async () => {
+    const store = await twoAccounts()
+    const accounts = await store.accounts()
+    const alpha = accounts.find(account => account.accountName === 'Alpha')
+    const beta = accounts.find(account => account.accountName === 'Beta')
+    store.selectAccount(alpha?.id)
+    store.setRotatedAccount(beta?.id)
+    expect((await store.current())?.nickname).toBe('Beta')
+    expect((await store.savedCredential())?.nickname).toBe('Alpha')
+  })
+
   it('does NOT change the user\'s saved selection', async () => {
     // The whole point: rotation is a runtime decision, not a settings write.
     const store = await twoAccounts()

@@ -404,7 +404,7 @@ export function apply(ctx: WorkBuddyClientContext): void {
       try {
         return ctx.slots.inject('conversation.input.right' as never, () => (ctx.slots as unknown as {
           register(
-            options: { name: string; id: string; order: number; locale: string; inject: () => WorkBuddyCardInjected },
+            options: { name: string; id: string; order: number; locale: string; inject: (session: string) => WorkBuddyCardInjected & { session: string } },
             component: unknown,
           ): () => void
         }).register({
@@ -417,9 +417,12 @@ export function apply(ctx: WorkBuddyClientContext): void {
           // popover's header button: it opens the plugin's own `main` panel, so
           // the reader reaches the WIDE layout from wherever they are instead of
           // being sent to a second, differently-shaped copy in Settings.
-          inject: () => ({
+          // Session-scoped slot: the composer readout reads THIS session's
+          // selected balance, not the global account's (session balance).
+          inject: (session: string) => ({
             t,
             position: 'composer' as const,
+            session,
             ...settingsScope === undefined ? {} : { settingsScope },
             onOpenSettings: openSettingsSection,
           }),
@@ -801,7 +804,7 @@ export function apply(ctx: WorkBuddyClientContext): void {
       try {
         return ctx.slots.inject('conversation.composer.dock' as never, () => (ctx.slots as unknown as {
           register(
-            options: { name: string; id: string; order: number; locale: string; inject: () => WorkBuddyCardInjected },
+            options: { name: string; id: string; order: number; locale: string; inject: (session: string) => WorkBuddyCardInjected & { session: string } },
             component: unknown,
           ): () => void
         }).register({
@@ -813,9 +816,10 @@ export function apply(ctx: WorkBuddyClientContext): void {
           // seats render the same component, so a prop wired into one and not
           // the other makes a control appear or vanish depending on a setting
           // that has nothing to do with it.
-          inject: () => ({
+          inject: (session: string) => ({
             t,
             position: 'stats' as const,
+            session,
             ...settingsScope === undefined ? {} : { settingsScope },
             onOpenSettings: openSettingsSection,
           }),

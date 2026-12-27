@@ -21,6 +21,56 @@ import type { WorkBuddyCatalogDegradation } from './upstream.ts'
 /** Plugin-owned usage endpoint consumed by its browser half. */
 export const WORKBUDDY_USAGE_PATH = '/plugins/dsh-connect-workbuddy/usage'
 export const SESSION_ACCOUNT_PATH = '/plugins/dsh-connect-workbuddy/session-account'
+/**
+ * Per-session, per-region selected credit balance.
+ *
+ * A protected POST carrying only the live session id. The Host resolves the
+ * session's OWN choice (manual preference, automatic binding, or the global
+ * account a following session would bill next) and reads credits for that ONE
+ * account. It never enumerates account balances and never starts an extra
+ * all-account poll; the per-account table stays behind the open panel route.
+ */
+export const SESSION_ACCOUNT_BALANCE_PATH = '/plugins/dsh-connect-workbuddy/session-account-balance'
+
+/** Which rule chose the account whose balance a session-scoped read reported. */
+export type WorkBuddySessionBalanceMode = 'manual' | 'auto' | 'follow'
+
+/** Why a session-scoped balance is still pending or could not be read. */
+export type WorkBuddySessionBalanceReason =
+  | 'unbound'
+  | 'no-global-account'
+  | 'global-unavailable'
+  | 'session-not-found'
+  | 'preference-unreadable'
+  | 'accounts-unreadable'
+  | 'account-not-found'
+  | 'credential-unreadable'
+  | 'credits-unreadable'
+
+/**
+ * One session's selected balance for one region.
+ *
+ * `ready` always names the account the rule picked and its live balance.
+ * `pending` is the honest "待选择" state: automatic mode has no serving binding
+ * yet, or a following session has no global account to follow.
+ * `unavailable` covers a dead session route, an unreadable preference file, a
+ * missing credential or a refused balance read — never a silent fall back to
+ * another account. `served` is the session's last actual binding (kept for
+ * context/inheritance); it is NOT the target of a following session.
+ */
+export interface WorkBuddySessionBalance {
+  status: 'ready' | 'pending' | 'unavailable'
+  mode: WorkBuddySessionBalanceMode
+  choice: string
+  served?: string
+  accountId?: string
+  accountName?: string
+  alias?: string
+  ordinal?: number
+  credits?: number
+  creditsAtMs?: number
+  reason?: WorkBuddySessionBalanceReason
+}
 export type WorkBuddySessionAccountUnavailableReason =
   | 'not-pool-member'
   | 'unusable'
