@@ -84,6 +84,16 @@ describe('resolveVersionedWindowsExecutable (#355)', () => {
     }))).toBe(REAL)
   })
 
+  it('accepts the international WorkBuddyAI-app.exe body in versions/*', () => {
+    const international = `${ROOT}\\versions\\5.12.2\\WorkBuddyAI-app.exe`
+    expect(resolveVersionedWindowsExecutable(STUB, probe({
+      [`${ROOT}\\versions\\5.12.2\\resources\\app.asar`]: '',
+      [international]: '',
+    }, {
+      [`${ROOT}\\versions`]: ['5.12.2'],
+    }))).toBe(international)
+  })
+
   it('does not accept a versions/* fallback without app.asar beside the real body', () => {
     expect(resolveVersionedWindowsExecutable(STUB, probe({
       [REAL]: '',
@@ -100,5 +110,6 @@ describe('registry name validation accepts the versioned body (#355)', () => {
 
   it('the versioned name is in the shared allow-list', () => {
     expect(VERSIONED_EXECUTABLE_NAMES).toContain('WorkBuddy-app.exe')
+    expect(VERSIONED_EXECUTABLE_NAMES).toContain('WorkBuddyAI-app.exe')
   })
 })
