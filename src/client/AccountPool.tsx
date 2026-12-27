@@ -159,8 +159,24 @@ export interface PoolPreferences {
 export interface AccountPoolProps {
   t: Translate
   region: WorkBuddyWebRegion
-  /** The Host's pool state; absent when the Host has no pool support. */
+  /**
+   * The pool state to render. A real Host answer is used normally; in
+   * `managementOnly` mode this is the caller's neutral account projection
+   * because a signed-out document carries no pool block.
+   */
   pool?: WorkBuddyWebPool
+  /**
+   * Render only the account roster and its add/remove actions.
+   *
+   * A signed-out document carries the local accounts but no pool answer. When
+   * this component has never seen that answer for the region, inventing a
+   * complete pool would display defaults as if they were the saved
+   * configuration — and on an older Host it would expose a feature the Host
+   * does not have. The management-only view keeps the one operation the
+   * signed-out user certainly needs (removing a bad local account) without
+   * claiming anything about pool preferences.
+   */
+  managementOnly?: boolean
   settingsScope?: WorkBuddyAccountScope
   /**
    * Whether the SAME card's other save (the model list) is in flight.
@@ -183,8 +199,9 @@ export interface AccountPoolProps {
    *
    * Lives here because the pool's member table is where accounts are managed:
    * a new sign-in shows up as a row to tick, so "look again" belongs beside the
-   * rows rather than in the card's status header. The card keeps its own copy
-   * for the signed-out state, where this whole section is not rendered.
+   * rows rather than in the card's status header. The compact never-opened
+   * signed-out screen keeps its own copy; the management-only view renders
+   * this one beside the roster it is refreshing.
    */
   onRescan?: () => void
   /** A rescan is in flight; the button reports it rather than looking inert. */
@@ -255,8 +272,9 @@ export interface AccountPoolProps {
    * under that note they would imply a Save button that does nothing for them.
    *
    * Passed as ready-made nodes so this section does not own their state: each
-   * component already keeps its own phase, and the card renders the same pair
-   * in its signed-out branch, where this section does not exist at all.
+   * component already keeps its own phase. The compact never-opened signed-out
+   * screen renders the same pair directly; after the workspace opens, this
+   * section owns it, including the management-only view.
    */
   accountTools?: ReactNode
   /**
@@ -408,12 +426,13 @@ function formatClock(value: number): string {
 /**
  * The pool section.
  *
- * Renders nothing when the Host reports no pool state at all: an older Host
- * built without this feature should show an unmodified card, not an empty
- * section implying the feature exists.
+ * Renders nothing without a pool projection. The card normally omits it on an
+ * older Host with no pool feature; `managementOnly` is the deliberate exception
+ * for a signed-out account roster, where the caller supplies a neutral
+ * projection so delete controls survive without displaying invented preferences.
  */
 export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | null {
-  const { t, region, pool, settingsScope, siblingBusy, onBusyChange, onSaved, onRefresh, onRescan, rescanning, onSelectAccount, selectingAccount, accountTools } = props
+  const { t, region, pool, managementOnly, settingsScope, siblingBusy, onBusyChange, onSaved, onRefresh, onRescan, rescanning, onSelectAccount, selectingAccount, accountTools } = props
   const { deviceMode, deviceProfiles, deviceDerived, onDeviceModeChange, onSaveDeviceProfile, realTier } = props
   /**
    * 「真实值」能不能用。`undefined`（老 Host 没这一项）必须落到 `true`——读不到就
@@ -1546,6 +1565,67 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
   }, [appendLog, onRefresh, region, t])
 
   if (pool === undefined) return null
+  if (managementOnly === true) {
+    return h('section', { className: 'dsm-workbuddy-pool' },
+      rowBusyAction === 'remove'
+        ? h(BusyOverlay, {
+            visible: true,
+            message: t('row.poolRowRemoving'),
+            hint: t('row.veilHintList'),
+          })
+        : null,
+      h('div', { className: 'dsm-workbuddy-pool-head' },
+        h('h3', { className: 'dsm-workbuddy-pool-title' }, t('row.panelAccounts')),
+        onRescan === undefined
+          ? null
+          : h('button', {
+              type: 'button',
+              className: 'dsm-btn dsm-btn-outline',
+              disabled: rescanning === true,
+              onClick: onRescan,
+            }, rescanning === true ? t('row.accountsScanning') : t('row.accountsRescan')),
+      ),
+      accountTools === undefined
+        ? null
+        : h('div', { className: 'dsm-workbuddy-pool-tools' }, accountTools),
+      actionError === undefined
+        ? null
+        : h('p', { className: 'dsm-workbuddy-pool-error', role: 'alert' }, actionError),
+      // The management-only shell short-circuits before the full pool render,
+      // but post-commit refresh feedback belongs to the same operation here.
+      actionNotice === undefined
+        ? null
+        : h('p', { className: 'dsm-workbuddy-pool-warn', role: 'status' }, actionNotice),
+      h('div', { className: 'dsm-workbuddy-pool-members' },
+        ...visibleAccounts.map(account => h('div', {
+          key: account.accountId,
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            minWidth: 0,
+            padding: '10px 0',
+            borderTop: '1px solid var(--dsw-alias-border-l1, #777)',
+          },
+        },
+          h('span', {
+            style: { minWidth: 0, flex: '1', overflowWrap: 'anywhere' },
+          }, labelFor(account.accountId, account.accountName)),
+          h('button', {
+            type: 'button',
+            className: 'dsm-btn dsm-btn-outline dsm-workbuddy-pool-small-btn',
+            disabled: rowBusyAccountId !== undefined,
+            title: t('row.poolRowRemoveHint'),
+            'aria-label': t('row.poolRowRemoveAria', {
+              accountName: labelFor(account.accountId, account.accountName),
+            }),
+            onClick: () => { void runRowRemove(account.accountId, account.accountName) },
+          }, t('row.poolRowRemove')),
+        )),
+      ),
+    )
+  }
 
   /**
    * Where the target model came from, and which model it is.

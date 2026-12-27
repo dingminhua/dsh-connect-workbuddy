@@ -120,6 +120,28 @@ describe('a row removal keeps its veil up until the list re-read lands', () => {
     await view.unmount()
   })
 
+  it('keeps the management-only row hidden and shows its post-commit refresh warning', async () => {
+    const refresh = vi.fn(async () => false)
+    stubFetch(url => url.includes(POOL_PATH)
+      ? { body: { removed: true } }
+      : { body: {} })
+    const view = await mount(AccountPool, poolProps({ managementOnly: true, onRefresh: refresh }))
+    const removeButtons = view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')
+    expect(removeButtons).toHaveLength(2)
+
+    await view.click(removeButtons[1]!)
+    await view.settle()
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(view.buttons().filter(b => (b.textContent ?? '') === 'row.poolRowRemove')).toHaveLength(1)
+    expect(view.container.querySelector('[aria-label^="row.poolRowRemoveAria|accountName=A2"]'))
+      .toBeNull()
+    expect(view.container.querySelector('.dsm-workbuddy-pool-warn[role="status"]')?.textContent)
+      .toContain('row.poolRowRemovedStaleRefresh|accountName=A2')
+    expect(view.container.querySelector('[role="alert"]')).toBeNull()
+    await view.unmount()
+  })
+
   it('accepts a rejected follow-up refresh as a post-commit refresh failure', async () => {
     const refresh = vi.fn(async () => { throw new Error('usage unavailable') })
     stubFetch(url => url.includes(POOL_PATH)

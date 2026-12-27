@@ -53,6 +53,7 @@
     "tests/promo-card.spec.tsx",
     "tests/promo-badge.spec.ts",
     "tests/card-panels.spec.tsx",
+    "tests/card-account-workspace.spec.tsx",
     "tests/card-settings-surface.spec.tsx",
     "tests/cli-bridge-card-switch.spec.tsx",
     "tests/busy-icon-card.spec.tsx",
