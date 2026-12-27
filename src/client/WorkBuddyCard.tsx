@@ -4616,16 +4616,18 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   remain signed-in-only. The management pool below has the wider
                   lifecycle: a signed-out roster is still deletable, and its
                   cached shell stays mounted after the final row disappears. */}
-              {signedIn
-                ? <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
-                : null}
               {managementPool === undefined
-                ? null
+                ? signedIn
+                  ? <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
+                  : null
                 : (
                     <AccountPool
                       t={t}
                       region={activeRegion}
                       pool={managementPool}
+                      {...signedIn
+                        ? { sessionAccount: <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} /> }
+                        : {}}
                       {...managementOnly ? { managementOnly: true } : {}}
                       {...managementSettingsScope === undefined ? {} : { settingsScope: managementSettingsScope }}
                       // Account DISCOVERY lives with the pool now: the pool's

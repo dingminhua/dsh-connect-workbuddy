@@ -497,7 +497,11 @@ describe('global switch stays global and session-menu integration', () => {
     }
     const m = await mount(AccountMenu as any, owner)
     await m.settle()
-    await m.click(m.button('会话账号 · 账号A'))
+    // The trigger is a host-style menu row now: title and value are separate
+    // spans, so its text has no separator between them.
+    const trigger = m.container.querySelector<HTMLButtonElement>('.dsm-workbuddy-session-trigger')
+    expect(trigger?.textContent).toContain('账号A')
+    await m.click(trigger as Element)
     await m.settle()
     const option = Array.from(m.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
       .find(button => button.textContent?.includes('账号B'))

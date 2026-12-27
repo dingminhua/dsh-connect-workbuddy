@@ -1,17 +1,14 @@
 /**
- * Account-page editor for private local aliases (#541).
+ * Popconfirm-style inline alias editor for one account row (#541).
  *
- * Lists every account of the active region with its ORIGINAL upstream name
- * (never an internal id) and a separate Save / Clear action per account.
- * Saving is validated with the same pure rule as the Host, posted to the
- * protected alias route, and reflected immediately through `onChanged`; the
- * card's next usage refresh then confirms the stored value. Clearing restores
- * the full upstream name (or the numbered default when the upstream gave none).
+ * The pencil sits beside the account name. Clicking it opens a small anchored
+ * popover (portaled to the viewport by the parent) instead of pushing a new
+ * line into the table. Saving or clearing closes it and updates every label.
  *
  * @module dsh-connect-workbuddy/client/AccountAliasEditor
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createElement as h } from 'react'
 import { ACCOUNT_ALIAS_PATH, withWorkBuddyRegion, type WorkBuddyWebRegion } from '../status-paths.ts'
 import { normalizeAccountAlias, type AccountAliasError } from '../account-alias.ts'
@@ -29,12 +26,17 @@ export interface AliasEditorAccount {
 export interface AccountAliasEditorProps {
   t: Translate
   region: WorkBuddyWebRegion
-  /** Every account of this region, already ordered by account-management ordinal. */
-  accounts: readonly AliasEditorAccount[]
+  account: AliasEditorAccount
+  /** Viewport rect of the pencil button that opened this popover. */
+  anchor: { top: number; left: number; bottom: number; right: number }
   /** Called after a verified write with the stored alias (null = cleared). */
   onChanged: (accountId: string, alias: string | null) => void
   /** Ask the card to re-read its usage document so every surface updates. */
   onRefresh?: () => void | Promise<unknown>
+  /** Keep the parent’s outside-close guards locked while a write is in flight. */
+  onBusyChange?: (busy: boolean) => void
+  /** Close this popover (after a successful write or cancel). */
+  onClose: () => void
 }
 
 function validationMessage(reason: AccountAliasError, t: Translate): string {
@@ -46,74 +48,78 @@ function validationMessage(reason: AccountAliasError, t: Translate): string {
   }
 }
 
-interface EditorState {
-  draft: string
-  busy: boolean
-  error: string | undefined
-  notice: string | undefined
-}
-
 export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<typeof h> | null {
-  const { t, region, accounts, onChanged, onRefresh } = props
-  const [states, setStates] = useState<Record<string, EditorState>>({})
-  useEffect(() => { setStates({}) }, [region])
+  const { t, region, account, anchor, onChanged, onRefresh, onBusyChange, onClose } = props
+  const saved = account.alias ?? ''
+  const [draft, setDraft] = useState(saved)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const mounted = useRef(true)
 
-  // Once the parent reflects a stored value, drop a now-clean draft so the
-  // controlled input is driven by the authoritative alias again.
   useEffect(() => {
-    setStates(previous => {
-      let changed = false
-      const next = { ...previous }
-      for (const account of accounts) {
-        const state = next[account.accountId]
-        if (state === undefined) continue
-        if (state.draft === (account.alias ?? '') && !state.busy && state.error === undefined && state.notice === undefined) {
-          delete next[account.accountId]
-          changed = true
-        }
-      }
-      return changed ? next : previous
-    })
-  }, [accounts])
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      onBusyChange?.(false)
+    }
+  }, [onBusyChange])
 
-  const patch = (accountId: string, update: Partial<EditorState>): void => {
-    setStates(previous => {
-      const current: EditorState = previous[accountId] ?? { draft: '', busy: false, error: undefined, notice: undefined }
-      return { ...previous, [accountId]: { ...current, ...update } }
-    })
+  const updateBusy = (next: boolean): void => {
+    setBusy(next)
+    onBusyChange?.(next)
   }
-  const draftOf = (account: AliasEditorAccount): string => states[account.accountId]?.draft ?? account.alias ?? ''
 
-  async function submit(account: AliasEditorAccount, clear: boolean): Promise<void> {
-    const id = account.accountId
-    const raw = clear ? '' : draftOf(account)
+  const ordinal = typeof account.ordinal === 'number' && Number.isFinite(account.ordinal) ? account.ordinal : 1
+  const upstreamName = account.accountName.trim() !== ''
+    ? account.accountName
+    : t('row.accountDefaultLabel', { index: ordinal })
+
+  const viewportWidth = typeof window === 'undefined' ? 1024 : window.innerWidth
+  const viewportHeight = typeof window === 'undefined' ? 768 : window.innerHeight
+  const width = Math.min(320, Math.max(240, viewportWidth - 16))
+  const left = Math.max(8, Math.min(anchor.left, viewportWidth - width - 8))
+  const gap = 6
+  const estimatedHeight = 178
+  const placement = anchor.bottom + gap + estimatedHeight <= viewportHeight
+    || anchor.top - gap - estimatedHeight < 8
+    ? 'bottom'
+    : 'top'
+  const top = placement === 'bottom' ? anchor.bottom + gap : anchor.top - gap - estimatedHeight
+
+  async function submit(clear: boolean): Promise<void> {
+    const raw = clear ? '' : draft
     const parsed = clear ? ({ ok: true, alias: null } as const) : normalizeAccountAlias(raw)
     if (!parsed.ok) {
-      patch(id, { error: validationMessage(parsed.reason, t), notice: undefined })
+      setError(validationMessage(parsed.reason, t))
       return
     }
-    patch(id, { busy: true, error: undefined, notice: undefined })
+    updateBusy(true)
+    setError(undefined)
     try {
       const response = await fetch(resolveRequestUrl(withWorkBuddyRegion(ACCOUNT_ALIAS_PATH, region)), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ accountId: id, alias: parsed.alias }),
+        body: JSON.stringify({ accountId: account.accountId, alias: parsed.alias }),
       })
       const body = await response.json().catch(() => undefined) as
         | { accountId?: unknown; alias?: unknown; error?: unknown; reason?: unknown }
         | undefined
+      if (!mounted.current) return
       if (!response.ok) {
         if (body?.error === 'invalid-account-alias' && typeof body.reason === 'string') {
-          patch(id, { busy: false, error: validationMessage(body.reason as AccountAliasError, t) })
+          updateBusy(false)
+          setError(validationMessage(body.reason as AccountAliasError, t))
           return
         }
         if (body?.error === 'account-not-found') {
-          patch(id, { busy: false, error: t('row.accountAliasErrorAccount') })
+          updateBusy(false)
+          setError(t('row.accountAliasErrorAccount'))
           return
         }
         if (response.status === 404 || response.status === 405 || response.status === 503) {
-          patch(id, { busy: false, error: t('row.accountAliasErrorUnavailable') })
+          updateBusy(false)
+          setError(t('row.accountAliasErrorUnavailable'))
           return
         }
         throw new Error(typeof body?.error === 'string' && body.error !== '' ? body.error : t('row.requestFailed'))
@@ -122,71 +128,76 @@ export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<t
         throw new Error(t('row.requestFailed'))
       }
       const stored = body.alias
-      setStates(previous => ({
-        ...previous,
-        [id]: {
-          draft: stored ?? '',
-          busy: false,
-          error: undefined,
-          notice: stored === null ? t('row.accountAliasCleared') : t('row.accountAliasSaved'),
-        },
-      }))
-      onChanged(id, stored)
+      updateBusy(false)
+      onChanged(account.accountId, stored)
       // Refresh in the background: the local override already updates every
-      // label, and a slow usage read must not hold the editor busy.
-      void Promise.resolve(onRefresh?.()).catch(() => undefined)
+      // label, and a slow usage read must not hold the popconfirm open.
+      void Promise.resolve().then(() => onRefresh?.()).catch(() => undefined)
+      onClose()
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : t('row.requestFailed')
-      patch(id, { busy: false, error: t('row.accountAliasSaveFailed', { reason }) })
+      updateBusy(false)
+      setError(t('row.accountAliasSaveFailed', { reason }))
     }
   }
 
-  if (accounts.length === 0) return null
-  return h('div', { className: 'dsm-workbuddy-pool-aliases' },
-    h('h3', { className: 'dsm-workbuddy-pool-aliases-title' }, t('row.accountAliasesTitle')),
-    h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.accountAliasesHint')),
-    ...accounts.map((account, index) => {
-      const id = account.accountId
-      const state = states[id]
-      const ordinal = typeof account.ordinal === 'number' && Number.isFinite(account.ordinal) ? account.ordinal : index + 1
-      const upstreamName = account.accountName.trim() !== ''
-        ? account.accountName
-        : t('row.accountDefaultLabel', { index: ordinal })
-      const saved = account.alias ?? ''
-      const draft = draftOf(account)
-      const busy = state?.busy === true
-      const dirty = draft !== saved
-      return h('div', { key: id, className: 'dsm-workbuddy-pool-alias-row' },
-        h('div', { className: 'dsm-workbuddy-pool-alias-identity' },
-          t('row.accountAliasOriginal', { accountName: upstreamName })),
-        h('div', { className: 'dsm-workbuddy-pool-alias-controls' },
-          h('input', {
-            type: 'text',
-            className: 'dsm-workbuddy-pool-alias-input',
-            value: draft,
-            placeholder: t('row.accountAliasPlaceholder'),
-            'aria-label': t('row.accountAliasInputAria', { accountName: upstreamName }),
-            disabled: busy,
-            onChange: (event: { currentTarget: { value: string } }) => {
-              patch(id, { draft: event.currentTarget.value, error: undefined, notice: undefined })
-            },
-          }),
-          h('button', {
-            type: 'button',
-            className: 'dsm-btn dsm-btn-outline dsm-workbuddy-pool-alias-save',
-            disabled: busy || !dirty,
-            onClick: () => { void submit(account, false) },
-          }, busy ? t('row.accountAliasSaving') : t('row.accountAliasSave')),
-          h('button', {
-            type: 'button',
-            className: 'dsm-btn dsm-btn-outline dsm-workbuddy-pool-alias-clear',
-            disabled: busy || saved === '',
-            onClick: () => { void submit(account, true) },
-          }, t('row.accountAliasClear')),
-        ),
-        state?.error === undefined ? null : h('p', { className: 'dsm-workbuddy-pool-error dsm-workbuddy-pool-alias-error', role: 'alert' }, state.error),
-        state?.notice === undefined ? null : h('p', { className: 'dsm-workbuddy-pool-alias-status', role: 'status' }, state.notice),
-      )
+  return h('div', {
+    className: 'dsm-workbuddy-pool-alias-popover',
+    role: 'dialog',
+    'aria-label': t('row.accountAliasEditTitle'),
+    'data-placement': placement,
+    style: { top: `${top}px`, left: `${left}px`, width: `${width}px` },
+  },
+    h('div', { className: 'dsm-workbuddy-pool-alias-popover-head' },
+      h('span', { className: 'dsm-workbuddy-pool-alias-popover-title' }, t('row.accountAliasEditTitle')),
+      h('span', { className: 'dsm-workbuddy-pool-alias-popover-identity' },
+        t('row.accountAliasOriginal', { accountName: upstreamName })),
+    ),
+    h('input', {
+      type: 'text',
+      className: 'dsm-workbuddy-pool-alias-input',
+      value: draft,
+      placeholder: t('row.accountAliasPlaceholder'),
+      'aria-label': t('row.accountAliasInputAria', { accountName: upstreamName }),
+      disabled: busy,
+      autoFocus: true,
+      onChange: (event: { currentTarget: { value: string } }) => {
+        setDraft(event.currentTarget.value)
+        setError(undefined)
+      },
+      onKeyDown: (event: { key: string; preventDefault: () => void; stopPropagation: () => void }) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          void submit(false)
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!busy) onClose()
+        }
+      },
     }),
+    error === undefined ? null : h('p', { className: 'dsm-workbuddy-pool-alias-error', role: 'alert' }, error),
+    h('div', { className: 'dsm-workbuddy-pool-alias-popover-actions' },
+      h('button', {
+        type: 'button',
+        className: 'dsm-btn dsm-btn-outline dsm-workbuddy-pool-alias-clear',
+        disabled: busy || saved === '',
+        onClick: () => { void submit(true) },
+      }, t('row.accountAliasClear')),
+      h('span', { className: 'dsm-workbuddy-pool-alias-popover-buttons' },
+        h('button', {
+          type: 'button',
+          className: 'dsm-btn dsm-btn-outline dsm-workbuddy-pool-alias-cancel',
+          disabled: busy,
+          onClick: onClose,
+        }, t('row.accountAliasCancel')),
+        h('button', {
+          type: 'button',
+          className: 'dsm-btn dsm-btn-primary dsm-workbuddy-pool-alias-save',
+          disabled: busy || draft === saved,
+          onClick: () => { void submit(false) },
+        }, busy ? t('row.accountAliasSaving') : t('row.accountAliasSave')),
+      ),
+    ),
   )
 }

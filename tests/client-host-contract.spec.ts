@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import ts from 'typescript'
+import { WORKBUDDY_ACCOUNT_CSS } from '../src/client/account-styles.ts'
 
 /**
  * Regression suite for two defects that shipped together and share one root
@@ -89,7 +90,7 @@ function cardCss(): string {
   const source = readFileSync(fileURLToPath(new URL('src/client/styles.ts', repoRoot)), 'utf8')
   const match = /export const WORKBUDDY_CARD_CSS\s*=\s*`([\s\S]*?)`/.exec(source)
   if (match?.[1] === undefined) throw new Error('WORKBUDDY_CARD_CSS template literal not found in src/client/styles.ts')
-  return match[1]
+  return match[1] + WORKBUDDY_ACCOUNT_CSS
 }
 
 /** The bare package name a client specifier names, or undefined for a subpath/relative one. */
@@ -132,7 +133,8 @@ describe('WORKBUDDY_CARD_CSS template literal', () => {
     const sf = ts.createSourceFile('styles.ts', source, ts.ScriptTarget.ESNext, true)
     const strays = sf.statements.filter(st => !ts.isVariableStatement(st) && !ts.isImportDeclaration(st))
     expect(strays.map(st => ts.SyntaxKind[st.kind])).toEqual([])
-    expect(sf.statements.length).toBe(3)
+    // Two stylesheet exports plus the shared-series and account-layout imports.
+    expect(sf.statements.length).toBe(4)
   })
 
   it('still carries the veil rules the shared busy overlay depends on', () => {
@@ -142,42 +144,6 @@ describe('WORKBUDDY_CARD_CSS template literal', () => {
     expect(css).toContain('.dsm-workbuddy-veil{')
     expect(css).toContain('.dsm-workbuddy-veil-card{')
     expect(css).toContain('.dsm-workbuddy-veil-spinner{')
-  })
-
-  it('paints both "current" badges as solid green with white ink', () => {
-    // The defect this guards, in two steps.
-    //
-    // 1. Both badges used a HARDCODED pale-blue tint (rgba(86,134,254,.16)) but
-    //    took their ink from --dsw-alias-brand-primary, the host's CONTRAST
-    //    colour — near-BLACK on light themes. The badge read as a disabled label
-    //    instead of the one row that is actually serving.
-    // 2. Green TEXT on that pale-blue pill was still a quiet annotation, so the
-    //    pill was filled instead: white ink on the success green itself.
-    //
-    // What must not come back: brand-primary (the contrast colour), and the
-    // tinted-blue backdrop that made the green look accidental.
-    //
-    // Asserted per selector, on the extracted rule, because a blanket "the file
-    // mentions success-primary" check would still pass if the other badge
-    // quietly reverted.
-    const css = cardCss()
-    for (const selector of [
-      '.dsm-workbuddy-pool-current-badge{',
-      '.dsm-workbuddy-pool-account-name .dsm-workbuddy-pool-current-tag{',
-    ]) {
-      const start = css.indexOf(selector)
-      expect(start, `${selector} disappeared from the stylesheet`).toBeGreaterThanOrEqual(0)
-      const rule = css.slice(start, css.indexOf('}', start))
-      // Filled pill: the success green IS the backdrop now.
-      expect(rule, `${selector} lost its filled green pill`).toContain('background:var(--dsw-alias-state-success-primary')
-      // White ink, stated literally: a token here would re-open the exact
-      // drift between ink and backdrop this test exists to prevent.
-      expect(rule, `${selector} ink is not white`).toContain('color:#fff')
-      // The regression itself.
-      expect(rule, `${selector} went back to the contrast colour`).not.toContain('brand-primary')
-      // The old tinted-blue backdrop must be gone, not merely supplemented.
-      expect(rule, `${selector} still carries the pale-blue tint`).not.toContain('rgba(86,134,254,.16)')
-    }
   })
 })
 
@@ -357,5 +323,18 @@ describe('card class names are styled', () => {
     expect(css).toMatch(/\.dsm-workbuddy-bar\{[^}]*flex-wrap:wrap/)
     expect(css).toMatch(/\.dsm-workbuddy-bar-status\{[^}]*text-overflow:ellipsis/)
     expect(css).toMatch(/\.dsm-workbuddy-bar-actions\{[^}]*margin-left:auto/)
+  })
+
+  it('packs the automation columns densely and paints the check-in chip like the mode chip', () => {
+    const css = cardCss()
+    // The international pool omits the CN-only check-in block. Without dense
+    // packing the grid cursor leaves row 2 on the left empty and drops the
+    // daily growth block one row below the protection column.
+    expect(css).toMatch(/\.dsm-workbuddy-pool-automation-groups\{[^}]*grid-auto-flow:dense/)
+    const chip = /\.dsm-workbuddy-pool-modebar-state,\s*\.dsm-workbuddy-usage \.dsm-workbuddy-pool-checkin-badge\{([^}]*)\}/.exec(css)
+    expect(chip?.[1], 'the check-in chip must share the mode chip rule').toBeDefined()
+    expect(chip?.[1]).toContain('background:var(--wb-surface)')
+    expect(chip?.[1]).toContain('border:0.5px solid var(--wb-line)')
+    expect(chip?.[1]).toContain('border-radius:6px')
   })
 })

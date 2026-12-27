@@ -25,6 +25,7 @@ import { applyManualOrder } from './manual-order'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createElement as h } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
   WORKBUDDY_BENEFIT_CLAIM_PATH,
   WORKBUDDY_GITHUB_URL,
@@ -277,6 +278,8 @@ export interface AccountPoolProps {
    * section owns it, including the management-only view.
    */
   accountTools?: ReactNode
+  /** Session/subtask defaults, rendered inside the advanced settings block. */
+  sessionAccount?: ReactNode
   /**
    * 设备头档位与每账号覆盖值（`src/client/device-profile.ts`）。
    *
@@ -432,7 +435,7 @@ function formatClock(value: number): string {
  * projection so delete controls survive without displaying invented preferences.
  */
 export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | null {
-  const { t, region, pool, managementOnly, settingsScope, siblingBusy, onBusyChange, onSaved, onRefresh, onRescan, rescanning, onSelectAccount, selectingAccount, accountTools } = props
+  const { t, region, pool, managementOnly, settingsScope, siblingBusy, onBusyChange, onSaved, onRefresh, onRescan, rescanning, onSelectAccount, selectingAccount, accountTools, sessionAccount } = props
   const { deviceMode, deviceProfiles, deviceDerived, onDeviceModeChange, onSaveDeviceProfile, realTier } = props
   /**
    * 「真实值」能不能用。`undefined`（老 Host 没这一项）必须落到 `true`——读不到就
@@ -450,7 +453,74 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
    * `null` = cleared (fall back to the full name / numbered default).
    */
   const [aliasOverrides, setAliasOverrides] = useState<Record<string, { value: string | null; base: string | undefined }>>({})
-  useEffect(() => { setAliasOverrides({}) }, [region])
+  // Which account row currently has its alias popconfirm open, and where the
+  // pencil button sits in the viewport. One at a time, anchored to that button.
+  const [aliasEditing, setAliasEditing] = useState<{
+    accountId: string
+    anchor: { top: number; left: number; bottom: number; right: number }
+  } | undefined>(undefined)
+  const aliasTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const aliasWasOpen = useRef(false)
+  const [aliasBusy, setAliasBusy] = useState(false)
+  const closeAlias = useCallback((): void => {
+    setAliasEditing(undefined)
+    setAliasBusy(false)
+  }, [])
+  useEffect(() => {
+    setAliasOverrides({})
+    aliasTriggerRef.current = null
+    setAliasBusy(false)
+    setAliasEditing(undefined)
+  }, [region])
+  useEffect(() => {
+    if (aliasWasOpen.current && aliasEditing === undefined) {
+      const trigger = aliasTriggerRef.current
+      aliasTriggerRef.current = null
+      if (trigger !== null && trigger.isConnected) trigger.focus()
+    }
+    aliasWasOpen.current = aliasEditing !== undefined
+  }, [aliasEditing])
+  useEffect(() => {
+    if (aliasEditing === undefined) return
+    const close = (): void => { if (!aliasBusy) closeAlias() }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      if (aliasBusy) {
+        event.stopImmediatePropagation()
+        return
+      }
+      close()
+    }
+    const onOutside = (event: Event): void => {
+      const target = event.target
+      if (target instanceof Element && (
+        target.closest('.dsm-workbuddy-pool-alias-popover') !== null
+        || target.closest('.dsm-workbuddy-pool-alias-edit') !== null
+      )) return
+      if (aliasBusy) {
+        // A save owns the popover until it settles. Blocking the outside
+        // pointer/click also keeps a region switch or row action from
+        // unmounting the only surface that can show the eventual error.
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      close()
+    }
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onOutside, true)
+    document.addEventListener('click', onOutside, true)
+    return () => {
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onOutside, true)
+      document.removeEventListener('click', onOutside, true)
+    }
+  }, [aliasEditing, aliasBusy, closeAlias])
   useEffect(() => {
     setAliasOverrides(previous => {
       let changed = false
@@ -690,11 +760,15 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
   )
 
   /**
-   * The automatic check-in's progress line, or nothing.
+   * The automatic check-in's progress, or nothing.
    *
    * Read from the SAVED switch, not the draft: this describes what the runner is
    * doing, and a draft that says "on" has not started anything yet. Showing
    * progress for a switch that is not saved would claim a job was running.
+   *
+   * The headline is a chip beside the switch title, like the pool's mode chip.
+   * Retry and failure details stay below the hint: they are sentences rather
+   * than a short state and would make the title row jump when they appear.
    */
   const autoCheckinStatus = (() => {
     if (!saved.autoCheckin) return null
@@ -706,17 +780,22 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     const headline = today.pending === 0 && today.done === today.total
       ? t('row.poolAutoCheckinDone', { total: String(today.total) })
       : t('row.poolAutoCheckinToday', { done: String(today.done), total: String(today.total) })
-    return h('div', { className: 'dsm-workbuddy-pool-auto-checkin-status' },
-      h('span', { className: 'dsm-workbuddy-pool-auto-checkin-line' }, headline),
-      today.pending === 0
-        ? null
-        : h('span', { className: 'dsm-workbuddy-pool-auto-checkin-pending' },
-            t('row.poolAutoCheckinPending', { count: String(today.pending) })),
-      today.lastError === undefined
-        ? null
-        : h('span', { className: 'dsm-workbuddy-pool-auto-checkin-error' },
-            t('row.poolAutoCheckinFailed', { message: today.lastError })),
-    )
+    const notes = today.pending === 0 && today.lastError === undefined
+      ? null
+      : h('div', { className: 'dsm-workbuddy-pool-auto-checkin-status' },
+        today.pending === 0
+          ? null
+          : h('span', { className: 'dsm-workbuddy-pool-auto-checkin-pending' },
+              t('row.poolAutoCheckinPending', { count: String(today.pending) })),
+        today.lastError === undefined
+          ? null
+          : h('span', { className: 'dsm-workbuddy-pool-auto-checkin-error' },
+              t('row.poolAutoCheckinFailed', { message: today.lastError })),
+      )
+    return {
+      badge: h('span', { className: 'dsm-workbuddy-pool-checkin-badge' }, headline),
+      notes,
+    }
   })()
 
   /**
@@ -1788,6 +1867,57 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     return entry === undefined ? { derivedNote: 'row.deviceDerivedNoUid' } : { derived: entry }
   }
 
+  // The automation board shows every switch at once. These counts only
+  // summarise how many are on; they never gate or hide a control.
+  const automationFlags = [
+    pool.checkinSupported && active.autoCheckin,
+    active.refreshCredentials,
+    active.growthRedeem,
+    active.growthActivity,
+    pool.travelSupported === true && active.growthTravel,
+    region === 'cn' && active.cascadeGuard,
+    region === 'cn' && active.autoWaitForReset,
+  ]
+  const automationEnabledCount = automationFlags.filter(Boolean).length
+  const automationTotalCount = 3
+    + (pool.checkinSupported ? 1 : 0)
+    + (pool.travelSupported === true ? 1 : 0)
+    + (region === 'cn' ? 2 : 0)
+
+  /** One labelled switch in the automation board. */
+  const renderToggle = (input: {
+    field: string
+    label: string
+    hint: string
+    checked: boolean
+    disabled: boolean
+    onChange: (next: boolean) => void
+    badge?: ReactNode
+    children?: ReactNode
+  }): ReturnType<typeof h> => h('div', {
+    key: input.field,
+    className: 'dsm-workbuddy-pool-switchrow dsm-workbuddy-pool-toggle',
+  },
+    h('label', { className: 'sw' },
+      h('input', {
+        type: 'checkbox',
+        'aria-label': input.label,
+        checked: input.checked,
+        disabled: input.disabled,
+        onChange: (event: { currentTarget: { checked: boolean } }) => input.onChange(event.currentTarget.checked),
+      }),
+      h('span', { className: 'sw-track' }),
+    ),
+    h('div', { className: 'dsm-workbuddy-pool-toggle-copy' },
+      h('div', { className: 'dsm-workbuddy-pool-toggle-head' },
+        h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, input.label),
+        input.badge ?? null,
+      ),
+      h('p', { className: 'dsm-workbuddy-pool-note' }, input.hint),
+      input.children ?? null,
+    ),
+  )
+
   return h('section', { className: 'dsm-workbuddy-pool' },
     // The row veil: a removal writes the Host state, and the table only
     // changes once the re-read lands. That gap is what the user used to sit
@@ -1913,52 +2043,67 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       // a check-in at all: the international gateway has none, and offering a
       // switch whose only outcome is a predictable refusal is worse than
       // omitting it.
+      h('div', { className: 'dsm-workbuddy-pool-automation' },
+        h('div', { className: 'dsm-workbuddy-pool-automation-head' },
+          h('span', { className: 'dsm-workbuddy-pool-automation-title' }, t('row.poolAutomationTitle')),
+          h('span', { className: 'dsm-workbuddy-pool-automation-meta' },
+            t('row.poolAutomationSummary', { count: automationEnabledCount, total: automationTotalCount })),
+        ),
+        h('div', { className: 'dsm-workbuddy-pool-automation-groups' },
+          h('h5', { className: 'dsm-workbuddy-pool-automation-group-title dsm-workbuddy-pool-daily' },
+            t('row.poolAutomationDaily')),
+          h('h5', { className: 'dsm-workbuddy-pool-automation-group-title dsm-workbuddy-pool-protect' },
+            t('row.poolAutomationProtection')),
       pool.checkinSupported
-        ? h('div', { className: 'dsm-workbuddy-pool-auto-checkin' },
-            // The SAME DOM shape as the pool switch above: a row that holds
-            // `label.sw` (the switch itself) and its text as siblings.
-            //
-            // Two defects are fixed together here, and the second was invisible
-            // in the screenshot because the first made the controls different
-            // sizes anyway:
-            //
-            //  1. The label carried the mode BAR class — the one that styles the
-            //     WHOLE tinted bar (12px/14px padding, brand gradient, its own
-            //     border and radius). So the check-in switch was drawn as a
-            //     second, nested card inside the bar's card: a smaller switch in a
-            //     darker box, with a deep gap above it.
-            //  2. Even once the card class was gone, the switch was
-            //     `span.sw > input + span.sw-track` while the pool switch is
-            //     `label.sw > input + span.sw-track`. The `.sw` rule carries the
-            //     38x22 box, so on the span it LOOKED right while the outer label
-            //     stayed an unstyled second click surface — the two switches then
-            //     differed in what responded to a click.
-            //
-            // Mirroring the pool switch exactly is the fix that cannot drift: one
-            // shape, one set of classes, one click target.
-            h('div', { className: 'dsm-workbuddy-pool-switchrow' },
-              h('label', { className: 'sw' },
-                h('input', {
-                  type: 'checkbox',
-                  checked: active.autoCheckin,
-                  disabled: !canEditPool,
-                  onChange: (event: { currentTarget: { checked: boolean } }) => {
-                    const next = event.currentTarget.checked
-                    editDraft(current => ({ ...current, autoCheckin: next }))
-                  },
-                }),
-                h('span', { className: 'sw-track' }),
-              ),
-              h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t('row.poolAutoCheckin')),
-            ),
-            h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolAutoCheckinHint')),
-            // The status line, and ONLY when the switch is on and the runner has
-            // something to report. Absent `autoCheckinToday` means "nothing has
-            // run", which is different from "ran and found nothing to do" — the
-            // card must not print "0 of 0" for the first case.
-            autoCheckinStatus,
+        ? h('div', { className: 'dsm-workbuddy-pool-auto-checkin dsm-workbuddy-pool-daily dsm-workbuddy-pool-checkin-block' },
+            renderToggle({
+              field: 'autoCheckin',
+              label: t('row.poolAutoCheckin'),
+              hint: t('row.poolAutoCheckinHint'),
+              checked: active.autoCheckin,
+              disabled: !canEditPool,
+              onChange: next => editDraft(current => ({ ...current, autoCheckin: next })),
+              // Only present once the runner has something to report.
+              ...autoCheckinStatus === null ? {} : { badge: autoCheckinStatus.badge, children: autoCheckinStatus.notes },
+            }),
           )
         : null,
+      // GROWTH CENTER (issue #286): two opt-in background jobs, BOTH regions,
+      // plus the CN-only cat-travel switch (issue #463). Same DOM shape as
+      // the check-in switch, same "draft until Save" rule. Kept separate from
+      // check-in because the growth API exists in both regions — the
+      // international account has no check-in but DOES have these rewards.
+      // The travel switch is rendered only when the Host reports the region
+      // supports it (CN); a global card never offers a control that could only
+      // be refused.
+      h('div', { className: 'dsm-workbuddy-pool-auto-checkin dsm-workbuddy-pool-daily dsm-workbuddy-pool-growth' },
+        renderToggle({
+          field: 'growthRedeem',
+          label: t('row.poolGrowthRedeem'),
+          hint: t('row.poolGrowthRedeemHint'),
+          checked: active.growthRedeem,
+          disabled: !canEditPool,
+          onChange: next => editDraft(current => ({ ...current, growthRedeem: next })),
+        }),
+        renderToggle({
+          field: 'growthActivity',
+          label: t('row.poolGrowthActivity'),
+          hint: t('row.poolGrowthActivityHint'),
+          checked: active.growthActivity,
+          disabled: !canEditPool,
+          onChange: next => editDraft(current => ({ ...current, growthActivity: next })),
+        }),
+        pool.travelSupported === true
+          ? renderToggle({
+              field: 'growthTravel',
+              label: t('row.poolGrowthTravel'),
+              hint: t('row.poolGrowthTravelHint'),
+              checked: active.growthTravel,
+              disabled: !canEditPool,
+              onChange: next => editDraft(current => ({ ...current, growthTravel: next })),
+            })
+          : null,
+      ),
       // CREDENTIAL RENEWAL: a PEER of the three reward jobs, not a sub-option of
       // any of them. Reward capability is decided by the upstream activity status,
       // not by a stale enterpriseId hint (#504), while renewal is about keeping a
@@ -1969,114 +2114,38 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       // alike); an expired plugin login still refreshes on demand when next used.
       // Same DOM shape and the same "draft until Save" rule keep the four
       // switches one visual family.
-      h('div', { className: 'dsm-workbuddy-pool-auto-checkin' },
-        h('div', { className: 'dsm-workbuddy-pool-switchrow' },
-          h('label', { className: 'sw' },
-            h('input', {
-              type: 'checkbox',
-              checked: active.refreshCredentials,
-              disabled: !canEditPool,
-              onChange: (event: { currentTarget: { checked: boolean } }) => {
-                const next = event.currentTarget.checked
-                editDraft(current => ({ ...current, refreshCredentials: next }))
-              },
-            }),
-            h('span', { className: 'sw-track' }),
-          ),
-          h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t('row.poolRefreshCredentials')),
-        ),
-        h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolRefreshCredentialsHint')),
-      ),
-      // GROWTH CENTER (issue #286): two opt-in background jobs, BOTH regions,
-      // plus the CN-only cat-travel switch (issue #463). Same DOM shape as
-      // the check-in switch, same "draft until Save" rule. Kept separate from
-      // check-in because the growth API exists in both regions — the
-      // international account has no check-in but DOES have these rewards.
-      // The travel switch is rendered only when the Host reports the region
-      // supports it (CN); a global card never offers a control that could only
-      // be refused.
-      h('div', { className: 'dsm-workbuddy-pool-auto-checkin' },
-        h('div', { className: 'dsm-workbuddy-pool-switchrow' },
-          h('label', { className: 'sw' },
-            h('input', {
-              type: 'checkbox',
-              checked: active.growthRedeem,
-              disabled: !canEditPool,
-              onChange: (event: { currentTarget: { checked: boolean } }) => {
-                // Capture the value synchronously: React nulls `currentTarget`
-                // before the queued editDraft updater runs. Reading it inside
-                // the updater throws "Cannot read properties of null (checked)".
-                const next = event.currentTarget.checked
-                editDraft(current => ({ ...current, growthRedeem: next }))
-              },
-            }),
-            h('span', { className: 'sw-track' }),
-          ),
-          h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t('row.poolGrowthRedeem')),
-        ),
-        h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolGrowthRedeemHint')),
-        h('div', { className: 'dsm-workbuddy-pool-switchrow' },
-          h('label', { className: 'sw' },
-            h('input', {
-              type: 'checkbox',
-              checked: active.growthActivity,
-              disabled: !canEditPool,
-              onChange: (event: { currentTarget: { checked: boolean } }) => {
-                const next = event.currentTarget.checked
-                editDraft(current => ({ ...current, growthActivity: next }))
-              },
-            }),
-            h('span', { className: 'sw-track' }),
-          ),
-          h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t('row.poolGrowthActivity')),
-        ),
-        h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolGrowthActivityHint')),
-        pool.travelSupported === true
-          ? h('div', { className: 'dsm-workbuddy-pool-switchrow' },
-              h('label', { className: 'sw' },
-                h('input', {
-                  type: 'checkbox',
-                  'aria-label': t('row.poolGrowthTravel'),
-                  checked: active.growthTravel,
-                  disabled: !canEditPool,
-                  onChange: (event: { currentTarget: { checked: boolean } }) => {
-                    const next = event.currentTarget.checked
-                    editDraft(current => ({ ...current, growthTravel: next }))
-                  },
-                }),
-                h('span', { className: 'sw-track' }),
-              ),
-              h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t('row.poolGrowthTravel')),
-            )
-          : null,
-        pool.travelSupported === true
-          ? h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolGrowthTravelHint'))
-          : null,
+      //
+      // Daily blocks come before protection blocks, and the grid packs densely:
+      // the international pool has no check-in block, so a sparse cursor left
+      // its growth block one row below the protection column instead of filling
+      // the empty slot beside it.
+      h('div', { className: 'dsm-workbuddy-pool-auto-checkin dsm-workbuddy-pool-protect' },
+        renderToggle({
+          field: 'refreshCredentials',
+          label: t('row.poolRefreshCredentials'),
+          hint: t('row.poolRefreshCredentialsHint'),
+          checked: active.refreshCredentials,
+          disabled: !canEditPool,
+          onChange: next => editDraft(current => ({ ...current, refreshCredentials: next })),
+        }),
       ),
       // Keep the saved choices editable even while inactive, so a user can
       // configure the pool and its cooldown policy in a single Save.
-      region === 'cn' ? ([
-        ['cascadeGuard', 'row.poolCascadeGuard', 'row.poolCascadeGuardHint'],
-        ['autoWaitForReset', 'row.poolAutoWaitForReset', 'row.poolAutoWaitForResetHint'],
-      ] as const).flatMap(([field, label, hint]) => [
-        h('div', { className: 'dsm-workbuddy-pool-switchrow', key: field },
-          h('label', { className: 'sw' },
-            h('input', {
-              type: 'checkbox',
-              'aria-label': t(label),
-              checked: active[field],
-              disabled: !canEditPool || saving,
-              onChange: (event: { currentTarget: { checked: boolean } }) => {
-                const next = event.currentTarget.checked
-                editDraft(current => ({ ...current, [field]: next }))
-              },
-            }),
-            h('span', { className: 'sw-track' }),
-          ),
-          h('b', { className: 'dsm-workbuddy-pool-modebar-label' }, t(label)),
+      region === 'cn' ? h('div', { className: 'dsm-workbuddy-pool-cascade dsm-workbuddy-pool-protect' },
+        ...([
+          ['cascadeGuard', 'row.poolCascadeGuard', 'row.poolCascadeGuardHint'],
+          ['autoWaitForReset', 'row.poolAutoWaitForReset', 'row.poolAutoWaitForResetHint'],
+        ] as const).map(([field, label, hint]) => renderToggle({
+          field,
+          label: t(label),
+          hint: t(hint),
+          checked: active[field],
+          disabled: !canEditPool || saving,
+          onChange: next => editDraft(current => ({ ...current, [field]: next })),
+        })),
+      ) : null,
         ),
-        h('p', { className: 'dsm-workbuddy-pool-note', key: hint }, t(hint)),
-      ]) : null,
+      ),
     ),
 
     // "In use" and "in the pool" are orthogonal, and the row cannot say both
@@ -2130,8 +2199,10 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     h('div', { className: 'dsm-workbuddy-pool-members' },
       h('div', { className: 'dsm-workbuddy-pool-members-head' },
         h('div', null,
-          h('h4', { className: 'dsm-workbuddy-pool-members-title' }, t('row.poolMembersTitle')),
-          h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolMembersHint')),
+          h('h4', {
+            className: 'dsm-workbuddy-pool-members-title',
+            title: t('row.poolMembersHint'),
+          }, t('row.poolMembersTitle')),
         ),
         h('div', { className: 'dsm-workbuddy-pool-members-actions' },
           h('span', { className: 'dsm-workbuddy-pool-hint' }, t('row.poolSelectedCount', {
@@ -2214,32 +2285,6 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
                 onClick: () => { void runAction('checkin') },
               }, busy === 'checkin' ? t('row.poolCheckingIn') : t('row.poolCheckinAll'))
             : null,
-          // Growth "run now" buttons (issue #286). Both regions, both manual —
-          // deliberately NOT gated on the opt-in switches: a click is the user
-          // explicitly asking to run it once, which is independent of the timer.
-          h('button', {
-            type: 'button',
-            className: 'dsm-btn dsm-btn-outline',
-            disabled: busy !== undefined || effectiveMembers.length === 0,
-            title: t('row.poolGrowthRedeemRunHint'),
-            onClick: () => { void runAction('growth-redeem') },
-          }, busy === 'growth-redeem' ? t('row.poolGrowthRedeemRunning') : t('row.poolGrowthRedeemRun')),
-          h('button', {
-            type: 'button',
-            className: 'dsm-btn dsm-btn-outline',
-            disabled: busy !== undefined || effectiveMembers.length === 0,
-            title: t('row.poolGrowthActivityRunHint'),
-            onClick: () => { void runAction('growth-activity') },
-          }, busy === 'growth-activity' ? t('row.poolGrowthActivityRunning') : t('row.poolGrowthActivityRun')),
-          pool.travelSupported === true
-            ? h('button', {
-                type: 'button',
-                className: 'dsm-btn dsm-btn-outline',
-                disabled: busy !== undefined || effectiveMembers.length === 0,
-                title: t('row.poolTravelRunHint'),
-                onClick: () => { void runAction('travel') },
-              }, busy === 'travel' ? t('row.poolTravelRunning') : t('row.poolTravelRun'))
-            : null,
           h('button', {
             type: 'button',
             className: 'dsm-btn dsm-btn-outline',
@@ -2261,6 +2306,32 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
               : pool.targetModelSource === 'stale' ? t('row.poolTargetStale', { model: pool.staleTargetModelId ?? '' }) : undefined,
             onClick: () => { void runAction('test') },
           }, busy === 'test' ? t('row.poolTesting') : t('row.poolTestAll')),
+          // Growth "run now" buttons (issue #286). Both regions, both manual —
+          // deliberately NOT gated on the opt-in switches: a click is the user
+          // explicitly asking to run it once, which is independent of the timer.
+          h('button', {
+                type: 'button',
+                className: 'dsm-btn dsm-btn-outline',
+                disabled: busy !== undefined || effectiveMembers.length === 0,
+                title: t('row.poolGrowthRedeemRunHint'),
+                onClick: () => { void runAction('growth-redeem') },
+          }, busy === 'growth-redeem' ? t('row.poolGrowthRedeemRunning') : t('row.poolGrowthRedeemRun')),
+          h('button', {
+                type: 'button',
+                className: 'dsm-btn dsm-btn-outline',
+                disabled: busy !== undefined || effectiveMembers.length === 0,
+                title: t('row.poolGrowthActivityRunHint'),
+                onClick: () => { void runAction('growth-activity') },
+          }, busy === 'growth-activity' ? t('row.poolGrowthActivityRunning') : t('row.poolGrowthActivityRun')),
+          pool.travelSupported === true
+            ? h('button', {
+                    type: 'button',
+                    className: 'dsm-btn dsm-btn-outline',
+                    disabled: busy !== undefined || effectiveMembers.length === 0,
+                    title: t('row.poolTravelRunHint'),
+                    onClick: () => { void runAction('travel') },
+              }, busy === 'travel' ? t('row.poolTravelRunning') : t('row.poolTravelRun'))
+            : null,
           // The Host answers a batch only when it is done, so there is no per-row
           // progress to report. The line therefore states the one thing that IS
           // true while it runs — accounts are being handled one at a time — instead
@@ -2305,7 +2376,12 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       // 坏的是取 token 那一环，光看平台名判断不出"装了没装"。
       deviceMode === undefined || onDeviceModeChange === undefined
         ? null
-        : h('div', { className: 'dsm-workbuddy-device-mode' },
+        : h('div', {
+            className: 'dsm-workbuddy-device-mode',
+            title: modeHintBlocked
+              ? t('row.deviceModeRealUnsupported')
+              : deviceMode === 'real' ? t('row.deviceModeHintReal') : t('row.deviceModeHintVirtual'),
+          },
             h('span', { className: 'dsm-workbuddy-device-mode-title' }, t('row.deviceModeTitle')),
             h('span', {
               className: 'dsm-workbuddy-device-mode-seg',
@@ -2325,39 +2401,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
                 }, t(mode === 'virtual' ? 'row.deviceModeVirtual' : 'row.deviceModeReal'))
               }),
             ),
-            h('span', { className: 'dsm-workbuddy-hint' },
-              // 禁用时说的是"用不了以及为什么"，而不是当前档位的宣传语——后者会让
-              // 用户以为点一下就好了。
-              modeHintBlocked
-                ? t('row.deviceModeRealUnsupported')
-                : deviceMode === 'real' ? t('row.deviceModeHintReal') : t('row.deviceModeHintVirtual')),
           ),
 
-      // Account-page alias editor (#541): original full upstream identity on
-      // the left, private local alias on the right; clearing restores the
-      // full name (or numbered default when the upstream name is empty).
-      h(AccountAliasEditor, {
-        t,
-        region,
-        accounts: visibleAccounts
-          .map((account, index) => ({ account, index }))
-          .sort((left, right) => {
-            const lo = typeof left.account.ordinal === 'number' ? left.account.ordinal : Number.MAX_SAFE_INTEGER
-            const ro = typeof right.account.ordinal === 'number' ? right.account.ordinal : Number.MAX_SAFE_INTEGER
-            return lo - ro || left.index - right.index
-          })
-          .map(({ account }) => ({
-            accountId: account.accountId,
-            accountName: account.accountName,
-            ...account.alias === undefined || account.alias === '' ? {} : { alias: account.alias },
-            ...account.ordinal === undefined ? {} : { ordinal: account.ordinal },
-          })),
-        onChanged: (accountId, alias) => {
-          const base = pool?.accounts.find(account => account.accountId === accountId)?.alias
-          setAliasOverrides(previous => ({ ...previous, [accountId]: { value: alias, base } }))
-        },
-        ...onRefresh === undefined ? {} : { onRefresh },
-      }),
       h('div', { className: `dsm-workbuddy-pool-table${pool.checkinSupported ? ' dsm-workbuddy-pool-table-checkin' : ''}` },
         // No column header (#313): the two-line grid read as a broken header in
         // the card. The values are self-describing (checkbox + name, credits
@@ -2384,6 +2429,33 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
               checked: isMember,
               canEdit: canEditPool,
               checkinSupported: pool.checkinSupported,
+              onEditAlias: (anchor, trigger) => {
+                if (aliasBusy) return
+                if (aliasEditing?.accountId === account.accountId) {
+                  closeAlias()
+                  return
+                }
+                aliasTriggerRef.current = trigger
+                setAliasEditing({ accountId: account.accountId, anchor })
+              },
+              aliasEditing: aliasEditing?.accountId === account.accountId,
+              aliasEditDisabled: aliasBusy,
+              ...aliasEditing?.accountId === account.accountId && typeof document !== 'undefined' ? {
+                aliasEditor: createPortal(h(AccountAliasEditor, {
+                  key: `alias-${account.accountId}`,
+                  t,
+                  region,
+                  account,
+                  anchor: aliasEditing.anchor,
+                  onChanged: (accountId, alias) => {
+                    const base = pool?.accounts.find(entry => entry.accountId === accountId)?.alias
+                    setAliasOverrides(previous => ({ ...previous, [accountId]: { value: alias, base } }))
+                  },
+                  ...onRefresh === undefined ? {} : { onRefresh },
+                  onBusyChange: setAliasBusy,
+                  onClose: closeAlias,
+                }), document.body),
+              } : {},
               onToggle: next => toggleMember(account.accountId, next),
               // Per-row actions, right side of the row. A `busy` row gates ITS OWN
               // buttons only: see the rowBusyAccountId note in renderAccountRow.
@@ -2518,12 +2590,19 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       saveError, staleNotice, settingsScope,
       onEdit: editDraft, onSave: () => { void save() }, onDiscard: discard,
       appendLog, targetProvenance, orderRules,
+      ...sessionAccount === undefined ? {} : { sessionAccount },
       ...accountTools === undefined ? {} : { accountTools },
     }),
 
-    h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolRegionNote')),
-
-    renderLog({ t, log, busy: busy !== undefined, onClear: () => { logStore.set(region, []); setLog([]) } }),
+    h('details', { className: 'dsm-workbuddy-pool-log-disclosure' },
+      h('summary', { className: 'dsm-workbuddy-pool-log-summary' },
+        h('span', null, t('row.poolLogTitle')),
+        log.length === 0
+          ? null
+          : h('span', { className: 'dsm-workbuddy-pool-log-count' }, t('row.poolLogCount', { count: log.length })),
+      ),
+      renderLog({ t, log, busy: busy !== undefined, onClear: () => { logStore.set(region, []); setLog([]) } }),
+    ),
 
     // 设备参数弹窗挂在 section 末尾：它是 fixed 定位的遮罩，DOM 位置不影响呈现，
     // 挂在这里能保证它盖在整段内容之上（而不是被下面的表格挤开）。
@@ -2568,6 +2647,12 @@ function renderAccountRow(input: {
   canEdit: boolean
   /** Whether this region has a check-in at all; the column is omitted when not. */
   checkinSupported: boolean
+  /** Toggle the inline alias editor for this row. */
+  onEditAlias: (anchor: { top: number; left: number; bottom: number; right: number }, trigger: HTMLButtonElement) => void
+  aliasEditing: boolean
+  aliasEditDisabled: boolean
+  /** Editor mounted inside this row only while open. */
+  aliasEditor?: ReactNode
   onToggle: (next: boolean) => void
   /**
    * A per-row action is in flight for THIS row: its own buttons gate on it.
@@ -2631,7 +2716,7 @@ function renderAccountRow(input: {
   deviceGearBlocked: boolean
 }): ReturnType<typeof h> {
   const {
-    t, account, displayName, checked, canEdit, checkinSupported, onToggle, busy, rowBusy, testDisabled,
+    t, account, displayName, checked, canEdit, checkinSupported, onEditAlias, aliasEditing, aliasEditDisabled, aliasEditor, onToggle, busy, rowBusy, testDisabled,
     targetHint, onTest, onRemove, onClaim, rowBusyAction, claimBusy, orderIndex, orderIsManual, moveEnabled,
     onMoveUp, onMoveDown, moveUpDisabled, moveDownDisabled, poolModelId,
     onEditDevice, deviceGearBlocked,
@@ -2818,6 +2903,28 @@ function renderAccountRow(input: {
         checked
           ? null
           : h('span', { className: 'dsm-workbuddy-pool-not-member' }, t('row.poolNotMember')),
+        h('button', {
+          type: 'button',
+          className: `dsm-workbuddy-pool-alias-edit${aliasEditing ? ' dsm-workbuddy-pool-alias-edit-on' : ''}`,
+          title: t('row.accountAliasesHint'),
+          'aria-label': t('row.accountAliasEditAria', { accountName: name }),
+          'aria-expanded': aliasEditing,
+          'aria-haspopup': 'dialog',
+          disabled: aliasEditDisabled,
+          onClick: (event: { currentTarget: HTMLButtonElement }) => {
+            onEditAlias(event.currentTarget.getBoundingClientRect(), event.currentTarget)
+          },
+        },
+          h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
+            h('path', {
+              d: 'M10.8 2.6l2.6 2.6-7.6 7.6-3.2.6.6-3.2 7.6-7.6zM9.6 3.8l2.6 2.6',
+              stroke: 'currentColor',
+              strokeWidth: 1.4,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+            }),
+          ),
+        ),
       ),
     ),
     // THE VALIDITY BLOCK, in the row's own middle column so it never competes
@@ -3161,6 +3268,7 @@ function renderAccountRow(input: {
         onClick: onRemove,
       }, t('row.poolRowRemove')),
     ),
+    aliasEditor ?? null,
   )
 }
 
@@ -3192,6 +3300,7 @@ function renderSettings(input: {
    */
   targetProvenance: string | null
   accountTools?: ReactNode
+  sessionAccount?: ReactNode
   /**
    * The collapsed 「本池如何挑选账号」 reference block, already built by the panel
    * that owns the disclosure state. Passed in so this renderer stays a pure
@@ -3203,7 +3312,7 @@ function renderSettings(input: {
   const {
     t, pool, active, dirty, saving, siblingBusy,
     saveError, staleNotice, settingsScope,
-    onEdit, onSave, onDiscard, targetProvenance, accountTools, orderRules,
+    onEdit, onSave, onDiscard, targetProvenance, accountTools, sessionAccount, orderRules,
   } = input
   const canEdit = settingsScope !== undefined
 
@@ -3229,6 +3338,7 @@ function renderSettings(input: {
     h('div', { className: 'dsm-workbuddy-pool-card-head' },
       h('h4', { className: 'dsm-workbuddy-pool-card-title' }, t('row.poolSettingsTitle')),
     ),
+    sessionAccount === undefined ? null : sessionAccount,
     // The icon style is NOT here any more: it decides what the plugin looks like in
     // the sidebar and the page header, which is what the plugin MAY DO on the
     // user's behalf rather than how its account pool is configured — the same
@@ -3241,7 +3351,7 @@ function renderSettings(input: {
     orderRules,
     h('p', { className: 'dsm-workbuddy-pool-note' }, t('row.poolSettingsHint')),
 
-    h('div', { className: 'dsm-workbuddy-pool-settings' },
+      h('div', { className: 'dsm-workbuddy-pool-settings' },
       // The 「启用账号池」 switch is NOT here any more: it is the page's mode
       // selector and now stands directly under the title (see the mode bar). What
       // remains below are the two settings a manual TEST needs, which is why they
@@ -3419,11 +3529,10 @@ function renderLog(input: {
 }): ReturnType<typeof h> {
   const { t, log, busy, onClear } = input
   return h('div', { className: 'dsm-workbuddy-pool-log' },
-    h('div', { className: 'dsm-workbuddy-pool-log-head' },
-      h('span', null, t('row.poolLogTitle')),
-      log.length === 0
-        ? null
-        : h('button', {
+    log.length === 0
+      ? null
+      : h('div', { className: 'dsm-workbuddy-pool-log-head' },
+          h('button', {
             type: 'button',
             className: 'dsm-btn dsm-btn-outline dsm-workbuddy-pool-log-clear',
             // Disabled while a batch runs: it would keep appending as the batch
@@ -3431,7 +3540,7 @@ function renderLog(input: {
             disabled: busy === true,
             onClick: onClear,
           }, t('row.poolLogClear')),
-    ),
+        ),
     log.length === 0
       ? h('div', { className: 'dsm-workbuddy-pool-log-empty' }, t('row.poolLogEmpty'))
       : h('div', { className: 'dsm-workbuddy-pool-log-body' },
