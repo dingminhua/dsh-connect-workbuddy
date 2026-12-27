@@ -52,8 +52,8 @@ export const APP_EXECUTABLE_NAMES: readonly string[] = ['WorkBuddy.exe', 'WorkBu
  */
 export interface VersionedExecutableProbe {
   readonly exists: (path: string) => boolean
-  readonly readFile?: (path: string) => string | undefined
-  readonly readDir?: (path: string) => readonly string[]
+  readonly readFile?: ((path: string) => string | undefined) | undefined
+  readonly readDir?: ((path: string) => readonly string[]) | undefined
 }
 
 /**
@@ -120,8 +120,8 @@ export function resolveVersionedWindowsExecutable(
   return undefined
 }
 
-/** 版本目录内真正可能是 Electron 本体的文件名。 */
-export const VERSIONED_EXECUTABLE_NAMES: readonly string[] = ['WorkBuddy-app.exe', ...APP_EXECUTABLE_NAMES]
+/** 版本目录内真正可能是 Electron 本体的文件名（含国际版的 WorkBuddyAI-app.exe）。 */
+export const VERSIONED_EXECUTABLE_NAMES: readonly string[] = ['WorkBuddy-app.exe', 'WorkBuddyAI-app.exe', ...APP_EXECUTABLE_NAMES]
 
 /**
  * `%LOCALAPPDATA%` 之下桌面端的安装子目录。

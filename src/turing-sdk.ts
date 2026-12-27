@@ -289,15 +289,18 @@ export function hasTuringSdkBinding(
  * 的铁律，`at-rest.ts` 里已有前科）。
  *
  * 每个注入参数都是测试缝（RELEASING.md §2.5：断言不能钉住跑测试的机器）：
- * `exists` 决定"这份安装里有没有 SDK"，`readRegistryAppPath` 决定注册表答案；
- * 注册表只在 `platform === 'win32'` 时读——否则 macOS 上的单元测试会去 spawn
- * 一个本机根本不存在的 `reg.exe`。
+ * `exists` 决定"这份安装里有没有 SDK"，`readFile` / `readDir` 供版本化布局探针
+ * 读取安装器元数据，`readRegistryAppPath` 决定注册表答案；注册表只在
+ * `platform === 'win32'` 时读——否则 macOS 上的单元测试会去 spawn 一个本机根本
+ * 不存在的 `reg.exe`。
  */
 export function discoverInstalledSdkDir(options: {
   platform?: string | undefined
   home?: string | undefined
   env?: NodeJS.ProcessEnv | undefined
   exists?: ((path: string) => boolean) | undefined
+  readFile?: ((path: string) => string | undefined) | undefined
+  readDir?: ((path: string) => readonly string[]) | undefined
   readRegistryAppPath?: (() => string | undefined) | undefined
   host?: HostEnvironment | undefined
   versionedProbe?: VersionedExecutableProbe | undefined
@@ -306,10 +309,13 @@ export function discoverInstalledSdkDir(options: {
   const home = options.home ?? homedir()
   const env = options.env ?? process.env
   const exists = options.exists ?? existsSync
-  // An injected `exists` is a test seam: never let version correction fall back
-  // to the real filesystem and read a developer's activation.record/versions.
+  // 自动发现不传探针，让 at-rest 的完整实现读取 activation.record/versions；
+  // 一旦注入任一文件系统缝，就只使用注入能力，绝不回落真实文件读取开发者的
+  // activation.record/versions。只注入 exists 的旧测试仍不会触碰真实文件。
   const versionedProbe = options.versionedProbe
-    ?? (options.exists === undefined ? undefined : { exists: options.exists })
+    ?? (options.exists === undefined && options.readFile === undefined && options.readDir === undefined
+      ? undefined
+      : { exists, readFile: options.readFile, readDir: options.readDir })
   const host = options.host ?? resolveHostEnvironment({ platform, env })
   const executables = workbuddyAppExecutableCandidates(
     platform as NodeJS.Platform,
@@ -683,10 +689,12 @@ export function createTuringSdk(options: {
   platform?: string
   /** 见 `platform`。 */
   arch?: string
-  /** 发现链的注入缝（只为测试存在）：家目录、环境、存在性检查、注册表读数。 */
+  /** 发现链的注入缝（只为测试存在）：家目录、环境、文件系统探针、注册表读数。 */
   home?: string
   env?: NodeJS.ProcessEnv
   exists?: (path: string) => boolean
+  readFile?: (path: string) => string | undefined
+  readDir?: (path: string) => readonly string[]
   readRegistryAppPath?: () => string | undefined
   /**
    * 「外部安装可达性」的解析点（issue #334）。注入它就能在任何宿主上测 WSL 分支：
@@ -772,7 +780,11 @@ export function createTuringSdk(options: {
       platform,
       home: options.home,
       env,
-      exists,
+      // 保留 undefined：自动发现需要 at-rest 的完整 exists/readFile/readDir 探针，
+      // 不能在这里先回落成 existsSync，否则版本化校正会被降级成只剩 exists。
+      exists: options.exists,
+      readFile: options.readFile,
+      readDir: options.readDir,
       readRegistryAppPath: options.readRegistryAppPath,
       host,
     }) ?? ''
