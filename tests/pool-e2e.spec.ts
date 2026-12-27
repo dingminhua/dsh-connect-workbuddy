@@ -1744,8 +1744,12 @@ describe('the pool section and the card share one refresh path (M-4 / L-5)', () 
     // defeated with `onRefresh?.call(undefined)` inside `finally` — the exact
     // thing this test forbids (a failed batch would re-read and mask the
     // error) while the count stayed at 1.
-    const callRe = /onRefresh\s*\??\.\s*(?:\(|call\b|apply\b)/gu
-    const calls = [...pool.matchAll(callRe)]
+    const directCallRe = /^\s*(?:await\s+)?onRefresh\s*\??\.\s*(?:\(|call\b|apply\b)/gmu
+    const observedCallRe = /observeRefresh\s*\(\s*onRefresh\s*\)/gu
+    const calls = [
+      ...pool.matchAll(directCallRe),
+      ...pool.matchAll(observedCallRe),
+    ].sort((left, right) => (left.index ?? 0) - (right.index ?? 0))
     expect(calls.length, 'onRefresh is never called').toBeGreaterThan(0)
     // The batch success path calls it once — and so does each PER-ROW action
     // (row test / row remove / row claim): the same rule, one success-path call
