@@ -4403,10 +4403,13 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                         `onBusyChange`): both write into ONE region slot and the
                         Host merges per-region, so concurrent saves could revert
                         each other. */}
-                    <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
+                    {status.pool === undefined
+                      ? <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
+                      : null}
                     <AccountPool
                       t={t}
                       region={activeRegion}
+                      sessionAccount={<AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />}
                       {...status.pool === undefined ? {} : { pool: status.pool }}
                       {...settingsScope === undefined ? {} : { settingsScope }}
                       // Account DISCOVERY lives with the pool now: the pool's
