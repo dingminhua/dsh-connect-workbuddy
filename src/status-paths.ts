@@ -27,7 +27,7 @@ export const SESSION_ACCOUNT_PATH = '/plugins/dsh-connect-workbuddy/session-acco
  * A protected POST carrying only the live session id. The Host resolves the
  * session's OWN choice (manual preference, automatic binding, or the global
  * account a following session would bill next) and reads credits for that ONE
- * account. It never enumerates the account list and never starts an extra
+ * account. It never enumerates account balances and never starts an extra
  * all-account poll; the per-account table stays behind the open panel route.
  */
 export const SESSION_ACCOUNT_BALANCE_PATH = '/plugins/dsh-connect-workbuddy/session-account-balance'

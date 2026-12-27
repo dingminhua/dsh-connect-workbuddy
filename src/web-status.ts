@@ -227,7 +227,8 @@ export interface WorkBuddyStatusRouteOptions {
   /**
    * Per-session selected balance. Receives the protected POST body carrying
    * the live session id; returns undefined when the request is malformed
-   * (reported as 400). Never exposes credentials or raw account identity.
+   * (reported as 400). The protected answer includes the selected account's
+   * local hashed id and display name, never its credential material.
    */
   sessionBalance?: (region: WorkBuddyRegion, body: Record<string, unknown>) => Promise<unknown>
   /**

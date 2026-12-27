@@ -187,6 +187,41 @@ describe('session-scoped composer balance: trigger + panel consistency', () => {
     await m.unmount()
   })
 
+  it('follow-global marks the pool current row, not the saved selection, and uses that same balance', async () => {
+    const followB: Balance = {
+      status: 'ready', mode: 'follow', choice: 'follow', accountId: ID_B,
+      accountName: '账号B', ordinal: 2, credits: 132,
+    }
+    const usage = usageOf(647, ID_A)
+    usage['pool'] = {
+      orderAccountIds: [],
+      accounts: [
+        { accountId: ID_A, current: false },
+        { accountId: ID_B, current: true },
+      ],
+    }
+    stubFetch((url) => ({
+      body: url.includes('session-account-balance')
+        ? followB
+        : url.includes('account-credits')
+          // The table's `selected` flag still describes the saved global A;
+          // the pool document above is authoritative about who is current.
+          ? { accounts: accountCreditsRows(ID_A) }
+          : usage,
+    }))
+    const m = await mount(ComposerCredits as any, props())
+    await m.settle()
+    expect(m.text()).toContain('132')
+    expect(m.text()).toContain('跟随全局')
+    expect(m.text()).not.toContain('647')
+    await m.click(m.buttons()[0] as Element)
+    await m.settle()
+    expect(rowMarkOf('账号B')).toContain('全局选用')
+    expect(rowMarkOf('账号B')).toContain('跟随全局')
+    expect(rowMarkOf('账号A')).toBe('')
+    await m.unmount()
+  })
+
   it('renders 不可用 on a failed read and clears the old value on the refresh failure', async () => {
     let mode: 'ready' | 'fail' = 'ready'
     const calls = stubFetch((url) => {

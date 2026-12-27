@@ -14,7 +14,7 @@ import { Readable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as WorkBuddy from '../src/index.ts'
-import { SESSION_ACCOUNT_BALANCE_PATH, withWorkBuddyRegion } from '../src/status-paths.ts'
+import { SESSION_ACCOUNT_BALANCE_PATH, WORKBUDDY_USAGE_PATH, withWorkBuddyRegion } from '../src/status-paths.ts'
 import { sessionAccounts, sessionBalanceTarget, type AccountSession } from '../src/session-accounts.ts'
 import { workbuddyAccountId, WorkBuddyCredentialStore, type WorkBuddyCredential } from '../src/auth.ts'
 import { WorkBuddyUpstreamClient } from '../src/upstream.ts'
@@ -65,6 +65,7 @@ const FakeSettings = {
 
 const ID_A = workbuddyAccountId({ uin: '100000000001', uid: 'uid-1', nickname: '账号A' })
 const ID_B = workbuddyAccountId({ uin: '100000000002', uid: 'uid-2', nickname: '账号B' })
+const ID_G = workbuddyAccountId({ uin: '100000000003', uid: 'uid-g1', nickname: '账号G' })
 const ACCOUNTS = [
   { id: ID_A, label: '账号A', available: true },
   { id: ID_B, label: '账号B', available: true },
@@ -72,6 +73,7 @@ const ACCOUNTS = [
 const BALANCE: Record<string, number> = {
   'token-uid-1': 647,
   'token-uid-2': 132,
+  'token-uid-g1': 555,
 }
 
 async function writeAuth(): Promise<string> {
@@ -95,7 +97,25 @@ async function writeAuth(): Promise<string> {
   return join(dir, 'workbuddy-desktop-1.info')
 }
 
-async function mount(authFile: string, pool?: Record<string, unknown>): Promise<void> {
+async function writeGlobalAuth(): Promise<string> {
+  const dir = join(root, 'auth')
+  await mkdir(dir, { recursive: true })
+  const file = join(dir, 'workbuddy-desktop-global.info')
+  await writeFile(file, JSON.stringify({
+    account: { uid: 'uid-g1', uin: '100000000003', nickname: '账号G', enterpriseId: '' },
+    auth: {
+      accessToken: 'token-uid-g1',
+      refreshToken: 'refresh-uid-g1',
+      tokenType: 'Bearer',
+      domain: 'www.codebuddy.ai',
+      expiresAt: Date.now() + 86_400_000,
+      refreshExpiresAt: Date.now() + 7 * 86_400_000,
+    },
+  }), 'utf8')
+  return file
+}
+
+async function mount(authFile: string, pool?: Record<string, unknown>, extraRegions: Record<string, unknown> = {}): Promise<void> {
   routes = []
   const ctx = new Context()
   await ctx.plugin(FakeWebServer)
@@ -103,7 +123,7 @@ async function mount(authFile: string, pool?: Record<string, unknown>): Promise<
   await ctx.plugin(FakeSettings)
   liveConfig = {
     authFile,
-    regions: { cn: { enabled: true, ...pool === undefined ? {} : { pool } } },
+    regions: { cn: { enabled: true, ...pool === undefined ? {} : { pool } }, ...extraRegions },
   }
   WorkBuddy.apply(ctx, liveConfig as WorkBuddy.Config)
   await new Promise(resolve => setTimeout(resolve, 0))
@@ -154,12 +174,18 @@ async function balance(session: string, region: 'cn' | 'global' = 'cn') {
 }
 
 /** Seed the session's preference sidecar through the real session-accounts store. */
-async function seed(live: AccountSession, value: string, served?: string): Promise<void> {
+async function seed(
+  live: AccountSession,
+  value: string,
+  served?: string,
+  region: 'cn' | 'global' = 'cn',
+  accounts: ReadonlyArray<{ id: string; label: string }> = ACCOUNTS,
+): Promise<void> {
   const lookup = (id: string): AccountSession | undefined => sessions.get(id)
   const store = sessionAccounts(lookup, tempHome)
-  await store.menu('cn', { session: live.id, field: 'choice', value }, ACCOUNTS as unknown as { id: string; label: string }[], true)
+  await store.menu(region, { session: live.id, field: 'choice', value }, accounts as unknown as { id: string; label: string }[], true)
   if (served !== undefined) {
-    const snapshot = await store.snapshot('cn', live)
+    const snapshot = await store.snapshot(region, live)
     await snapshot.confirm(served)
   }
 }
@@ -360,6 +386,87 @@ describe('session balance route (protected, read-only selected account)', () => 
     // rotated or seeded pool credits.
     expect(creditCalls).toHaveLength(1)
     expect(setRotated).not.toHaveBeenCalled()
+  })
+
+  it('cold follow-global uses the shared pool winner on the FIRST read and stays consistent with usage', async () => {
+    const expiresAtMs = Date.now() + 86_400_000
+    // Same-plan accounts tie on expiry and amount at risk. The shared incumbent
+    // is therefore the decisive key, exactly as in the real ranking rule.
+    vi.mocked(WorkBuddyUpstreamClient.prototype.fetchCredits).mockImplementation(async (credential: WorkBuddyCredential) => {
+      creditCalls.push(credential.accessToken)
+      const total = BALANCE[credential.accessToken]
+      if (total === undefined) throw new Error('unexpected synthetic account')
+      return {
+        total,
+        expiringSoon: 100,
+        nearestExpiryMs: expiresAtMs,
+        packages: [{ packageName: 'fixture', remain: 100, size: 100, monthly: false, expiresAtMs }],
+      }
+    })
+    const authFile = await writeAuth()
+    const setRotated = vi.spyOn(WorkBuddyCredentialStore.prototype, 'setRotatedAccount')
+    await mount(authFile, { enabled: true, memberAccountIds: [ID_A, ID_B], creditFloor: 100 })
+    const session: AccountSession = { id: 'session-cold-pool', header: { createdAt: Date.now() } }
+    sessions.set(session.id, session)
+    await seed(session, 'follow')
+    liveConfig['accounts'] = { cn: ID_A }
+    ;(context as unknown as { emit(name: string): void }).emit('loader/volatile-update')
+    await flush()
+    // Simulate a newly started process: no runtime override, but another process
+    // already shared both the tied balances and serving decision for B.
+    const coldStore = setRotated.mock.contexts.at(-1) as WorkBuddyCredentialStore | undefined
+    coldStore?.setRotatedAccount(undefined)
+    setRotated.mockClear()
+    await new Promise(resolve => setTimeout(resolve, 2))
+    await writeFile(join(tempHome, '.workbuddy-pool.cn.json'), JSON.stringify({
+      version: 1,
+      probes: {},
+      credits: Object.fromEntries([ID_A, ID_B].map(id => [id, {
+        atMs: Date.now(),
+        credits: {
+          total: id === ID_A ? 647 : 132,
+          expiringSoon: 100,
+          nearestExpiryMs: expiresAtMs,
+          packages: [{ packageName: 'fixture', remain: 100, size: 100, monthly: false, expiresAtMs }],
+        },
+      }])),
+      rotation: { accountId: ID_B, atMs: Date.now() },
+    }), 'utf8')
+
+    creditCalls = []
+    const first = await balance(session.id)
+    expect(first.body).toMatchObject({ status: 'ready', mode: 'follow', accountId: ID_B, credits: 132 })
+    expect(creditCalls).toEqual(['token-uid-2'])
+    expect(setRotated).not.toHaveBeenCalled()
+
+    const usage = await call(WORKBUDDY_USAGE_PATH, {
+      url: withWorkBuddyRegion(WORKBUDDY_USAGE_PATH, 'cn'), method: 'GET',
+    })
+    expect(usage.status).toBe(200)
+    const pool = usage.body['pool'] as { accounts: Array<{ accountId: string; current?: boolean }> }
+    expect(pool.accounts.find(account => account.current)?.accountId).toBe(ID_B)
+
+    creditCalls = []
+    const again = await balance(session.id)
+    expect(again.body).toMatchObject({ status: 'ready', mode: 'follow', accountId: ID_B, credits: 132 })
+    expect(creditCalls).toEqual(['token-uid-2'])
+    expect(setRotated).not.toHaveBeenCalled()
+  })
+
+  it('does not leak a global manual balance into the CN region', async () => {
+    const globalAuth = await writeGlobalAuth()
+    await mount(globalAuth, undefined, { global: { enabled: true } })
+    const session: AccountSession = { id: 'session-cross-region', header: { createdAt: Date.now() } }
+    sessions.set(session.id, session)
+    await seed(session, 'follow')
+    await seed(session, ID_G, undefined, 'global', [{ id: ID_G, label: '账号G' }])
+
+    creditCalls = []
+    const cn = await balance(session.id, 'cn')
+    const global = await balance(session.id, 'global')
+    expect(cn.body).toMatchObject({ status: 'pending', mode: 'follow', reason: 'no-global-account' })
+    expect(global.body).toMatchObject({ status: 'ready', mode: 'manual', accountId: ID_G, credits: 555 })
+    expect(creditCalls).toEqual(['token-uid-g1'])
   })
 })
 

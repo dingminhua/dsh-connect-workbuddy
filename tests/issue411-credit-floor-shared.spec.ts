@@ -34,8 +34,18 @@ describe('credit floor cold-start and multi-process guards (#411)', () => {
   it('adopts and writes the shared serving-account decision', () => {
     const body = functionBody('applyPoolSelection')
     expect(body).toContain('ensurePoolCredits(region, signal)')
-    expect(body).toContain('readPoolRotation(region)')
+    expect(body).toContain('resolvePoolSelection(region, modelId)')
     expect(body).toContain('writePoolRotation(region')
+  })
+
+  it('resolves shared rotation and credits without mutating selection state', () => {
+    const body = functionBody('resolvePoolSelection')
+    expect(body).toContain('readPoolRotation(region)')
+    expect(body).toContain('readPoolCredits(region)')
+    expect(body).toContain('chatCandidates(region, modelId, sharedCredits)')
+    expect(body).not.toContain('setRotatedAccount(')
+    expect(body).not.toContain('writePoolRotation(')
+    expect(body).not.toContain('client.fetchCredits')
   })
 
   it('persists balance and rotation fields in the pool document', () => {
