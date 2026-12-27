@@ -14,6 +14,7 @@
  */
 
 import { seriesLayoutCss } from './series-layout.ts'
+import { WORKBUDDY_ACCOUNT_CSS } from './account-styles.ts'
 
 export const WORKBUDDY_CARD_CSS = `
 .dsm-icon-preference{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;color:var(--dsw-alias-label-primary,#e6e6e6)}
@@ -1325,14 +1326,11 @@ export const WORKBUDDY_CARD_CSS = `
 .dsm-workbuddy-pool-modebar .dsm-workbuddy-pool-dirty{margin-left:auto}
 .dsm-workbuddy-pool-modebar .dsm-workbuddy-pool-note{line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
 /* The automatic check-in block (issue #191): a switch, its hint, and — once it
-   has run — a one-line progress readout. Indented under the pool switch because
-   it is a second, narrower consent: the pool switch says "pick my account", this
-   one says "write to it every day". */
+   has run — a progress chip beside the title. Indented under the pool switch
+   because it is a second, narrower consent: the pool switch says "pick my
+   account", this one says "write to it every day". */
 .dsm-workbuddy-pool-auto-checkin{margin-top:10px;padding-left:2px;display:flex;flex-direction:column;gap:6px}
 .dsm-workbuddy-pool-auto-checkin-status{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
-/* The progress figure is the ANSWER to "did it work?", so it is the one part
-   that carries primary text colour rather than the muted note colour. */
-.dsm-workbuddy-pool-auto-checkin-line{color:var(--dsw-alias-label-primary,CanvasText);font-weight:500}
 .dsm-workbuddy-pool-auto-checkin-pending{color:var(--dsw-alias-label-secondary,#c6c9d0)}
 /* A failed attempt is a real condition the user may need to act on, so it is
    not muted — but it is also not an error the plugin can fix, hence warn, not
@@ -1799,7 +1797,7 @@ export const WORKBUDDY_CARD_CSS = `
   border:1px solid var(--dsw-alias-border-l2,#3a3d45);
 }
 
-` + seriesLayoutCss('workbuddy')
+` + seriesLayoutCss('workbuddy') + WORKBUDDY_ACCOUNT_CSS
 /**
  * Composer credit readout styles, injected by the readout component itself.
  *
@@ -2153,5 +2151,73 @@ export const WORKBUDDY_COMPOSER_CSS = `
    information, and they keep updating with the animation off. */
 @media (prefers-reduced-motion:reduce){
   .dsm-workbuddy-cli-live-dot{animation:none;opacity:.8}
+}
+
+/* ---- Composer session-account menu -------------------------------------
+   The host menu's rows are 34px tall, 13px, 0 8px padding and a 12px radius.
+   These classes mirror that geometry so the plugin row is indistinguishable
+   from its siblings, including while its first read is still in flight. */
+.dsm-workbuddy-session-trigger,
+.dsm-workbuddy-session-option{
+  appearance:none;box-sizing:border-box;display:flex;align-items:center;gap:6px;
+  width:100%;min-width:0;margin:0;border:0;border-radius:12px;background:transparent;
+  color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:13px;line-height:20px;
+  font-weight:400;text-align:left;cursor:pointer;transition:background-color .25s ease-out;
+}
+.dsm-workbuddy-session-trigger{min-height:34px;padding:0 8px}
+.dsm-workbuddy-session-trigger:hover:not(:disabled),
+.dsm-workbuddy-session-option:hover:not(:disabled){
+  background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));
+}
+.dsm-workbuddy-session-trigger:disabled{cursor:default}
+.dsm-workbuddy-session-trigger:focus-visible,
+.dsm-workbuddy-session-option:focus-visible{
+  outline:2px solid var(--dsw-alias-brand-primary,#0f1115);outline-offset:-2px;
+}
+.dsm-workbuddy-session-trigger-label{flex:0 0 auto;white-space:nowrap;color:inherit}
+.dsm-workbuddy-session-trigger-value{
+  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  text-align:right;color:var(--dsw-alias-label-tertiary,#81858c);
+}
+.dsm-workbuddy-session-chevron{
+  flex:0 0 auto;width:12px;height:12px;color:var(--dsw-alias-label-tertiary,#81858c);
+  transition:transform .25s ease-out;
+}
+.dsm-workbuddy-session-chevron[data-expanded="true"]{transform:rotate(90deg)}
+.dsm-workbuddy-session-submenu{
+  box-sizing:border-box;display:flex;flex-direction:column;min-width:0;
+  max-height:216px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  margin-top:2px;padding-top:2px;
+  border-top:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.04));
+}
+.dsm-workbuddy-session-status{
+  display:flex;align-items:center;gap:6px;min-height:24px;padding:0 8px;
+  color:var(--dsw-alias-label-tertiary,#81858c);font-size:12px;line-height:18px;
+}
+.dsm-workbuddy-session-status-label{flex:0 0 auto;white-space:nowrap}
+.dsm-workbuddy-session-status-value{
+  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.dsm-workbuddy-session-options{display:flex;flex-direction:column;min-width:0}
+.dsm-workbuddy-session-option{min-height:34px;padding:1px 8px}
+.dsm-workbuddy-session-option:disabled{opacity:.45;cursor:default}
+.dsm-workbuddy-session-check{
+  flex:0 0 14px;width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;
+  color:var(--dsw-alias-label-primary,#0f1115);
+}
+.dsm-workbuddy-session-check svg{display:block}
+.dsm-workbuddy-session-option-copy{display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
+.dsm-workbuddy-session-option-label{
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:var(--dsw-alias-label-primary,#0f1115);font-size:13px;line-height:20px;
+}
+.dsm-workbuddy-session-option-detail{
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:var(--dsw-alias-label-tertiary,#81858c);font-size:12px;line-height:16px;
+}
+@media (prefers-reduced-motion:reduce){
+  .dsm-workbuddy-session-trigger,
+  .dsm-workbuddy-session-option,
+  .dsm-workbuddy-session-chevron{transition:none}
 }
 `

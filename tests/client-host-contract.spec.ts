@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import ts from 'typescript'
+import { WORKBUDDY_ACCOUNT_CSS } from '../src/client/account-styles.ts'
 
 /**
  * Regression suite for two defects that shipped together and share one root
@@ -89,7 +90,7 @@ function cardCss(): string {
   const source = readFileSync(fileURLToPath(new URL('src/client/styles.ts', repoRoot)), 'utf8')
   const match = /export const WORKBUDDY_CARD_CSS\s*=\s*`([\s\S]*?)`/.exec(source)
   if (match?.[1] === undefined) throw new Error('WORKBUDDY_CARD_CSS template literal not found in src/client/styles.ts')
-  return match[1]
+  return match[1] + WORKBUDDY_ACCOUNT_CSS
 }
 
 /** The bare package name a client specifier names, or undefined for a subpath/relative one. */
@@ -132,7 +133,8 @@ describe('WORKBUDDY_CARD_CSS template literal', () => {
     const sf = ts.createSourceFile('styles.ts', source, ts.ScriptTarget.ESNext, true)
     const strays = sf.statements.filter(st => !ts.isVariableStatement(st) && !ts.isImportDeclaration(st))
     expect(strays.map(st => ts.SyntaxKind[st.kind])).toEqual([])
-    expect(sf.statements.length).toBe(3)
+    // Two stylesheet exports plus the shared-series and account-layout imports.
+    expect(sf.statements.length).toBe(4)
   })
 
   it('still carries the veil rules the shared busy overlay depends on', () => {
@@ -357,5 +359,18 @@ describe('card class names are styled', () => {
     expect(css).toMatch(/\.dsm-workbuddy-bar\{[^}]*flex-wrap:wrap/)
     expect(css).toMatch(/\.dsm-workbuddy-bar-status\{[^}]*text-overflow:ellipsis/)
     expect(css).toMatch(/\.dsm-workbuddy-bar-actions\{[^}]*margin-left:auto/)
+  })
+
+  it('packs the automation columns densely and paints the check-in chip like the mode chip', () => {
+    const css = cardCss()
+    // The international pool omits the CN-only check-in block. Without dense
+    // packing the grid cursor leaves row 2 on the left empty and drops the
+    // daily growth block one row below the protection column.
+    expect(css).toMatch(/\.dsm-workbuddy-pool-automation-groups\{[^}]*grid-auto-flow:dense/)
+    const chip = /\.dsm-workbuddy-pool-modebar-state,\s*\.dsm-workbuddy-usage \.dsm-workbuddy-pool-checkin-badge\{([^}]*)\}/.exec(css)
+    expect(chip?.[1], 'the check-in chip must share the mode chip rule').toBeDefined()
+    expect(chip?.[1]).toContain('background:var(--wb-surface)')
+    expect(chip?.[1]).toContain('border:0.5px solid var(--wb-line)')
+    expect(chip?.[1]).toContain('border-radius:6px')
   })
 })

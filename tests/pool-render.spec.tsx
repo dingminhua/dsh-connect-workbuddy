@@ -15,6 +15,7 @@
  * guard strategy.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createElement as h } from 'react'
 import { AccountPool } from '../src/client/AccountPool.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import { accountOf, fakeScope, mount, poolOf, stubFetch, t } from './pool-render-helpers.tsx'
@@ -1700,8 +1701,7 @@ describe('the mode bar draws both switches the same way', () => {
     // Both switches must capture the value synchronously, like the check-in one.
     stubFetch(() => ({ body: {} }))
     const m = await mount(AccountPool, bothSwitches())
-    const growthBlocks = m.container.querySelectorAll('.dsm-workbuddy-pool-auto-checkin')
-    const growth = growthBlocks[growthBlocks.length - 1]
+    const growth = m.container.querySelector('.dsm-workbuddy-pool-auto-checkin.dsm-workbuddy-pool-growth')
     expect(growth, 'the growth switch block renders').not.toBeNull()
     const boxes = Array.from(growth!.querySelectorAll<HTMLInputElement>('input[type=checkbox]'))
     expect(boxes.length, 'two growth switches').toBe(2)
@@ -1741,6 +1741,125 @@ describe('the mode bar draws both switches the same way', () => {
   })
 })
 
+describe('automation board layout', () => {
+  it('shows the master switch and all seven automation switches without hiding them in a disclosure', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mount(AccountPool, baseProps({
+      pool: poolOf({
+        checkinSupported: true,
+        travelSupported: true,
+        memberAccountIds: [GENUINE_ID],
+        effectiveMemberAccountIds: [GENUINE_ID],
+        accounts: [GENUINE_ACCOUNT],
+      }),
+    }))
+    const modebar = m.container.querySelector('.dsm-workbuddy-pool-modebar')!
+    // 1 master switch + 7 automation jobs on the domestic pool.
+    expect(modebar.querySelectorAll<HTMLInputElement>('input[type=checkbox]')).toHaveLength(8)
+    const board = modebar.querySelector('.dsm-workbuddy-pool-automation')
+    expect(board).not.toBeNull()
+    expect(board!.tagName).toBe('DIV')
+    expect(board!.closest('details')).toBeNull()
+    expect(modebar.querySelectorAll('details')).toHaveLength(0)
+    expect(board!.querySelectorAll('.dsm-workbuddy-pool-toggle')).toHaveLength(7)
+    expect(Array.from(board!.querySelectorAll('.dsm-workbuddy-pool-automation-group-title')).map(n => n.textContent))
+      .toEqual(['row.poolAutomationDaily', 'row.poolAutomationProtection'])
+    expect(board!.querySelector('.dsm-workbuddy-pool-daily.dsm-workbuddy-pool-growth')).not.toBeNull()
+    expect(board!.querySelector('.dsm-workbuddy-pool-protect.dsm-workbuddy-pool-cascade')).not.toBeNull()
+    await m.unmount()
+  })
+
+  it('orders daily blocks before protection blocks so the dense grid can fill the international gap', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mount(AccountPool, baseProps({
+      region: 'global',
+      pool: poolOf({
+        checkinSupported: false,
+        travelSupported: false,
+        memberAccountIds: [GENUINE_ID],
+        effectiveMemberAccountIds: [GENUINE_ID],
+        accounts: [GENUINE_ACCOUNT],
+      }),
+    }))
+    const board = m.container.querySelector('.dsm-workbuddy-pool-automation-groups')!
+    // Titles are pinned to row 1; the blocks below them are auto-placed. With
+    // daily first, `grid-auto-flow: dense` can put growth back into row 2 on
+    // the left while renewal keeps its row-2 slot on the right.
+    const blocks = Array.from(board.children).filter(node => !node.classList.contains('dsm-workbuddy-pool-automation-group-title'))
+    expect(blocks.map(node => node.classList.contains('dsm-workbuddy-pool-daily') ? 'daily' : 'protect'))
+      .toEqual(['daily', 'protect'])
+    expect(board.querySelector('.dsm-workbuddy-pool-checkin-block')).toBeNull()
+    await m.unmount()
+  })
+
+  it('puts the saved check-in progress chip directly after its title, with retry and failure details below', async () => {
+    stubFetch(() => ({ body: {} }))
+    const done = await mount(AccountPool, baseProps({
+      pool: poolOf({
+        autoCheckin: true,
+        autoCheckinToday: { done: 8, total: 8, pending: 0 },
+        memberAccountIds: [GENUINE_ID],
+        effectiveMemberAccountIds: [GENUINE_ID],
+        accounts: [GENUINE_ACCOUNT],
+      }),
+    }))
+    const doneToggle = done.container.querySelector('.dsm-workbuddy-pool-checkin-block .dsm-workbuddy-pool-toggle')!
+    const doneHead = doneToggle.querySelector('.dsm-workbuddy-pool-toggle-head')!
+    const doneTitle = doneHead.querySelector('.dsm-workbuddy-pool-modebar-label')!
+    const doneBadge = doneHead.querySelector('.dsm-workbuddy-pool-checkin-badge')!
+    expect(doneTitle.textContent).toBe('row.poolAutoCheckin')
+    expect(doneTitle.nextElementSibling).toBe(doneBadge)
+    expect(doneBadge.textContent).toBe('row.poolAutoCheckinDone|total=8')
+    expect(doneToggle.querySelector('.dsm-workbuddy-pool-auto-checkin-status'), 'no extra status line when everything is settled').toBeNull()
+    await done.unmount()
+
+    const retrying = await mount(AccountPool, baseProps({
+      pool: poolOf({
+        autoCheckin: true,
+        autoCheckinToday: { done: 6, total: 8, pending: 2, lastError: 'upstream busy' },
+        memberAccountIds: [GENUINE_ID],
+        effectiveMemberAccountIds: [GENUINE_ID],
+        accounts: [GENUINE_ACCOUNT],
+      }),
+    }))
+    const toggle = retrying.container.querySelector('.dsm-workbuddy-pool-checkin-block .dsm-workbuddy-pool-toggle')!
+    expect(toggle.querySelector('.dsm-workbuddy-pool-checkin-badge')?.textContent).toBe('row.poolAutoCheckinToday|done=6|total=8')
+    const notes = toggle.querySelector('.dsm-workbuddy-pool-auto-checkin-status')!
+    expect(notes.querySelector('.dsm-workbuddy-pool-auto-checkin-pending')?.textContent).toBe('row.poolAutoCheckinPending|count=2')
+    expect(notes.querySelector('.dsm-workbuddy-pool-auto-checkin-error')?.textContent).toBe('row.poolAutoCheckinFailed|message=upstream busy')
+    expect(notes.closest('.dsm-workbuddy-pool-toggle-head'), 'details stay out of the title row').toBeNull()
+    await retrying.unmount()
+  })
+
+  it('keeps the advanced settings always visible, with no disclosure wrapper', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mount(AccountPool, baseProps())
+    expect(m.container.querySelector('details.dsm-workbuddy-pool-advanced')).toBeNull()
+    const title = m.container.querySelector('.dsm-workbuddy-pool-card-title')
+    expect(title?.tagName).toBe('H4')
+    expect(title?.textContent).toBe('row.poolSettingsTitle')
+    const modelSelect = m.container.querySelector('select.dsm-workbuddy-pool-select:not(.dsm-workbuddy-pool-account-select)')
+    expect(modelSelect).not.toBeNull()
+    expect(modelSelect!.closest('details')).toBeNull()
+    await m.unmount()
+  })
+
+  it('renders the session-account settings inside the advanced settings block', async () => {
+    stubFetch(() => ({ body: {} }))
+    const m = await mount(AccountPool, baseProps({
+      sessionAccount: h('div', { className: 'test-session-account' }, 'session-slot'),
+    }))
+    const slot = m.container.querySelector('.test-session-account')
+    const heading = m.container.querySelector('.dsm-workbuddy-pool-card-title')
+    const settings = m.container.querySelector('.dsm-workbuddy-pool-settings:not(.dsm-workbuddy-pool-modebar)')
+    expect(slot).not.toBeNull()
+    expect(slot?.closest('.dsm-workbuddy-pool-settings-wrap')).not.toBeNull()
+    expect(heading!.compareDocumentPosition(slot!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(slot!.compareDocumentPosition(settings!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await m.unmount()
+  })
+})
+
 describe('cat travel UI (issue #463)', () => {
   function travelPool(over: Record<string, unknown> = {}): Record<string, unknown> {
     return poolOf({
@@ -1758,8 +1877,7 @@ describe('cat travel UI (issue #463)', () => {
     const m = await mount(AccountPool, baseProps({ pool: travelPool() }))
     expect(m.button('row.poolTravelRun'), 'manual travel button present on CN').toBeDefined()
     expect(m.text()).toContain('row.poolGrowthTravel')
-    const blocks = m.container.querySelectorAll('.dsm-workbuddy-pool-auto-checkin')
-    const growth = blocks[blocks.length - 1]
+    const growth = m.container.querySelector('.dsm-workbuddy-pool-auto-checkin.dsm-workbuddy-pool-growth')
     const boxes = Array.from(growth?.querySelectorAll<HTMLInputElement>('input[type=checkbox]') ?? [])
     expect(boxes.length, 'two shared growth switches plus the CN travel switch').toBe(3)
     const travelBox = boxes[2]!

@@ -905,8 +905,11 @@ describe('the free-quota warning sits beside the pool heading', () => {
     expect(head, 'no pool heading row').not.toBeNull()
     const warn = head?.querySelector('.dsm-workbuddy-free-quota-warn')
     expect(warn, 'the warning is not on the pool heading row').not.toBeNull()
-    // Beside the TITLE, not somewhere else on the row.
-    expect(warn?.previousElementSibling?.className).toContain('dsm-workbuddy-pool-title')
+    // On the same heading row as the title, after it. The session-account
+    // control now shares this row between them.
+    const title = head?.querySelector('.dsm-workbuddy-pool-title')
+    expect(title?.parentElement).toBe(head)
+    expect(title!.compareDocumentPosition(warn!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(warn?.textContent).toContain('row.tabFreeQuotaWarn')
     await m.unmount()
   })
