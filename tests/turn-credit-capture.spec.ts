@@ -102,6 +102,55 @@ it('returns settled credits to the originating model request when two streams ov
   expect(b.find(chunk => chunk.type === 'usage')?.usage).toMatchObject({ workbuddyCredits: 0 })
 })
 
+it('replaces an explicit zero with the billing-record charge when the lookup finds it (#435)', async () => {
+  const catalog = new WorkBuddyCatalog()
+  catalog.set([{ id: model, name: 'Fixture model', contextWindow: 100_000, maxTokens: 2048 }])
+  const seen: Array<{ modelId: string; startedAtMs: number }> = []
+  shim = createWorkBuddyShim({
+    catalog,
+    store,
+    client: { chatStream: async () => ({ ok: true, response: answer(0) }) },
+    lookupRequestCredit: async (_credential, modelId, startedAtMs) => {
+      seen.push({ modelId, startedAtMs })
+      await new Promise(resolve => setTimeout(resolve, 30))
+      return 6.67
+    },
+  })
+  await shim.ready
+  const { adapter } = createWorkBuddyAdapter({ shim, catalog, store })
+  const request: GenerateOptions = {
+    provider: WORKBUDDY_PROVIDER,
+    model,
+    sessionId: 'synthetic-session' as NonNullable<GenerateOptions['sessionId']>,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+  }
+  const chunks = await collect(adapter.stream(request))
+  expect(seen).toHaveLength(1)
+  expect(seen[0]?.modelId).toBe(model)
+  expect(chunks.find(chunk => chunk.type === 'usage')?.usage).toMatchObject({ workbuddyCredits: 6.67 })
+})
+
+it('keeps the explicit zero when no billing record matches (#435)', async () => {
+  const catalog = new WorkBuddyCatalog()
+  catalog.set([{ id: model, name: 'Fixture model', contextWindow: 100_000, maxTokens: 2048 }])
+  shim = createWorkBuddyShim({
+    catalog,
+    store,
+    client: { chatStream: async () => ({ ok: true, response: answer(0) }) },
+    lookupRequestCredit: async () => undefined,
+  })
+  await shim.ready
+  const { adapter } = createWorkBuddyAdapter({ shim, catalog, store })
+  const request: GenerateOptions = {
+    provider: WORKBUDDY_PROVIDER,
+    model,
+    sessionId: 'synthetic-session' as NonNullable<GenerateOptions['sessionId']>,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+  }
+  const chunks = await collect(adapter.stream(request))
+  expect(chunks.find(chunk => chunk.type === 'usage')?.usage).toMatchObject({ workbuddyCredits: 0 })
+})
+
 it('distinguishes an unreported charge from a request with no chat session', async () => {
   const catalog = new WorkBuddyCatalog()
   shim = createWorkBuddyShim({

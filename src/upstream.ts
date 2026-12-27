@@ -347,6 +347,20 @@ export interface WorkBuddyCredits {
   nearestResetMs?: number
 }
 
+/**
+ * One row of the official per-request usage table
+ * (`/billing/meter/get-user-request-usage`), the data behind the web "usage
+ * records" page. `credit` is the real charge the request was settled at —
+ * the fallback source for streams that reported `credit = 0` (issue #435).
+ */
+export interface WorkBuddyRequestUsageRecord {
+  requestId: string
+  model: string
+  credit: number
+  /** `requestTime` parsed as local time (ms). */
+  atMs: number
+}
+
 /** Daily check-in activity state. */
 export interface WorkBuddyCheckinStatus {
   active: boolean
@@ -2310,6 +2324,32 @@ function commonHeaders(
  * stable mode only `X-Conversation-ID` is pinned to a prefix-derived affinity
  * key for requests sharing that prefix (see {@link deriveStableConversationId}).
  */
+/**
+ * Recent chat requests: SSE response id (= `X-Conversation-Message-ID`, which
+ * the gateway echoes back as the stream's `id`) → `X-Conversation-Request-ID`.
+ *
+ * The official per-request usage records carry the CONVERSATION REQUEST id as
+ * their `requestId`, while the stream only echoes the message id. Keeping this
+ * small map lets the #435 zero-credit lookup find the request's own record by
+ * exact id instead of guessing from model + time. Bounded, in-memory only.
+ */
+const chatRequestIds = new Map<string, string>()
+const CHAT_REQUEST_IDS_LIMIT = 256
+
+function rememberChatRequestIds(messageId: string, conversationRequestId: string): void {
+  chatRequestIds.set(messageId, conversationRequestId)
+  while (chatRequestIds.size > CHAT_REQUEST_IDS_LIMIT) {
+    const oldest = chatRequestIds.keys().next().value
+    if (oldest === undefined) break
+    chatRequestIds.delete(oldest)
+  }
+}
+
+/** The `X-Conversation-Request-ID` generated for a chat message id, if known. */
+export function conversationRequestIdForMessage(messageId: string): string | undefined {
+  return chatRequestIds.get(messageId)
+}
+
 function conversationHeaders(
   shape: 'chat' | 'image',
   identity: WorkBuddyWireIdentity = {},
@@ -2332,6 +2372,7 @@ function conversationHeaders(
   const id = officialIds ? uuidv7 : randomUUID
   const messageId = id()
   const conversationRequestId = id()
+  if (shape === 'chat') rememberChatRequestIds(messageId, conversationRequestId)
   return {
     // Stable only in the opt-in A/B mode; the default is a fresh id per request.
     'X-Conversation-ID': stableConversationId ?? id(),
@@ -7990,5 +8031,57 @@ export class WorkBuddyUpstreamClient {
         : {},
       ...resetting.earliestMs === undefined ? {} : { nearestResetMs: resetting.earliestMs },
     }
+  }
+
+  /**
+   * Read one account's per-request usage records (issue #435 follow-up).
+   *
+   * The official web "usage records" page reads this table through
+   * `/billing/meter/get-user-request-usage`; each row carries the real
+   * `credit` the request settled at. Used ONLY as a fallback when a stream
+   * explicitly reported `usage.credit = 0`, because some international models
+   * say 0 in the stream while the account is still billed.
+   *
+   * `range.startTime` / `range.endTime` are local `YYYY-MM-DD HH:mm:ss` strings
+   * (the API spells the timezone as a string; `Asia/Shanghai` is what the
+   * official page sends). Read-only.
+   */
+  async fetchRequestUsage(
+    credential: WorkBuddyCredential,
+    range: { startTime: string; endTime: string; pageNum?: number; pageSize?: number },
+  ): Promise<WorkBuddyRequestUsageRecord[]> {
+    const headers = await billingHeaders(credential, await this.wireIdentity(credential))
+    headers['Language'] = 'zh-CN'
+    const response = await fetch(`${billingBase(credential, this.cnBaseOf())}/billing/meter/get-user-request-usage`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        startTime: range.startTime,
+        endTime: range.endTime,
+        timezone: 'Asia/Shanghai',
+        pageNum: range.pageNum ?? 1,
+        pageSize: range.pageSize ?? 50,
+      }),
+      signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
+    })
+    const envelope = await this.readEnvelopeFor(response, credential)
+    if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope, provenanceOf(credential))
+    const data = typeof envelope.data === 'object' && envelope.data !== null
+      ? envelope.data as Record<string, unknown>
+      : {}
+    const rows = Array.isArray(data['data']) ? data['data'] : []
+    const records: WorkBuddyRequestUsageRecord[] = []
+    for (const raw of rows) {
+      if (typeof raw !== 'object' || raw === null) continue
+      const row = raw as Record<string, unknown>
+      const requestId = typeof row['requestId'] === 'string' ? row['requestId'] : ''
+      const model = typeof row['model'] === 'string' ? row['model'] : ''
+      const credit = typeof row['credit'] === 'number' && Number.isFinite(row['credit']) ? row['credit'] : undefined
+      const timeRaw = typeof row['requestTime'] === 'string' ? row['requestTime'] : ''
+      const atMs = timeRaw === '' ? Number.NaN : Date.parse(timeRaw.replace(' ', 'T'))
+      if (requestId === '' || model === '' || credit === undefined || Number.isNaN(atMs)) continue
+      records.push({ requestId, model, credit, atMs })
+    }
+    return records
   }
 }

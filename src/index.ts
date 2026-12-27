@@ -213,7 +213,7 @@ import type { TravelRow, TravelTarget } from './growth-travel.ts'
 import { createFileRosterSeenStore } from './roster-seen-store.ts'
 import type { RosterSeenStore } from './roster-seen-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { WorkBuddyUpstreamClient, APP_VERSION, businessCodeOf, knownRegionOf, regionOf, growthHostOf, isTravelNoBuddyError, WorkBuddyUpstreamError, upstreamBodyOf } from './upstream.ts'
+import { WorkBuddyUpstreamClient, APP_VERSION, businessCodeOf, knownRegionOf, regionOf, growthHostOf, isTravelNoBuddyError, WorkBuddyUpstreamError, upstreamBodyOf, conversationRequestIdForMessage } from './upstream.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
@@ -2327,6 +2327,87 @@ export function apply(ctx: Context, config: Config): void {
      * actually matters for spending decisions.
      */
     const turnCredits = (turnCreditsByRegion[region] ??= { total: 0, turns: 0, unknownTurns: 0 })
+    /**
+     * #435 follow-up: the real charge of a request the stream reported as
+     * `credit = 0`.
+     *
+     * Reads the official per-request usage table (`fetchRequestUsage`) right
+     * after such a stream ends — the same records the web "usage records"
+     * page shows. The settle can land a moment after the stream, so it polls
+     * for a few seconds. Rows already attributed to a request are remembered
+     * by requestId so two nearby requests of one model never claim the same
+     * row. Resolves to undefined when no fresh matching row appears in time
+     * (the reported 0 then stands as-is).
+     */
+    const claimedRequestUsageIds = new Set<string>()
+    const usageDayStamp = (ms: number, endOfDay: boolean): string => {
+      const date = new Date(ms)
+      const pad = (n: number): string => String(n).padStart(2, '0')
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${endOfDay ? '23:59:59' : '00:00:00'}`
+    }
+    const lookupRequestCredit = async (
+      credential: WorkBuddyCredential,
+      modelId: string,
+      startedAtMs: number,
+      responseId?: string,
+    ): Promise<number | undefined> => {
+      if (modelId === '') return undefined
+      const wantedModel = modelId.includes('/') ? modelId.slice(modelId.lastIndexOf('/') + 1) : modelId
+      // The stream echoes the message id; the official usage records key their
+      // rows by the conversation-request id generated alongside it (#435).
+      const recordId = responseId === undefined || responseId === ''
+        ? undefined
+        : conversationRequestIdForMessage(responseId) ?? responseId
+      const hasHint = recordId !== undefined && recordId !== ''
+      const deadline = Date.now() + 8_000
+      const readRecords = (): Promise<Awaited<ReturnType<typeof client.fetchRequestUsage>>> => client.fetchRequestUsage(credential, {
+        startTime: usageDayStamp(startedAtMs - 300_000, false),
+        endTime: usageDayStamp(Date.now() + 300_000, true),
+        pageNum: 1,
+        pageSize: 100,
+      })
+      // Heuristic fallback: a fresh record of the same model that started
+      // around this request. Used only when the exact id is unknown.
+      const matchHeuristically = (records: Awaited<ReturnType<typeof client.fetchRequestUsage>>): number | undefined => {
+        const fresh = records.filter(record => record.model === wantedModel
+          && record.atMs >= startedAtMs - 5_000
+          && !claimedRequestUsageIds.has(record.requestId))
+        if (fresh.length === 0) return undefined
+        fresh.sort((a, b) => b.atMs - a.atMs)
+        const newest = fresh[0]
+        if (newest === undefined) return undefined
+        claimedRequestUsageIds.add(newest.requestId)
+        return newest.credit
+      }
+      for (;;) {
+        try {
+          const records = await readRecords()
+          if (hasHint) {
+            const exact = records.find(record => record.requestId === recordId)
+            if (exact !== undefined) {
+              claimedRequestUsageIds.add(exact.requestId)
+              return exact.credit
+            }
+          } else {
+            const credit = matchHeuristically(records)
+            if (credit !== undefined) return credit
+          }
+        } catch {
+          // transient read failure: poll again until the deadline
+        }
+        if (Date.now() >= deadline) break
+        await new Promise(resolve => setTimeout(resolve, 1_000))
+      }
+      // Exact id never showed up (e.g. a gateway that does not echo it): one
+      // last heuristic attempt before giving up.
+      if (hasHint) {
+        try {
+          const credit = matchHeuristically(await readRecords())
+          if (credit !== undefined) return credit
+        } catch { /* give up */ }
+      }
+      return undefined
+    }
     const shim = createWorkBuddyShim({
       store,
       client,
@@ -2375,6 +2456,11 @@ export function apply(ctx: Context, config: Config): void {
       // Issue #330: remember which model this region is actually using, so the
       // availability probe measures THAT one instead of a separate preference.
       onRequestModel: modelId => { lastRequestModelByRegion[region] = modelId },
+      // #435 follow-up: some international models explicitly report
+      // `usage.credit = 0` in the stream while the account is still billed.
+      // The official per-request usage table carries the real charge, so a
+      // zero-reported stream looks its figure up there.
+      lookupRequestCredit,
       onUpstreamUsage: (usage, accountId) => {
         // Issue #320: count the turn's credits before handing the counts to the
         // body report, so the readout works whether or not reporting is on.

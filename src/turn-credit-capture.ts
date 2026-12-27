@@ -10,6 +10,8 @@ interface Capture {
   readonly id: string
   credits?: number
   cooldownMs?: number
+  /** Late settlement from the billing records when the stream reported 0 (#435). */
+  settle?: Promise<number | undefined>
 }
 
 const current = new AsyncLocalStorage<Capture>()
@@ -23,6 +25,16 @@ export function accountSessionId(id: string | string[] | undefined): string | un
 /** Only the authenticated local shim receives this process-local correlation ID. */
 export function workBuddyCreditRequestId(): string | undefined {
   return current.getStore()?.id
+}
+
+/**
+ * Attach a late settlement promise to the live capture (#435): used when the
+ * upstream stream reported `credit = 0` and the real charge is looked up in
+ * the billing records. The usage wrapper awaits it before publishing usage.
+ */
+export function attachWorkBuddyCreditSettlement(id: string | string[] | undefined, settle: Promise<number | undefined>): void {
+  const capture = typeof id === 'string' ? pending.get(id) : undefined
+  if (capture !== undefined && capture.settle === undefined) capture.settle = settle
 }
 
 /** Accept a charge only while the request that owns the correlation ID is live. */
@@ -72,6 +84,12 @@ export async function* captureWorkBuddyCredits(
       done = result.done === true
       if (done || result.value.type === 'finish') {
         if (usage !== undefined) {
+          // #435: when the upstream explicitly reported 0, wait for the billing
+          // lookup attached by the shim before publishing the usage figure.
+          if (capture.credits === 0 && capture.settle !== undefined) {
+            const settled = await capture.settle.catch(() => undefined)
+            if (settled !== undefined && settled > 0) capture.credits = settled
+          }
           const accountedUsage = { ...usage.usage, workbuddyCredits: capture.credits ?? null }
           yield { ...usage, usage: accountedUsage }
           usage = undefined
