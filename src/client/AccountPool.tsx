@@ -1591,8 +1591,13 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       actionError === undefined
         ? null
         : h('p', { className: 'dsm-workbuddy-pool-error', role: 'alert' }, actionError),
+      // The management-only shell short-circuits before the full pool render,
+      // but post-commit refresh feedback belongs to the same operation here.
+      actionNotice === undefined
+        ? null
+        : h('p', { className: 'dsm-workbuddy-pool-warn', role: 'status' }, actionNotice),
       h('div', { className: 'dsm-workbuddy-pool-members' },
-        ...mergedAccounts.map(account => h('div', {
+        ...visibleAccounts.map(account => h('div', {
           key: account.accountId,
           style: {
             display: 'flex',
