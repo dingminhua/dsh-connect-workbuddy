@@ -9,7 +9,16 @@ export function seriesLayoutCss(plugin: 'trae' | 'workbuddy'): string {
   const saveBar = plugin === 'trae' ? `${p}-pool-save-row` : `${p}-pool-save-bar`
   const current = plugin === 'trae' ? `${p}-pool-current` : `${p}-pool-current-badge`
   return `
-${p}-page{font-family:inherit;--dsm-series-sticky-top:-28px}
+${p}-page{
+ font-family:inherit;
+ --dsm-series-sticky-top:-28px;
+ --dsm-series-save-bottom:-48px;
+ --dsm-series-sticky-bleed:20px;
+}
+/* 粘性偏移抵消的是“这一层自己声明的 padding”。设置面没有整页 padding，
+ * 且真正滚动的是宿主列而不是页根，所以三组值都必须归零；否则页签会顶出
+ * 视口，保存栏也会被负 bottom 推到滚动视口下面。 */
+${p}-settings{--dsm-series-sticky-top:0px;--dsm-series-save-bottom:0px;--dsm-series-sticky-bleed:0px}
 /* Doubled selector so this beats the host's own page rule — but NOT at the cost
  * of the settings surface, which shares the class and overrides its padding to 0
  * (see styles.ts: the Settings panel column is already padded and already
@@ -47,7 +56,7 @@ ${u} ${p}-tab-cell{flex:1;min-width:0;padding:8px 12px;border-radius:10px}
 ${u} ${p}-panels{position:sticky;top:var(--dsm-series-sticky-top,0px);z-index:2;display:flex;gap:2px;margin:0;padding:0;border-bottom:1px solid var(--dsw-alias-border-l1,#777);background:var(--dsw-alias-bg-layer-2,#24262c)}
 /* 吸顶背景覆盖卡片两侧内边距，顶部偏移抵消滚动容器的顶部内边距。 */
 ${p}-page-body ${u} ${p}-panels{margin-inline:0;padding:0 0 8px;border:0;border-bottom:1px solid var(--dsw-alias-border-l2,#777);border-radius:0;background:var(--dsw-alias-bg-layer-3,#202126)}
-${p}-page[data-tabs-stuck="true"] ${p}-panels{margin-inline:-20px;padding-inline:20px;border-top:1px solid var(--dsw-alias-border-l2,#777);box-shadow:0 3px 6px rgba(0,0,0,.06)}
+${p}-page[data-tabs-stuck="true"] ${p}-panels{margin-inline:calc(0px - var(--dsm-series-sticky-bleed,20px));padding-inline:var(--dsm-series-sticky-bleed,20px);border-top:1px solid var(--dsw-alias-border-l2,#777);box-shadow:0 3px 6px rgba(0,0,0,.06)}
 ${u} ${p}-panel-tab{font-size:13px;font-weight:600;line-height:20px;padding:7px 11px}
 ${u} ${p}-panel{margin-top:0;min-width:0}
 ${u} ${p}-models-summary,${u} ${p}-panel-note{margin:2px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#999)}
@@ -123,8 +132,8 @@ ${u} ${p}-model-actions,${u} ${p}-pool-save-row{gap:12px;padding-top:12px}
 ${u} ${p}-pool-settings-wrap{display:contents}
 ${u} ${saveBar}{position:sticky;bottom:0;z-index:2;isolation:isolate;padding-bottom:12px;background:var(--dsw-alias-bg-layer-3,#202126)}
 /* 滚动容器底部的内边距也属于可见区域，负偏移让背景覆盖到视口底边。 */
-${p}-page ${saveBar}{bottom:-48px}
-${p}-page ${saveBar}[data-save-stuck="true"]{margin-inline:-20px;padding-inline:20px;border-top:1px solid var(--dsw-alias-border-l2,#777);border-bottom:1px solid var(--dsw-alias-border-l2,#777);border-radius:0;box-shadow:0 -3px 6px rgba(0,0,0,.06)}
+${p}-page ${saveBar}{bottom:var(--dsm-series-save-bottom,0px)}
+${p}-page ${saveBar}[data-save-stuck="true"]{margin-inline:calc(0px - var(--dsm-series-sticky-bleed,20px));padding-inline:var(--dsm-series-sticky-bleed,20px);border-top:1px solid var(--dsw-alias-border-l2,#777);border-bottom:1px solid var(--dsw-alias-border-l2,#777);border-radius:0;box-shadow:0 -3px 6px rgba(0,0,0,.06)}
 
 ${u} #dsm-${plugin}-panel-capabilities:not([hidden]){display:flex;flex-direction:column;gap:14px}
 ${u} ${p}-prefs{gap:14px;padding:0}
@@ -158,8 +167,13 @@ ${u} ${p}-pool .sw{width:36px;height:20px}
 ${u} ${p}-pool .sw-track::after{top:2px;left:2px;width:16px;height:16px;background:var(--dsw-alias-bg-layer-3,#fff)}
 ${u} ${p}-pool .sw input:checked+.sw-track::after{transform:translateX(16px)}
 @media(max-width:600px){
- ${p}-page${p}-page{padding:20px 16px 32px;--dsm-series-sticky-top:-20px}
- ${p}-page ${saveBar}{bottom:-32px}
+ /* 设置面已经由宿主负责内边距。这里若只按 page.page 命中，就会在窄屏把
+  * padding 和独立页的负偏移一起偷偷加回设置面。 */
+ ${p}-page${p}-page:not(${p}-settings){
+  padding:20px 16px 32px;
+  --dsm-series-sticky-top:-20px;
+  --dsm-series-save-bottom:-32px;
+ }
  ${u} ${memberHead}{align-items:flex-start}
  ${u} ${memberActions}{flex-wrap:wrap}
  ${u} ${p}-pool-set{flex-wrap:wrap}
@@ -169,16 +183,69 @@ ${u} ${p}-pool .sw input:checked+.sw-track::after{transform:translateX(16px)}
 `
 }
 
-/** 根据页签与保存栏的实际吸附位置显示边界。 */
-export function updateStickyTabs(page: HTMLElement): void {
+function isScrollContainer(element: HTMLElement): boolean {
+  const overflow = getComputedStyle(element).overflowY
+  return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay'
+}
+
+/**
+ * Find the element whose scrollport the sticky descendants actually use.
+ *
+ * A standalone page owns its scroll; the Settings surface deliberately leaves
+ * `overflow: visible`, because the host's Settings column is the scroller.
+ * Reading `page.scrollTop` and `page.getBoundingClientRect()` on that surface
+ * therefore described a box which never moved.
+ */
+export function stickyScrollRootOf(page: HTMLElement): HTMLElement {
+  for (let candidate: HTMLElement | null = page; candidate !== null; candidate = candidate.parentElement) {
+    if (isScrollContainer(candidate)) return candidate
+  }
+  const scrollingElement = page.ownerDocument.scrollingElement
+  return scrollingElement instanceof HTMLElement ? scrollingElement : page
+}
+
+/** 根据页签与保存栏在真实滚动视口中的吸附位置显示边界。 */
+export function updateStickyTabs(
+  page: HTMLElement,
+  scrollRoot: HTMLElement = stickyScrollRootOf(page),
+): void {
   const tabs = page.querySelector<HTMLElement>('[role="tablist"][class$="-panels"]')
-  const stuck = tabs !== null && page.scrollTop > 0 && tabs.getBoundingClientRect().top <= page.getBoundingClientRect().top + 1
+  const viewport = scrollRoot.getBoundingClientRect()
+  const stuck = tabs !== null && scrollRoot.scrollTop > 0 && tabs.getBoundingClientRect().top <= viewport.top + 1
   page.dataset.tabsStuck = String(stuck)
-  const viewportBottom = page.getBoundingClientRect().bottom
   for (const bar of Array.from(page.querySelectorAll<HTMLElement>('[class$="-pool-save-row"],[class$="-pool-save-bar"]'))) {
     const visible = bar.getClientRects().length > 0
     // 保存栏的负 bottom 用于覆盖内边距，判断吸附时需要计入这一偏移。
     const bottom = Number.parseFloat(getComputedStyle(bar).bottom) || 0
-    bar.dataset.saveStuck = String(visible && Math.abs(bar.getBoundingClientRect().bottom + bottom - viewportBottom) <= 1)
+    bar.dataset.saveStuck = String(visible && Math.abs(bar.getBoundingClientRect().bottom + bottom - viewport.bottom) <= 1)
+  }
+}
+
+/**
+ * Keep sticky boundaries in sync with the real scroll ancestor and layout size.
+ *
+ * The Settings shell can shrink the page when an account is removed without
+ * firing a page `scroll` event. Observing both boxes covers that reflow, while
+ * listening on the resolved scroll root covers whether the page scrolls itself
+ * or delegates to the host's Settings column.
+ */
+export function observeStickyLayout(page: HTMLElement): () => void {
+  const scrollRoot = stickyScrollRootOf(page)
+  const update = (): void => { updateStickyTabs(page, scrollRoot) }
+  update()
+  page.addEventListener('scroll', update, { passive: true })
+  if (scrollRoot !== page) scrollRoot.addEventListener('scroll', update, { passive: true })
+  const view = page.ownerDocument.defaultView
+  view?.addEventListener('resize', update)
+  const resizeObserver = typeof ResizeObserver === 'undefined'
+    ? undefined
+    : new ResizeObserver(update)
+  resizeObserver?.observe(page)
+  if (scrollRoot !== page) resizeObserver?.observe(scrollRoot)
+  return () => {
+    page.removeEventListener('scroll', update)
+    if (scrollRoot !== page) scrollRoot.removeEventListener('scroll', update)
+    view?.removeEventListener('resize', update)
+    resizeObserver?.disconnect()
   }
 }
