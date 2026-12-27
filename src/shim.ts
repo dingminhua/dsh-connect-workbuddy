@@ -26,7 +26,7 @@ import { preferredAccountName, workbuddyAccountId } from './auth.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyRefusalReport } from './off-thinking.ts'
 import { usageOfChunk } from './body-report.ts'
-import { accountSessionId, recordWorkBuddyCooldown, recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
+import { accountSessionId, attachWorkBuddyCreditSettlement, recordWorkBuddyCooldown, recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
 import type { WorkBuddyStreamSummary, WorkBuddyUsageCounts } from './body-report.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { DsmlStreamBuffer } from './dsml-recovery.ts'
@@ -317,6 +317,22 @@ export interface WorkBuddyShimOptions {
    * Fired without awaiting, and never allowed to fail the request.
    */
   onRequestModel?: (modelId: string) => void
+  /**
+   * Look up the real credit charge of one request in the account's billing
+   * records (#435 follow-up).
+   *
+   * Some international models stream `usage.credit = 0` while the account is
+   * still billed. The official "request usage" records do carry the real
+   * figure. Called only after a stream that explicitly reported `credit = 0`;
+   * `startedAtMs` is when the request reached the local shim. Resolves to the
+   * charge, or undefined when no matching record showed up in time. Read-only.
+   */
+  lookupRequestCredit?: (
+    credential: WorkBuddyCredential,
+    modelId: string,
+    startedAtMs: number,
+    responseId?: string,
+  ) => Promise<number | undefined>
 }
 
 const REQUEST_BODY_LIMIT = 64 * 1024 * 1024
@@ -921,6 +937,10 @@ export class RecoveryStream {
   /** Whether a usage measurement has already been reported for this stream. */
   private usageReported = false
   private creditReported = false
+  /** The upstream SSE response id (echo of the request's message id, #435). */
+  private responseIdValue: string | undefined
+  /** The credit amount the upstream itself reported (may be an explicit 0, #435). */
+  private reportedCredit: number | undefined
   /** Reasoning fields observed in upstream SSE frames (#392), counts only. */
   private responseReasoningFrames = 0
   private responseReasoningChars = 0
@@ -946,6 +966,7 @@ export class RecoveryStream {
     if (usage === undefined) return
     if (!this.creditReported && this.onCredit !== undefined && usage.credit !== undefined) {
       this.creditReported = true
+      this.reportedCredit = usage.credit
       this.onCredit(usage.credit)
     }
     if (this.usageReported || this.onUsage === undefined) return
@@ -956,6 +977,25 @@ export class RecoveryStream {
       // A diagnostic must never fail a chat request.
       this.logger?.warn('dsh-connect-workbuddy: usage report failed', error)
     }
+  }
+
+  /**
+   * True when the upstream explicitly reported `usage.credit = 0` for this
+   * stream (#435). The international gateway does that for some models while
+   * still deducting the account balance, so the 0 alone must not be the final
+   * word when a balance reader is available.
+   */
+  get reportedZeroCredit(): boolean {
+    return this.creditReported && this.reportedCredit === 0
+  }
+
+  /**
+   * The upstream's SSE response id: the gateway echoes the request's
+   * `X-Conversation-Message-ID` here, and the same value is the `requestId`
+   * of this request's row in the official usage records (#435).
+   */
+  get responseId(): string | undefined {
+    return this.responseIdValue
   }
 
   /** Report response-side reasoning counts once, without retaining any text. */
@@ -992,6 +1032,11 @@ export class RecoveryStream {
       // module's own frame parser treats an unparsable frame.
       this.send(frame, false)
       return
+    }
+
+    if (this.responseIdValue === undefined) {
+      const id = chunk['id']
+      if (typeof id === 'string' && id !== '') this.responseIdValue = id
     }
 
     const choices = chunk['choices']
@@ -2015,6 +2060,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     // nothing.
     res.on('close', () => controller.abort())
 
+    const requestStartedAtMs = Date.now()
     const raw = (await readBody(req)).toString('utf8')
     const prepared = rewriteSessionTitleModel(prepareChatBody(raw, {
       keepPromptLast: keepPromptLastEnabled,
@@ -2906,7 +2952,40 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     // This header is consumed locally. client.chatStream builds its own
     // upstream headers and never forwards the loopback request headers.
     const creditRequest = req.headers[WORKBUDDY_CREDIT_HEADER]
-    const onCredit = creditRequest === undefined ? undefined : (credit: number) => recordWorkBuddyCredit(creditRequest, credit)
+    // #435 fallback: some international streams explicitly say `credit = 0`
+    // while the account is still billed. The official request-usage records
+    // carry the real figure, so a zero-reported stream looks its charge up
+    // there and records it as this request's credits.
+    const lookupCredit = options.lookupRequestCredit
+    let mainWriter: RecoveryStream | undefined
+    let zeroSettlement: { promise: Promise<number | undefined>; resolve: (credit: number | undefined) => void } | undefined
+    let zeroSettlementStarted = false
+    // Attach the settlement promise to the capture the moment a zero credit is
+    // reported: pi-ai can finish the stream before consume() returns, and the
+    // adapter's usage wrapper must be able to await this promise either way.
+    const startZeroSettlement = (): void => {
+      if (zeroSettlement !== undefined || creditRequest === undefined) return
+      let resolveFn: ((credit: number | undefined) => void) | undefined
+      const promise = new Promise<number | undefined>((resolve) => { resolveFn = resolve })
+      zeroSettlement = { promise, resolve: (credit) => { resolveFn?.(credit) } }
+      attachWorkBuddyCreditSettlement(creditRequest, promise)
+    }
+    const onCredit = creditRequest === undefined
+      ? undefined
+      : (credit: number) => {
+          if (credit === 0 && lookupCredit !== undefined) startZeroSettlement()
+          recordWorkBuddyCredit(creditRequest, credit)
+        }
+    const settleZeroReportedCredit = async (target: RecoveryStream) => {
+      if (!target.reportedZeroCredit || creditRequest === undefined || onCredit === undefined || lookupCredit === undefined) return
+      startZeroSettlement()
+      if (zeroSettlement === undefined || zeroSettlementStarted) return
+      zeroSettlementStarted = true
+      const hint = target.responseId ?? mainWriter?.responseId
+      const credit = await lookupCredit(credential, requestModelId ?? '', requestStartedAtMs, hint).catch(() => undefined)
+      zeroSettlement.resolve(credit)
+      if (credit !== undefined && credit > 0) onCredit(credit)
+    }
     const confirm = async (target: WorkBuddyCredential) => {
       if (controller.signal.aborted) return
       const actual = workbuddyAccountId(target)
@@ -2919,6 +2998,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     }
     const usage = (counts: WorkBuddyUsageCounts) => onUpstreamUsage?.(counts, workbuddyAccountId(credential))
     const writer = new RecoveryStream(res, gate, logger, notice, onUpstreamUsage && usage, onStreamSummary, onCredit, () => controller.signal.aborted)
+    mainWriter = writer
     await writer.consume(result.response.body)
 
     // The one outcome that can only be recognised AFTER the stream: the turn
@@ -2940,6 +3020,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
           const retried = new RecoveryStream(res, gate, logger, undefined, undefined, onStreamSummary, onCredit, () => controller.signal.aborted)
           await retried.consume(attempt.response.body)
           if (retried.completed) await confirm(retryCredential)
+          await settleZeroReportedCredit(retried)
           retried.finish()
           reportFailures()
           return
@@ -2959,6 +3040,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     }
 
     if (writer.completed) await confirm(credential)
+    await settleZeroReportedCredit(writer)
     writer.finish()
     reportFailures()
   }
