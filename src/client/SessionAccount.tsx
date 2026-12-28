@@ -8,7 +8,11 @@ import {
   type WorkBuddyWebRegion,
 } from '../status-paths.ts'
 import { resolveRequestUrl } from './request-url.ts'
-import { selectedProviderOf, type ModelSelectionProjectionLike } from './ComposerCreditsGate.tsx'
+import {
+  useEffectiveModelSelection,
+  type ModelSelectionProjectionLike,
+  type SessionModelFallbackSource,
+} from './session-model-selection.ts'
 import { WORKBUDDY_COMPOSER_PROVIDERS } from './ComposerCredits.tsx'
 import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
 import { accountDisplayLabels } from './account-labels.ts'
@@ -35,6 +39,7 @@ interface Menu {
 interface Owner {
   session: string; t: Copy; locked: boolean; dismiss(): void; reportFailure(message: string): void
   useProjection(key: 'modelSelection'): ModelSelectionProjectionLike
+  modelSelectionFallback?: SessionModelFallbackSource
 }
 
 /**
@@ -131,10 +136,12 @@ function Chevron({ expanded }: { expanded: boolean }): ReactElement {
 
 export function AccountMenu(props: Owner) {
   const projection = props.useProjection('modelSelection')
-  const provider = selectedProviderOf(projection)
-  const region = provider && WORKBUDDY_COMPOSER_PROVIDERS[provider]
-  const selected = projection?.next ?? projection?.lastUsed
-  const model = typeof selected?.model === 'string' ? selected.model : undefined
+  // Match DSH's model picker on brand-new blank sessions: when the session
+  // projection has neither `next` nor `lastUsed`, fall back to the shared
+  // catalog default so the user can choose an account before switching models.
+  const selected = useEffectiveModelSelection(projection, props.session, props.modelSelectionFallback)
+  const region = selected === undefined ? undefined : WORKBUDDY_COMPOSER_PROVIDERS[selected.provider]
+  const model = selected?.model
   return region ? <AccountChoices key={props.session + region + (model ?? '')} region={region} model={model} t={props.t} owner={props} /> : null
 }
 

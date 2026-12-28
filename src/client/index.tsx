@@ -40,6 +40,7 @@ import { AccountMenu } from './SessionAccount.tsx'
 import { WorkBuddyTurnCredits } from './WorkBuddyTurnCredits.tsx'
 import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
 import { ComposerCreditsGate } from './ComposerCreditsGate.tsx'
+import { createSessionModelFallbackSource, type OptionalModelServicesContext, type SessionModelFallbackSource } from './session-model-selection.ts'
 import { MODEL_LABEL_PRIORITY, WORKBUDDY_PROVIDER_IDS, WorkBuddyModelLabel } from './WorkBuddyModelLabel.tsx'
 import { declaredSlotKind, modelLabelSeats, registerModelLabelSeats } from './model-label-seat.ts'
 import { CodebuddyLive } from './CodebuddyLive.tsx'
@@ -223,6 +224,12 @@ export function apply(ctx: WorkBuddyClientContext): void {
     // absent service. Never touch `ctx.configForms` / `ctx.settingsScope`
     // directly; go through `get`.
     const softGet = (name: string): unknown => (ctx as unknown as { get(name: string): unknown }).get(name)
+    // Optional read-only fallback for blank new sessions: reads the shared
+    // model catalog's default via `modelDirectories.catalogState` (never
+    // `directoryFor`) and suppresses it for addressed subagents via
+    // `sessions.subagentAddress`. Older hosts without these services degrade
+    // silently to the `modelSelection` projection alone.
+    const modelSelectionFallback = createSessionModelFallbackSource(ctx as unknown as OptionalModelServicesContext)
 
     /**
      * The credits popover's header button: open 设置 → WorkBuddy.
@@ -396,15 +403,16 @@ export function apply(ctx: WorkBuddyClientContext): void {
      * Provider-scoped on purpose: it renders only while the session's selected
      * model belongs to this plugin, which is what keeps two connector plugins
      * from competing for one shared row. Registration is unconditional; the
-     * gate reads the Host's `modelSelection` projection and returns null for
-     * every other provider, so nothing is drawn and no fetch loop starts while
-     * another provider is selected.
+     * gate reads the Host's `modelSelection` projection (and falls back to the
+     * shared catalog default on blank new sessions, matching the model picker)
+     * and returns null for every other provider, so nothing is drawn and no
+     * fetch loop starts while another provider is selected.
      */
     const registerComposerCredits = (): (() => void) | undefined => {
       try {
         return ctx.slots.inject('conversation.input.right' as never, () => (ctx.slots as unknown as {
           register(
-            options: { name: string; id: string; order: number; locale: string; inject: (session: string) => WorkBuddyCardInjected & { session: string } },
+            options: { name: string; id: string; order: number; locale: string; inject: (session: string) => WorkBuddyCardInjected & { session: string; modelSelectionFallback: SessionModelFallbackSource } },
             component: unknown,
           ): () => void
         }).register({
@@ -423,6 +431,7 @@ export function apply(ctx: WorkBuddyClientContext): void {
             t,
             position: 'composer' as const,
             session,
+            modelSelectionFallback,
             ...settingsScope === undefined ? {} : { settingsScope },
             onOpenSettings: openSettingsSection,
           }),
@@ -804,7 +813,7 @@ export function apply(ctx: WorkBuddyClientContext): void {
       try {
         return ctx.slots.inject('conversation.composer.dock' as never, () => (ctx.slots as unknown as {
           register(
-            options: { name: string; id: string; order: number; locale: string; inject: (session: string) => WorkBuddyCardInjected & { session: string } },
+            options: { name: string; id: string; order: number; locale: string; inject: (session: string) => WorkBuddyCardInjected & { session: string; modelSelectionFallback: SessionModelFallbackSource } },
             component: unknown,
           ): () => void
         }).register({
@@ -820,6 +829,7 @@ export function apply(ctx: WorkBuddyClientContext): void {
             t,
             position: 'stats' as const,
             session,
+            modelSelectionFallback,
             ...settingsScope === undefined ? {} : { settingsScope },
             onOpenSettings: openSettingsSection,
           }),
@@ -965,7 +975,7 @@ export function apply(ctx: WorkBuddyClientContext): void {
             register(options: object, component: unknown): () => void
           }).register({
             name: 'conversation.input.model.options', id: 'workbuddy-session-account', order: 8,
-            inject: (session: string) => ({ session, t }),
+            inject: (session: string) => ({ session, t, modelSelectionFallback }),
           }, AccountMenu))
         } catch { return undefined } // Older picker hosts do not expose the list.
       })(),
