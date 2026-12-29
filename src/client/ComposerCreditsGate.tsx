@@ -1,7 +1,9 @@
 /**
  * Decides whether the composer credit readout belongs in this session, by
- * reading the Host's own `modelSelection` projection and the plugin's
- * per-region `showCreditsInMainUi` switch.
+ * reading the Host's `modelSelection` projection (falling back to the shared
+ * model catalog's ready default only on loaded, blank ordinary sessions,
+ * matching DSH's model picker) and the plugin's per-region
+ * `showCreditsInMainUi` switch.
  *
  * 参考：dingminhua/dsh-connect-trae（MIT，Copyright (c) 2026 LaoDing）
  *   — 该项目的 `client/ComposerPointsGate.tsx`：从 `modelSelection` 投影读
@@ -43,33 +45,15 @@ import { regionCreditPositionOf, regionCreditsShownOf, regionEnabledOf, unwrapVo
 import type { WorkBuddyCreditPosition, WorkBuddyWebRegion } from '../status-paths.ts'
 import type { WorkBuddySettingsKey } from './locales.ts'
 import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
+import {
+  selectedProviderOf,
+  useEffectiveModelSelection,
+  type ModelRouteLike,
+  type ModelSelectionProjectionLike,
+  type SessionModelFallbackSource,
+} from './session-model-selection.ts'
 
-/** The slice of the `modelSelection` projection this decision needs. */
-export interface ModelSelectionProjectionLike {
-  lastUsed?: { provider?: unknown; model?: unknown } | null
-  next?: { provider?: unknown; model?: unknown } | null
-}
-
-/**
- * The provider route the session is currently pointed at.
- *
- * `next` wins over `lastUsed`: a switch that has landed but not yet been sent
- * is still the selection the composer displays.
- *
- * Vision Router switches the session to a `<provider>-vision` twin whenever
- * 识图 is enabled. The readout is provider-scoped, so the twin must be mapped
- * back to its source route — otherwise the region lookup below misses and the
- * credits silently disappear as soon as image recognition is toggled on.
- * Strip exactly ONE suffix: a source route may itself end in `-vision`, and we
- * must never manufacture a nested `-vision-vision`.
- */
-export function selectedProviderOf(projection: ModelSelectionProjectionLike | undefined): string | undefined {
-  const candidate = projection?.next ?? projection?.lastUsed
-  const provider = candidate?.provider
-  if (typeof provider !== 'string' || provider === '') return undefined
-  const VISION_SUFFIX = '-vision'
-  return provider.endsWith(VISION_SUFFIX) ? provider.slice(0, -VISION_SUFFIX.length) : provider
-}
+export { selectedProviderOf, type ModelSelectionProjectionLike, type SessionModelFallbackSource }
 
 /**
  * Which region's readout this session should show, or undefined for none.
@@ -107,8 +91,9 @@ export function composerCreditsRegionOf(
   projection: ModelSelectionProjectionLike | undefined,
   scope: WorkBuddyCardInjected['settingsScope'],
   hostValue?: unknown,
+  fallback?: ModelRouteLike | null,
 ): WorkBuddyWebRegion | undefined {
-  const provider = selectedProviderOf(projection)
+  const provider = selectedProviderOf(projection, fallback)
   const region = provider === undefined ? undefined : WORKBUDDY_COMPOSER_PROVIDERS[provider]
   if (region === undefined) return undefined
   // The readout lives in the composer row, which is shared with the shell's own
@@ -132,6 +117,8 @@ export interface ComposerCreditsGateProps {
   t: (key: WorkBuddySettingsKey, params?: Record<string, unknown>) => string
   /** Live session id supplied by the session-scoped slot; absent in legacy/direct renders. */
   session?: string
+  /** Soft-probed catalog default fallback for brand-new blank sessions without a recorded selection. */
+  modelSelectionFallback?: SessionModelFallbackSource
   /**
    * WHICH seat this registration occupies (issue #62).
    *
@@ -161,7 +148,7 @@ export interface ComposerCreditsGateProps {
 }
 
 export function ComposerCreditsGate(props: ComposerCreditsGateProps) {
-  const { t, position, settingsScope, useProjection, onOpenSettings, session } = props
+  const { t, position, settingsScope, useProjection, onOpenSettings, session, modelSelectionFallback } = props
   // Re-render when the settings change, so ticking the card's checkbox appears
   // without a remount. `settingsScope` is a stable injected reference, so the
   // subscription is set up once per scope.
@@ -175,6 +162,13 @@ export function ComposerCreditsGate(props: ComposerCreditsGateProps) {
   const projection = useProjection === undefined
     ? undefined
     : useProjection('modelSelection') as ModelSelectionProjectionLike | undefined
+  // On a brand-new blank conversation `modelSelection` is `{ lastUsed: null,
+  // next: null }` until the user switches models or sends a turn, while the
+  // Host's model picker already falls back to the shared catalog's default.
+  // The hook also waits for the projection to load and for the Host to confirm
+  // this is not an addressed subagent, so the readout cannot flash on the
+  // wrong session while either answer is still unknown.
+  const effective = useEffectiveModelSelection(projection, session, modelSelectionFallback)
 
   // ONE decision, taken here: this plugin owns the provider, the region is
   // switched on, and its readout is not hidden. Otherwise nothing renders, so
@@ -186,17 +180,17 @@ export function ComposerCreditsGate(props: ComposerCreditsGateProps) {
   // the rule against the Host's answer as soon as its own read lands (see the
   // `showCreditsInMainUi` check there), so the authority still wins — it just
   // wins one render later, on a document we were fetching anyway.
-  const region = composerCreditsRegionOf(projection, settingsScope)
+  const region = composerCreditsRegionOf(projection, settingsScope, undefined, effective)
   if (region === undefined) return null
   // The seat test comes AFTER ownership and the on/off switches, so a region
   // that is switched off renders nothing in EITHER seat (rather than the
   // inactive seat briefly drawing before the region test rejects it).
   if (regionCreditPositionOf(scopeValueOf(settingsScope), region) !== (position ?? 'composer')) return null
 
-  // `region` is non-undefined here and was derived from the provider, so the
-  // provider is present too; the assertion states that rather than widening the
-  // component's prop to accept an absent provider it never sees.
-  const provider = selectedProviderOf(projection) as string
+  // `region` is non-undefined here and was derived from the effective selection,
+  // so the provider is present too; the assertion states that rather than
+  // widening the component's prop to accept an absent provider it never sees.
+  const provider = selectedProviderOf(projection, effective) as string
   return (
     <ComposerCredits
       t={t}
