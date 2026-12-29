@@ -219,7 +219,8 @@ import { RequestUsageClaims, addSettledTurnCredit, lookupRequestUsageCredit, req
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
-import { sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession } from './session-accounts.ts'
+import { accountSessionForRequest, sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession } from './session-accounts.ts'
+import { accountSession } from './turn-credit-capture.ts'
 import { sessionAccountAvailability } from './session-account-availability.ts'
 import { assertTrustedAuthority } from './loopback.ts'
 import { clearHostHeartbeat, writeHostHeartbeat, type WorkBuddyHostHeartbeatOwner } from './host-heartbeat.ts'
@@ -2194,7 +2195,12 @@ export function apply(ctx: Context, config: Config): void {
    *  the startup read still in flight, so it cannot land stale rates afterwards. */
   const catalogRefreshEpoch: Partial<Record<WorkBuddyRegion, number>> = {}
   const cascade = createCascadeGuard({ warn: text => ctx.logger.warn(text) })
-  const lookupSession = (id: string) => (ctx as unknown as { get(key: string): { get(key: string): AccountSession | undefined } | undefined }).get('sessions')?.get(id)
+  const hostService = <Service>(name: string): Service | undefined =>
+    (ctx as unknown as { get(service: string): unknown }).get(name) as Service | undefined
+  const lookupSession = (id: string) => accountSession(id) ?? accountSessionForRequest(id, {
+    sessions: hostService<{ get(id: string): AccountSession | undefined }>('sessions'),
+    agents: hostService<{ get(id: string): AccountSession | undefined, currentInitiator?(): AccountSession | undefined }>('agents'),
+  })
   const bindings = sessionAccounts(lookupSession)
   // Private local account aliases (#541): state under DSH_HOME, never settings,
   // credentials or an upstream payload. One store instance shares its writer
@@ -2444,9 +2450,10 @@ export function apply(ctx: Context, config: Config): void {
       cascadeGuard: () => guardFor(region),
       cascadeRetryAt: async modelId => (await chatCandidates(region, modelId)).retryAt,
       onSessionServed: (id, account) => bindings.served(region, id, account),
-      sessionRoute: async (id, modelId, signal) => {
-        const session = sessionForAccountRoute(lookupSession, id)
-        if (!session) return null
+      sessionRoute: async (session, modelId, signal) => {
+        // A correlation created without the Host request context carries only
+        // the id. Fail closed rather than reading a fabricated sidecar key.
+        if (session.header === undefined && session.meta === undefined) return null
         const { choice, served, confirm } = await bindings.snapshot(region, session)
         if (choice === 'follow') return undefined
         const prefs = poolPreferencesOf(current(), region)
@@ -6949,8 +6956,6 @@ export function apply(ctx: Context, config: Config): void {
       // rescue then reports "nothing folded" instead of failing a request.
       // Resolved per attempt rather than captured, because plugin load order
       // decides when each service exists.
-      const hostService = <Service>(name: string): Service | undefined =>
-        (ctx as unknown as { get(service: string): unknown }).get(name) as Service | undefined
       const contextRescue = createContextRescue(() => ({
         meter: hostService<RescueTokenMeter>('tokenMeter'),
         compaction: hostService<RescueCompaction>('compaction'),
@@ -6965,6 +6970,10 @@ export function apply(ctx: Context, config: Config): void {
             shim: stacks[region].shim,
             store: stacks[region].store,
             catalog: stacks[region].catalog,
+            resolveSession: id => accountSessionForRequest(id, {
+              sessions: hostService<{ get(id: string): AccountSession | undefined }>('sessions'),
+              agents: hostService<{ get(id: string): AccountSession | undefined, currentInitiator?(): AccountSession | undefined }>('agents'),
+            }),
             provider: WORKBUDDY_PROVIDERS[region],
             displayName: WORKBUDDY_PROVIDER_DISPLAY_NAMES[region],
             // #387: read live so a saved budget takes effect on the next

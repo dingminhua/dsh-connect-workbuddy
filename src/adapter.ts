@@ -28,6 +28,7 @@ import type { WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import { captureWorkBuddyCredits, workBuddyCreditRequestId, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
+import type { AccountSession } from './session-accounts.ts'
 import { offRefused } from './off-thinking.ts'
 import { defaultEffortFor } from './default-effort.ts'
 import { promoBadgeTone, selectPromoBadge } from './promo.ts'
@@ -297,6 +298,8 @@ export interface WorkBuddyAdapterOptions {
   shim: WorkBuddyShim
   store: WorkBuddyCredentialStore
   catalog: WorkBuddyCatalog
+  /** Resolve the request's session before the loopback HTTP callback loses Host context. */
+  resolveSession?: (id: string) => AccountSession | undefined
   /** Provider route id this instance serves; defaults to the CN route. */
   provider?: string
   /** pi-ai provider name and profile display name; defaults to the CN name. */
@@ -1689,17 +1692,20 @@ class EffortNormalizingAdapter extends PiAiAdapter {
    * @see listModels for why the badge lives here at all.
    */
   private readonly modelBadge: (model: string) => LlmModelBadge | undefined
+  private readonly resolveSession: (id: string) => AccountSession | undefined
 
   constructor(
     config: PiAiAdapterOptions,
     effortCapable: (model: string) => boolean,
     defaultEffort: (model: string) => string | undefined = () => undefined,
     modelBadge: (model: string) => LlmModelBadge | undefined = () => undefined,
+    resolveSession: (id: string) => AccountSession | undefined = () => undefined,
   ) {
     super(config)
     this.effortCapable = effortCapable
     this.defaultEffort = defaultEffort
     this.modelBadge = modelBadge
+    this.resolveSession = resolveSession
   }
 
   /**
@@ -1759,7 +1765,8 @@ class EffortNormalizingAdapter extends PiAiAdapter {
     // needs the local request ID for its cooldown, but must not gain usage fields.
     const accountUsage = options.sessionId !== undefined && options.purpose === undefined
     if (!options.sessionId && options.provider !== WORKBUDDY_PROVIDER) return stream(pinned)
-    return captureWorkBuddyCredits(() => stream(pinned), accountUsage, options.sessionId)
+    const session = options.sessionId === undefined ? undefined : this.resolveSession(options.sessionId)
+    return captureWorkBuddyCredits(() => stream(pinned), accountUsage, options.sessionId, session)
   }
 
   /**
@@ -2018,7 +2025,7 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
     // itself via the store, so the secret never reaches upstream.
     resolveApiKey: async () => shim.token(),
     ...resolveAttachments === undefined ? {} : { resolveAttachments },
-  }, effortCapable, resolveDefaultEffort, resolveModelBadge)
+  }, effortCapable, resolveDefaultEffort, resolveModelBadge, options.resolveSession)
 
   return {
     adapter,

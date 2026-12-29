@@ -7,6 +7,10 @@ import type { WorkBuddyRegion } from './upstream.ts'
 
 interface Header { createdAt: number; origin?: string; parentSession?: string }
 export interface AccountSession { id: string; header?: Header; meta?: Header }
+interface AccountSessionRegistry {
+  get?: (id: string) => AccountSession | undefined
+  currentInitiator?: () => AccountSession | undefined
+}
 interface Preference { choice: string; served?: string; revision: string }
 interface Defaults { main: string; child: string; since: number }
 const REGIONS = ['cn', 'global'] as const
@@ -122,6 +126,36 @@ export function sessionForAccountRoute(
   id: string,
 ): AccountSession | null {
   return lookup(id) ?? null
+}
+
+/**
+ * Resolve the session while the adapter still runs inside the Host's request
+ * context. Newer Harness versions carry the initiating Agent through the async
+ * driver chain; older ones expose only the live session stores. Looking the id
+ * up later from the loopback HTTP callback can lose that context and turn every
+ * request into a false `account_unavailable` (#570).
+ */
+export function accountSessionForRequest(
+  id: string,
+  services: { sessions?: AccountSessionRegistry | undefined, agents?: AccountSessionRegistry | undefined },
+): AccountSession | undefined {
+  try {
+    const current = services.agents?.currentInitiator?.()
+    if (current?.id === id) return current
+  } catch {
+    // Older hosts do not expose the initiator; fall through to the stores.
+  }
+  try {
+    const session = services.sessions?.get?.(id)
+    if (session !== undefined) return session
+  } catch {
+    // A missing or scoped-out store must not poison the Agent fallback.
+  }
+  try {
+    return services.agents?.get?.(id)
+  } catch {
+    return undefined
+  }
 }
 
 /** An explicit preference changes ordering only after all normal exclusions. */

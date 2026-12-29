@@ -26,7 +26,8 @@ import { preferredAccountName, workbuddyAccountId } from './auth.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyRefusalReport } from './off-thinking.ts'
 import { usageOfChunk } from './body-report.ts'
-import { accountSessionId, attachWorkBuddyCreditSettlement, recordWorkBuddyCooldown, recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
+import { accountSession, accountSessionId, attachWorkBuddyCreditSettlement, recordWorkBuddyCooldown, recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
+import type { AccountSession } from './session-accounts.ts'
 import type { WorkBuddyStreamSummary, WorkBuddyUsageCounts } from './body-report.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { DsmlStreamBuffer } from './dsml-recovery.ts'
@@ -226,7 +227,7 @@ export interface WorkBuddyShimOptions {
   prepareAccount?: (signal?: AbortSignal, modelId?: string) => Promise<void | number>
   onSessionServed?: (session: string, account: string) => void | Promise<void>
   /** Explicit session routes return a request-owned credential, never a store override. */
-  sessionRoute?: (id: string, model: string | undefined, signal: AbortSignal) => Promise<
+  sessionRoute?: (session: AccountSession, model: string | undefined, signal: AbortSignal) => Promise<
     { credential: WorkBuddyCredential; confirm(id: string): Promise<void> } | number | null | undefined>
   /** CN only. Absent for legacy pools; a blocked request never enters the failover loop. */
   cascadeGuard?: () => Pick<CascadeGuard, 'check' | 'enter' | 'limit' | 'finish'> | undefined
@@ -2085,7 +2086,9 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     if (hold !== undefined) return writeCascadePause(req, res, { until: await retryAt(hold) })
     // A deadline is a routing decision, not a selection error. Never fall back
     // to the saved credential when every candidate is known to be cooling.
-    const session = accountSessionId(req.headers[WORKBUDDY_CREDIT_HEADER])
+    const sessionId = accountSessionId(req.headers[WORKBUDDY_CREDIT_HEADER])
+    const session = accountSession(req.headers[WORKBUDDY_CREDIT_HEADER])
+      ?? (sessionId === undefined ? undefined : { id: sessionId })
     const route = session && options.sessionRoute
       ? await options.sessionRoute(session, requestModelId, controller.signal).catch(() => null)
       : undefined
@@ -2998,7 +3001,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       if (controller.signal.aborted) return
       const actual = workbuddyAccountId(target)
       try {
-        if (session) await options.onSessionServed?.(session, actual)
+        if (session) await options.onSessionServed?.(session.id, actual)
         await route?.confirm(actual)
       } catch {
         logger?.warn('dsh-connect-workbuddy: could not persist session affinity')
