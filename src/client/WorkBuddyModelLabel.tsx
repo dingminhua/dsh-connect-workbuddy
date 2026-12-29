@@ -69,6 +69,7 @@ import { selectPromoBadge, selectPromoMultiplier } from '../promo.ts'
 import { normalizeNewModelIds } from './new-model-ids.ts'
 import { promoBadgeColor, promoBadgeLabel, promoBadgeShortLabel, promoBadgeTooltip, uiLanguage } from './promo-badge.ts'
 import { withWorkBuddyRegion, WORKBUDDY_USAGE_PATH } from '../status-paths.ts'
+import { hostCompactComposerOf, observeHostCompactComposer, subscribeHostCompactComposer } from './compact-composer.ts'
 import type { WorkBuddyWebModel, WorkBuddyWebRegion } from '../status-paths.ts'
 
 /** The provider ids this plugin registers, and the region each one serves. */
@@ -123,6 +124,7 @@ interface StatusSnapshot {
    *  normalised list the composer pill's "· N 新模型" segment renders, so the
    *  pill's count and the rows marked "新" here cannot disagree. */
   newModelIds: readonly string[]
+  compactComposer?: boolean
 }
 
 /** The snapshot per region, plus when it was read. */
@@ -152,6 +154,7 @@ async function statusNow(region: WorkBuddyWebRegion): Promise<StatusSnapshot | u
       models?: readonly WorkBuddyWebModel[]
       newModelIds?: unknown
       showNewModelsInMainUi?: unknown
+      compactComposer?: unknown
     }
     // Absent means OFF (opt-in), matching the host's own `=== true` reading.
     const showNewModels = body.showNewModelsInMainUi === true
@@ -173,7 +176,9 @@ async function statusNow(region: WorkBuddyWebRegion): Promise<StatusSnapshot | u
       // per-row mark too, or the picker would keep claiming "新" for a feature
       // the user turned off.
       newModelIds: showNewModels ? normalizeNewModelIds(body.newModelIds) : [],
+      ...typeof body.compactComposer === 'boolean' ? { compactComposer: body.compactComposer } : {},
     }
+    observeHostCompactComposer(region, body.compactComposer)
     caches.set(region, { snapshot, at: Date.now() })
     return snapshot
   } catch {
@@ -654,6 +659,12 @@ function WorkBuddyModelLabelInner(props: {
   // while it is mounted. One shared timer for every label keeps an open menu
   // with twenty rows from starting twenty intervals.
   useEffect(() => subscribeMinute(() => setTick(count => count + 1)), [])
+  useEffect(() => subscribeHostCompactComposer(() => setTick(count => count + 1)), [])
+
+  // Issue #577: original-composer mode returns the host's catalog name verbatim,
+  // including any multiplier suffix the host itself put there. No WorkBuddy
+  // rate, promotion, load, or new-model decoration is drawn in this mode.
+  if ((hostCompactComposerOf(region) ?? snapshot?.compactComposer) === true) return <span>{name}</span>
 
   const level = snapshot?.levels[modelId]
   // Resolved against NOW, not against the fetch: a night window that opened
@@ -718,4 +729,3 @@ export function splitCatalogRate(
   const rate = discounted ?? fromName ?? baseRate
   return { base, rate }
 }
-

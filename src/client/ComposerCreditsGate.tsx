@@ -42,6 +42,7 @@
 import { useEffect, useState } from 'react'
 import { ComposerCredits, WORKBUDDY_COMPOSER_PROVIDERS } from './ComposerCredits.tsx'
 import { regionCreditPositionOf, regionCreditsShownOf, regionEnabledOf, unwrapVolatileDeep } from '../status-paths.ts'
+import { effectiveCompactComposerOf, subscribeHostCompactComposer } from './compact-composer.ts'
 import type { WorkBuddyCreditPosition, WorkBuddyWebRegion } from '../status-paths.ts'
 import type { WorkBuddySettingsKey } from './locales.ts'
 import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
@@ -96,6 +97,10 @@ export function composerCreditsRegionOf(
   const provider = selectedProviderOf(projection, fallback)
   const region = provider === undefined ? undefined : WORKBUDDY_COMPOSER_PROVIDERS[provider]
   if (region === undefined) return undefined
+  // Issue #577: the original-composer mode removes this decoration before any
+  // fetch loop starts. The Host re-applies the same rule when its usage answer
+  // arrives, covering hosts whose browser settings mirror is stale.
+  if (effectiveCompactComposerOf(scope === undefined ? undefined : scope.getSnapshot().value, region)) return undefined
   // The readout lives in the composer row, which is shared with the shell's own
   // controls, so it must be asked for rather than imposed. Opt-out semantics
   // (matching the card's checkbox) plus the provider gate: a region the user
@@ -153,10 +158,11 @@ export function ComposerCreditsGate(props: ComposerCreditsGateProps) {
   // without a remount. `settingsScope` is a stable injected reference, so the
   // subscription is set up once per scope.
   const [, setRevision] = useState(0)
-  useEffect(
-    () => settingsScope?.subscribe(() => { setRevision(value => value + 1) }),
-    [settingsScope],
-  )
+  useEffect(() => {
+    const unsubscribeScope = settingsScope?.subscribe(() => setRevision(value => value + 1))
+    const unsubscribeHost = subscribeHostCompactComposer(() => setRevision(value => value + 1))
+    return () => { unsubscribeScope?.(); unsubscribeHost() }
+  }, [settingsScope])
   // The projection hook is optional so the gate can be rendered in a test
   // without a Host; the fallback is handled by the result, not the call count.
   const projection = useProjection === undefined

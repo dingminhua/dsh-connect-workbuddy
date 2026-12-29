@@ -718,7 +718,7 @@ const REGION_MAP_FOREIGN_KEYS: ReadonlySet<string> = new Set([
   // The section's own fields.
   'authFile', 'accountId', 'accounts', 'regions', 'cliBridge',
   // One region slot's fields.
-  'enabled', 'showCreditsInMainUi', 'creditPosition', 'lastCatalog',
+  'enabled', 'showCreditsInMainUi', 'compactComposer', 'creditPosition', 'lastCatalog',
   'enabledModelIds', 'imageModelIds', 'imageToolEnabled', 'preferredImageModel', 'offModelIds',
   'contextBudgets', 'defaultThinkingEfforts', 'pool',
 ])
@@ -766,6 +766,7 @@ function slotConfigWeight(slot: Record<string, unknown>): number {
   // Opt-outs are user decisions too, and the defaults are all `true` / `false`.
   if (slot['enabled'] === false) weight += 1
   if (slot['showCreditsInMainUi'] === false) weight += 1
+  if (slot['compactComposer'] === true) weight += 1
   if (slot['imageToolEnabled'] === true) weight += 1
   if (typeof slot['preferredImageModel'] === 'string' && slot['preferredImageModel'] !== '') weight += 1
   return weight
@@ -1092,6 +1093,17 @@ export function regionCreditsShownOf(value: unknown, region: WorkBuddyWebRegion)
 }
 
 /**
+ * Whether this region uses the host's original compact composer (issue #577).
+ *
+ * OPT-IN, unlike {@link regionCreditsShownOf}: only an explicit `true` hides
+ * the plugin's composer decorations. An older profile, an absent region, or a
+ * malformed value therefore keeps the enhanced UI exactly as it was.
+ */
+export function regionCompactComposerOf(value: unknown, region: WorkBuddyWebRegion): boolean {
+  return regionSlotOf(value, region)['compactComposer'] === true
+}
+
+/**
  * Whether the model may call the image-generation tool in one region.
  *
  * OPT-IN, unlike every other switch in this file: absent reads as `false`. The
@@ -1255,6 +1267,18 @@ export function nextRegionCreditsShown(
   return nextRegionSlots(regionsMapOf(value), region, {
     ...regionSlotOf(value, region),
     showCreditsInMainUi: shown,
+  })
+}
+
+/** Build the next region map for the original-composer preference. */
+export function nextRegionCompactComposer(
+  value: unknown,
+  region: WorkBuddyWebRegion,
+  compact: boolean,
+): Record<string, unknown> {
+  return nextRegionSlots(regionsMapOf(value), region, {
+    ...regionSlotOf(value, region),
+    compactComposer: compact,
   })
 }
 
@@ -1807,6 +1831,8 @@ export type WorkBuddyWebUsage =
      * "关闭不了" report.
      */
     showCreditsInMainUi?: boolean
+    /** Original compact composer for this region; absent keeps the enhanced UI. */
+    compactComposer?: boolean
     showNewModelsInMainUi?: boolean
     /**
      * Whether the model may call the image-generation tool here (opt-in).
@@ -2027,6 +2053,8 @@ export type WorkBuddyWebUsage =
      * settings mirror.
      */
     showCreditsInMainUi?: boolean
+    /** Original compact composer for this region; absent keeps the enhanced UI. */
+    compactComposer?: boolean
     /**
      * Whether this region's composer pill shows its "· N 新模型" segment
      * (opt-IN; absent means off). See the signed-out variant above for why

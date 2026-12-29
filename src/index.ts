@@ -513,6 +513,12 @@ export interface WorkBuddyRegionState {
    */
   showCreditsInMainUi?: boolean
   /**
+   * Whether this region uses the host's original compact composer (issue #577).
+   * Absent means the enhanced composer, so every existing profile keeps its
+   * current credit/account/model decorations until the user opts in.
+   */
+  compactComposer?: boolean
+  /**
    * Whether the composer pill shows its "· N 新模型" segment (opt-IN).
    *
    * Absent means OFF: "new" means first seen by this machine, so on a fresh
@@ -531,9 +537,8 @@ export interface WorkBuddyRegionState {
   /**
    * Whether the model may call the image-generation tool here (opt-IN).
    *
-   * The only switch in this interface where an ABSENT value means OFF. Every
-   * other flag here governs something the user can undo by clicking again;
-   * this one authorizes the model to spend real credits on its own, so an
+   * Unlike the display opt-outs, an ABSENT value here means OFF. This switch
+   * authorizes the model to spend real credits on its own, so an
    * upgrade — or a config whose value could not be read — must leave it off.
    */
   imageToolEnabled?: boolean
@@ -1255,6 +1260,14 @@ const regionStateConfig = z.object({
    * `×` in the sidebar, which is reachable exactly where the feature renders.
    */
   showCreditsInMainUi: z.boolean().default(true).description('Show this region\'s remaining credits at the DSH sidebar foot (opt-out; the line carries its own hide button)'),
+  /**
+   * Restore the host's original composer appearance for this region (issue
+   * #577). The enhanced composer is still the default, so an existing profile
+   * keeps every credit/account/model decoration it already has. Turning this on
+   * hides only the plugin's three composer decorations; it does not change the
+   * provider, the account pool, the sidebar, or the per-reply credit footer.
+   */
+  compactComposer: z.boolean().default(false).description('Use the original compact composer for this region: hide the WorkBuddy credit pill, the session-account model-menu row, and WorkBuddy model-label badges. Model routing, the account pool, the sidebar, and reply-footer credits are unchanged.'),
   /**
    * Whether this region re-reads the upstream PRICES on a timer (opt-OUT).
    *
@@ -4317,6 +4330,8 @@ export function apply(ctx: Context, config: Config): void {
      * which made the switch look unable to turn the line off ("关闭不了").
      */
     showCreditsInMainUi: region => regionStateOf(current(), region).showCreditsInMainUi !== false,
+    /** The committed original-composer preference; absent reads as enhanced. */
+    compactComposer: region => regionStateOf(current(), region).compactComposer === true,
     /**
      * The region's committed new-model-segment flag, read from the same config
      * the card writes.

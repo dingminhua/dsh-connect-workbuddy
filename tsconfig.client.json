@@ -35,6 +35,7 @@
     "tests/off-thinking-card.spec.tsx",
     "tests/context-tiers.spec.tsx",
     "tests/card-credits-switch.spec.tsx",
+    "tests/issue577-compact-composer.spec.tsx",
     "tests/card-upstream-switches.spec.tsx",
     "tests/image-tool-optin.spec.ts",
     "tests/issue101-context-overflow.spec.ts",
