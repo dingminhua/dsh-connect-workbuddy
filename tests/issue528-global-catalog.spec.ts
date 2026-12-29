@@ -306,8 +306,13 @@ describe('desktop global catalog mode', () => {
     }))
     const media = await new WorkBuddyUpstreamClient(undefined, {}, { globalCatalogMode: 'desktop' })
       .fetchMediaModels({ ...CREDENTIAL, domain: 'www.codebuddy.cn' })
-    expect(seen).toHaveLength(1)
+    // issue #579: CN first reads the miora capabilities, then degrades to the
+    // legacy `/v3/config` document when the stub answers without capabilities.
+    expect(seen).toHaveLength(2)
+    expect(seen[0]?.url).toBe('https://copilot.tencent.com/miora/v1/capabilities')
+    expect(seen[1]?.url).toBe('https://copilot.tencent.com/v3/config')
     expect(seen[0]?.headers['User-Agent']).toBe('WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0')
+    expect(seen[1]?.headers['User-Agent']).toBe('WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0')
     expect(media.map(m => m.id)).toEqual(['hunyuan-image-alpha', 'kling-video-v3'])
   })
 })

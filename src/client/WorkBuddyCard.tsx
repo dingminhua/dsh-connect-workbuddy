@@ -272,13 +272,26 @@ function readMediaRoster(value: unknown): readonly WorkBuddyWebMediaModel[] | un
   if (!Array.isArray(models)) return undefined
   const rows: WorkBuddyWebMediaModel[] = []
   for (const entry of models as readonly unknown[]) {
-    const record = entry as { id?: unknown, name?: unknown, tags?: unknown } | null
+    const record = entry as {
+      id?: unknown
+      name?: unknown
+      tags?: unknown
+      image?: { api?: unknown } | null
+    } | null
     if (record === null || typeof record !== 'object') continue
     if (typeof record.id !== 'string' || record.id === '') continue
     const tags = Array.isArray(record.tags)
       ? (record.tags as readonly unknown[]).filter((tag): tag is string => typeof tag === 'string')
       : []
-    rows.push({ id: record.id, name: typeof record.name === 'string' ? record.name : record.id, tags })
+    const imageApi = record.image?.api === 'miora'
+      ? 'miora'
+      : record.image?.api === 'legacy' ? 'legacy' : undefined
+    rows.push({
+      id: record.id,
+      name: typeof record.name === 'string' ? record.name : record.id,
+      tags,
+      ...(imageApi === undefined ? {} : { imageApi }),
+    })
   }
   return rows
 }
@@ -3614,13 +3627,16 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
     ? null
     : (() => {
         const picked = preferredImageModelOf(activeRegion)
+        // 国内区新任务接口（issue #579）的目录本身就会下发自带无水印的模型；
+        // 旧接口的 v3.0 路由已经 14401，不能再把这个失效选项塞到新目录后面。
+        const usesMioraCatalog = activeMedia.some(model => model.imageApi === 'miora')
         const options: { readonly id: string, readonly name: string }[] = [
           // The catalog's own text-to-image entries first, in catalog order.
           ...activeMedia
             .filter(model => model.tags.includes('text-to-image'))
             .map(model => ({ id: model.id, name: model.name })),
           // Then the watermark-free one, unless the catalog already lists it.
-          ...activeMedia.some(model => model.id === IMAGE_MODEL_NO_WATERMARK)
+          ...usesMioraCatalog || activeMedia.some(model => model.id === IMAGE_MODEL_NO_WATERMARK)
             ? []
             : [{ id: IMAGE_MODEL_NO_WATERMARK, name: t('row.imageModelWatermarkFree') }],
         ]

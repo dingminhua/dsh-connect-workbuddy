@@ -570,7 +570,8 @@ describe('createImageTool', () => {
     expect(tool.description).not.toContain('2560x1440 / 1440x2560 / 2048x2048')
     // 第十四轮：上限只在「范围」那一段说一次。③ 里那份逐字重复的「单边 2560、面积 4,194,304」
     // 已删——同一个上界写两遍，两处迟早漂移（上一轮就出现过 2560x1440 与「顶格 2048x2048」打架）。
-    expect(tool.description).toContain('两条边各 512–2560，宽乘高不超过 4,194,304')
+    // #579：国内 miora 模型按 capabilities 换算尺寸，这组数只属于旧接口模型。
+    expect(tool.description).toContain('旧接口模型两条边各 512–2560、宽乘高不超过 4,194,304')
     // 第二十轮：③ 里 4K 的定义重复了两遍（三元组 + 一句话术），冷读把它列为「最该删」之一。
     // 现在 ③ 只说「用 2K 那组值」，话术只说「出不了真 4K」，上限那组数只在范围段出现一次。
     expect(tool.description).toContain('本工具最长边 2560，出的是这一档')
@@ -698,10 +699,11 @@ describe('createImageTool', () => {
     // 第十八轮：把「估价一律按国内版 5.71 说」收敛成两区各报一个数 + 已拿到 credit 就按那个数报。
     // 第二十二轮：口径不再自称「只有一个」——有 credit 时按实扣报是第二种合法报法，
     // 旧句「只有一个口径」与紧随其后的「拿到 credit 就按那个数报」自相矛盾（冷读 H6）。
-    expect(tool.description).toContain('报价按这个口径：还没拿到 credit 就两个区各报一个数')
-    // 第十八轮：原句「一律按国内版 5.71 说，再补一句…」与 (b) 的两区报价口径重复，
-    // 收敛成「两个区各报一个数」。
-    expect(tool.description).toContain('两个区各报一个数（如「每张：国内版约 5.71、国际版约 0.03 积分」）')
+    // #579：国内 miora 新目录按模型计价，单价必须指向本次返回的 credit，不能
+    // 再让模型把历史 5.71 当成所有国内模型的固定价；国际版与旧目录仍给参考价。
+    expect(tool.description).toContain('报价按这个口径：还没拿到 credit 时，国际版约 0.03、国内旧目录约 5.71 可作参考')
+    expect(tool.description).toContain('国内新目录的模型单价以返回的 credit 为准')
+    expect(tool.description).toContain('2 张就是单价乘 2')
     // 档位词与用途同句时（「4K 配图」）尺寸按 ③、用途只定方向，不能掉到 ⑤ 的 1024x1024。
     expect(tool.description).toContain('尺寸按本阶（档位词）走，用途只用来定方向')
     expect(tool.description).toContain('「4K 配图」是 2048x2048，不是 ⑤ 的 1024x1024')
@@ -1072,7 +1074,7 @@ it('第十九轮：报价口径统一、主体门禁补方向词、改写责任�
     // 2026-10-25 逐档实测：2048/2560 档都能出真实像素，2560x2560 起被直接拒绝。
     // 不写这两件事会各错一半——低估能力（只敢出 1024）或高估（往 4K 撞）。
     expect(description).toContain('2048x2048')
-    expect(description).toContain('419')
+    expect(description).toContain('4,194,304')
     // 4K 不再作为「被拒的例子」出现：工具会等比缩后照常出图，所以这里只说
     // 「不要写档位词，先按表换成像素数」，不列失败尺寸。
     expect(description).toContain('「2K」「4K」「高清」「9:16」这类档位词和比例词都先按')

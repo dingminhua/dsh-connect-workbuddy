@@ -159,6 +159,28 @@ describe('生图模型选择器（issue #241）', () => {
     expect(m.container.querySelector('.dsm-workbuddy-image-model-select')).toBeNull()
   })
 
+  it('国内区 miora 目录已下发无水印模型时，不再追加失效的 v3.0', async () => {
+    // issue #579: the new capabilities catalog publishes models with
+    // `image.api === 'miora'`; hunyuan-image-v3.0's old route is 14401, so it
+    // must not be offered as a fallback option on top of the live catalog.
+    const m = await render({}, [
+      {
+        id: 'hy-image-3.5',
+        name: 'HY Image 3.5',
+        tags: ['text-to-image', 'image-to-image'],
+        image: { api: 'miora' },
+      },
+      {
+        id: 'hy-image-3.5-preview',
+        name: 'HY Image 3.5 Preview',
+        tags: ['text-to-image', 'image-to-image'],
+        image: { api: 'miora' },
+      },
+    ])
+    const values = Array.from(picker(m).options).map(option => option.value)
+    expect(values).toEqual(['', 'hy-image-3.5', 'hy-image-3.5-preview'])
+  })
+
   it('生图工具没打开时不给选择——选了也影响不到工具', async () => {
     const m = await render({ imageToolEnabled: false })
     expect(m.container.querySelector('.dsm-workbuddy-image-model-select')).toBeNull()

@@ -66,7 +66,9 @@ describe('精简模式：工具 schema 只保留入口与护栏', () => {
   it('DSH 估算的常驻 tokens 从约 2.1k 降到 200 以内', () => {
     const full = createImageTool(deps())
     const slim = createImageTool(deps(), { guideInSkill: true })
-    expect(schemaTokens(full)).toBe(2104)
+    // issue #579 added the optional `watermark` parameter and its schema note;
+    // the review follow-up qualified the default-model and pricing wording.
+    expect(schemaTokens(full)).toBe(2220)
     expect(schemaTokens(slim)).toBeLessThan(200)
   })
 
