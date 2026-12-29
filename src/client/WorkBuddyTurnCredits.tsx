@@ -1,7 +1,49 @@
 import type { WorkBuddySettingsKey } from './locales.ts'
 
-interface ChatSnapshot {
+export interface ChatSnapshot {
   readonly legacy?: { readonly nodes: readonly unknown[] }
+  readonly order?: readonly string[]
+  readonly nodes?: {
+    values?(): readonly unknown[]
+    get?(key: string): unknown
+  }
+}
+
+interface AssistantMessage {
+  messageId?: unknown
+  turn?: unknown
+  usage?: { workbuddyCredits?: unknown } | undefined
+  interrupted?: unknown
+}
+
+function assistantMessage(value: unknown): AssistantMessage | undefined {
+  if (typeof value !== 'object' || value === null || !('kind' in value)) return undefined
+  if (value.kind === 'assistant') return value as AssistantMessage
+  if (value.kind !== 'assistant-step' || !('data' in value)) return undefined
+  const data = value.data as {
+    status?: unknown
+    turn?: unknown
+    usage?: AssistantMessage['usage']
+    finalNode?: AssistantMessage
+  } | undefined
+  const final = data?.finalNode
+  if (!final || data.status === 'running') return undefined
+  return {
+    messageId: final.messageId,
+    turn: data.turn,
+    usage: final.usage ?? data.usage,
+    interrupted: data.status === 'interrupted' || final.interrupted === true,
+  }
+}
+
+function chatNodes(snapshot: ChatSnapshot): readonly unknown[] | undefined {
+  if (snapshot.legacy?.nodes !== undefined) return snapshot.legacy.nodes
+  // DSH 0.3.0-rc.2 removed legacy. Collapsed steps can still carry charges,
+  // so prefer all materialized nodes over the visible keys in order.
+  const store = snapshot.nodes
+  if (typeof store?.values === 'function') return store.values()
+  if (typeof store?.get === 'function') return snapshot.order?.map(store.get.bind(store))
+  return undefined
 }
 
 interface TurnCredits {
@@ -11,8 +53,8 @@ interface TurnCredits {
 
 const creditFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 })
 
-// The legacy reader is the host's message presentation projection. Index
-// each published array once, shared by all mounted footer components.
+// The live store keeps its identity across updates. Index each published
+// array once, shared by all mounted footer components.
 const indexes = new WeakMap<readonly unknown[], Map<string, TurnCredits>>()
 
 /** Read the recorded WorkBuddy model charges in the turn owning this message. */
@@ -22,15 +64,9 @@ export function turnCreditsForMessage(nodes: readonly unknown[], messageId: stri
     index = new Map()
     const turns = new Map<number, TurnCredits>()
     for (const value of nodes) {
-      if (typeof value !== 'object' || value === null) continue
-      const { kind, messageId, turn, usage, interrupted } = value as {
-        kind?: unknown
-        messageId?: unknown
-        turn?: unknown
-        usage?: { workbuddyCredits?: unknown }
-        interrupted?: unknown
-      }
-      if (kind !== 'assistant' || typeof turn !== 'number') continue
+      const message = assistantMessage(value)
+      if (typeof message?.turn !== 'number') continue
+      const { messageId, turn, usage, interrupted } = message
       let credits = turns.get(turn)
       if (credits === undefined) {
         credits = { incomplete: false }
@@ -69,7 +105,7 @@ export function WorkBuddyTurnCredits({ useChat, ...owner }: FooterProps) {
 
 function TurnCreditReading({ messageId, useChat, t }: FooterProps & Required<Pick<FooterProps, 'useChat'>>) {
   const label = useChat(snapshot => {
-    const nodes = snapshot.legacy?.nodes
+    const nodes = chatNodes(snapshot)
     if (nodes === undefined) return undefined
     const credits = turnCreditsForMessage(nodes, messageId)
     if (credits?.amount === undefined) return undefined
