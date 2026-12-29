@@ -6707,6 +6707,15 @@ export class WorkBuddyUpstreamClient {
    * reported when it fires, because a roster that silently differs from the
    * app's is exactly the bug this ordering exists to fix.
    *
+   * On BOTH CN paths (the modern document and the legacy fallback), an account
+   * carrying `enterpriseId` also merges the enterprise-scoped custom models
+   * from `/console/enterprises/<enterpriseId>/config/models` (issue #578).
+   * Those rows are not in any product document the plugin reads: the desktop
+   * app merges them client-side. The extra read is best-effort and silent —
+   * an absent id, a transport failure, a non-zero envelope, a malformed
+   * payload or an empty array leaves the main roster untouched. The global
+   * branch never makes this call.
+   *
    * No user-side toggle is involved: the region comes from the credential's
    * `domain`.
    *
@@ -6884,6 +6893,63 @@ export class WorkBuddyUpstreamClient {
       }
       return { models: mergeModelRosters(cliRoster, appRoster) }
     }
+    /**
+     * Read the CN enterprise account's custom models (issue #578).
+     *
+     * `/v3/config` and the personal `/v2` directory both answer personal
+     * rosters for an enterprise account; the `custom:*` rows are published only
+     * by the enterprise-scoped console endpoint. Their entries use the same
+     * shape `parseUpstreamModel` already reads (`maxInputTokens`,
+     * `maxOutputTokens`, `reasoning`, `supportsImages`, …), so no separate
+     * parser is needed.
+     *
+     * Best-effort by construction: a missing/empty enterprise id, a transport
+     * error, a non-2xx response, a non-zero envelope or an empty/invalid payload
+     * all resolve to `[]` and never fail the main catalog read. The URL keeps
+     * the credential's gateway override (`billingBase`) and encodes the id.
+     * This helper is only called from the CN branch.
+     */
+    const fetchEnterpriseCustomModels = async (
+      target: WorkBuddyCredential,
+      requestTimeout: AbortSignal,
+    ): Promise<readonly WorkBuddyUpstreamModel[]> => {
+      const enterpriseId = typeof target.enterpriseId === 'string' ? target.enterpriseId : ''
+      if (enterpriseId === '') return []
+      try {
+        const origin = originReferer(target)
+        const response = await fetch(
+          `${billingBase(target, this.cnBaseOf())}/console/enterprises/${encodeURIComponent(enterpriseId)}/config/models`,
+          {
+            headers: {
+              'Authorization': `Bearer ${target.accessToken}`,
+              'Accept': 'application/json, text/plain, */*',
+              'Origin': origin,
+              'Referer': `${origin}/`,
+              'User-Agent': PRODUCT_UA,
+              'X-Requested-With': 'XMLHttpRequest',
+              'X-Request-ID': randomBytes(16).toString('hex'),
+              ...catalogIdentityHeaders(target),
+            },
+            signal: requestTimeout,
+          },
+        )
+        if (!response.ok) return []
+        const envelope = await this.readEnvelopeFor(response, target)
+        if (envelope.code !== 0) return []
+        const payload = envelope.data
+        const entries = Array.isArray(payload)
+          ? payload
+          : typeof payload === 'object' && payload !== null
+            && Array.isArray((payload as Record<string, unknown>)['models'])
+            ? (payload as Record<string, unknown>)['models'] as unknown[]
+            : []
+        return entries
+          .map(entry => parseUpstreamModel(entry))
+          .filter((model): model is WorkBuddyUpstreamModel => model !== undefined)
+      } catch {
+        return []
+      }
+    }
     const readCatalog = async (path: string): Promise<readonly WorkBuddyUpstreamModel[]> => {
       const response = await fetch(`${chatBase(credential, this.cnBaseOf())}${path}`, {
         headers: {
@@ -6903,7 +6969,21 @@ export class WorkBuddyUpstreamClient {
       const data = typeof envelope.data === 'object' && envelope.data !== null
         ? envelope.data as Record<string, unknown>
         : {}
-      return withPromos(selectCliModels(data['models'], data['agents'], keepModelIds), data)
+      const roster = withPromos(selectCliModels(data['models'], data['agents'], keepModelIds), data)
+      // Enterprise custom models live in a SEPARATE enterprise-scoped read:
+      // neither `/v3/config` nor the personal `/v2` document publishes them
+      // (issue #578). Merging here covers both CN paths, including the legacy
+      // fallback taken when `/v3/config` fails.
+      const enterpriseModels = await fetchEnterpriseCustomModels(credential, timeout)
+      if (enterpriseModels.length === 0) return roster
+      const known = new Set(roster.map(model => model.id))
+      const merged = [...roster]
+      for (const model of enterpriseModels) {
+        if (known.has(model.id)) continue
+        known.add(model.id)
+        merged.push(model)
+      }
+      return merged
     }
     try {
       return { models: await readCatalog(GLOBAL_CONFIG_PATH) }
