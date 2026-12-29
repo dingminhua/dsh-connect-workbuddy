@@ -1,8 +1,9 @@
 /**
  * Decides whether the composer credit readout belongs in this session, by
  * reading the Host's `modelSelection` projection (falling back to the shared
- * model catalog's default on brand-new blank sessions, matching DSH's model
- * picker) and the plugin's per-region `showCreditsInMainUi` switch.
+ * model catalog's ready default only on loaded, blank ordinary sessions,
+ * matching DSH's model picker) and the plugin's per-region
+ * `showCreditsInMainUi` switch.
  *
  * 参考：dingminhua/dsh-connect-trae（MIT，Copyright (c) 2026 LaoDing）
  *   — 该项目的 `client/ComposerPointsGate.tsx`：从 `modelSelection` 投影读
@@ -164,7 +165,9 @@ export function ComposerCreditsGate(props: ComposerCreditsGateProps) {
   // On a brand-new blank conversation `modelSelection` is `{ lastUsed: null,
   // next: null }` until the user switches models or sends a turn, while the
   // Host's model picker already falls back to the shared catalog's default.
-  // Resolving the same fallback here lets the credit readout appear on frame 1.
+  // The hook also waits for the projection to load and for the Host to confirm
+  // this is not an addressed subagent, so the readout cannot flash on the
+  // wrong session while either answer is still unknown.
   const effective = useEffectiveModelSelection(projection, session, modelSelectionFallback)
 
   // ONE decision, taken here: this plugin owns the provider, the region is

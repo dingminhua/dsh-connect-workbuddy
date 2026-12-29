@@ -14,6 +14,20 @@
  * row absent on new conversations even while the picker already displays a
  * WorkBuddy model.
  *
+ * The fallback is deliberately narrower than "the projection has no
+ * selection":
+ *   - it needs a LOADED projection (`projected !== undefined`); before the
+ *     Host delivers it the session may still be an existing foreign-provider
+ *     conversation, so applying the global default would flash WorkBuddy UI
+ *     and start balance/account reads for the wrong provider;
+ *   - it needs a READY catalog (`status === 'ready'` with a routable default),
+ *     matching the picker's own readiness guard instead of trusting a stale
+ *     value retained across a refresh;
+ *   - it needs the Host to positively identify the session as ordinary
+ *     (`sessions.subagentAddress(session) === undefined`). Unknown or throwing
+ *     probes fail closed, so an addressed subagent never inherits the root
+ *     default.
+ *
  * WHY `modelDirectories.catalogState` (NOT `directoryFor(session)`):
  * In Cordis, invoking a method on a service obtained through `ctx.get(...)`
  * shadows the caller's context onto `this.ctx`. `ModelDirectoryResolver.
@@ -69,9 +83,18 @@ export interface ModelCatalogStoreLike {
 export interface SessionModelFallbackSource {
   /** Read the Host's shared catalog store, or undefined on hosts without `modelDirectories`. */
   catalogStore(): ModelCatalogStoreLike | undefined
-  /** Whether `session` is an addressed subagent (which must not inherit the root default). */
-  isSubagent?(session: string): boolean
-  /** Subscribe to optional services (`modelDirectories` / `sessions`) mounting, replacing, or disposing. */
+  /**
+   * Whether `session` is an addressed subagent (which must not inherit the root
+   * default). `undefined` means the host cannot tell yet — the `sessions`
+   * service or `subagentAddress` is missing, or the probe threw — so callers
+   * must withhold the fallback rather than assume an ordinary session.
+   */
+  isSubagent?(session: string): boolean | undefined
+  /**
+   * Subscribe to optional services (`modelDirectories` / `sessions`) mounting,
+   * replacing, or disposing, and to session-list changes that can change what
+   * `sessions.subagentAddress(session)` answers.
+   */
   subscribeServices?(listener: () => void): () => void
 }
 
@@ -98,30 +121,40 @@ export function normalizeModelProvider(provider: unknown): string | undefined {
 }
 
 /**
- * Read the Host catalog's routable default model, if any.
+ * Read the Host catalog's ready, routable default model, if any.
  *
  * When `groups` is present, require the default route to exist in `groups` —
  * matching DSH's own `ModelSelect`, which shows "Select model" (not the stale
  * default) when a saved default belongs to a disabled or removed provider.
+ * A snapshot outside `ready` keeps the previous value across refreshes; the
+ * picker does not apply that stale selection, so neither do we.
  */
 export function defaultCatalogSelectionOf(snapshot: ModelCatalogSnapshotLike | undefined): ModelRouteLike | undefined {
+  if (snapshot?.status !== 'ready') return undefined
   const value = snapshot?.value
   if (value === null || value === undefined) return undefined
   const fallback = value.default
   if (fallback === null || fallback === undefined) return undefined
   const provider = typeof fallback.provider === 'string' && fallback.provider !== '' ? fallback.provider : undefined
-  if (provider === undefined) return undefined
   const model = typeof fallback.model === 'string' && fallback.model !== '' ? fallback.model : undefined
+  if (provider === undefined || model === undefined) return undefined
   if (Array.isArray(value.groups)) {
     const routable = value.groups.some((group: ModelCatalogGroupLike | undefined) => {
-      if (group?.id !== provider) return false
-      const models = group.models
-      if (model === undefined || !Array.isArray(models)) return true
-      return models.some((entry: { id?: unknown } | undefined) => entry?.id === model)
+      if (group?.id !== provider || !Array.isArray(group.models)) return false
+      return group.models.some((entry: { id?: unknown } | undefined) => entry?.id === model)
     })
     if (!routable) return undefined
   }
-  return fallback
+  return { provider, model }
+}
+
+/**
+ * Whether this is a loaded per-session projection rather than the `undefined`
+ * / malformed value the Host yields before (or without) delivering one.
+ */
+function isLoadedProjection(projection: ModelSelectionProjectionLike | undefined): projection is ModelSelectionProjectionLike {
+  return typeof projection === 'object' && projection !== null
+    && ('next' in projection || 'lastUsed' in projection)
 }
 
 /**
@@ -134,11 +167,16 @@ export function defaultCatalogSelectionOf(snapshot: ModelCatalogSnapshotLike | u
  *
  * Once a session has its own recorded selection, a different global default
  * never overrides it.
+ *
+ * `undefined` for the projection is NOT a blank session: the Host has not
+ * delivered (or does not provide) the session's projection yet, so it must not
+ * borrow the root default.
  */
 export function selectedModelOf(
   projection: ModelSelectionProjectionLike | undefined,
   fallback?: ModelRouteLike | null,
 ): ResolvedModelSelection | undefined {
+  if (!isLoadedProjection(projection)) return undefined
   const projected = projection?.next ?? projection?.lastUsed
   const projectedProvider = normalizeModelProvider(projected?.provider)
   if (projectedProvider !== undefined) {
@@ -203,6 +241,7 @@ export function createSessionModelFallbackSource(ctx: OptionalModelServicesConte
     serviceName: 'modelDirectories' | 'sessions',
     read: () => unknown,
     write: (value: unknown) => void,
+    observe?: (service: unknown, scope: OptionalModelServicesContext) => void,
   ): void => {
     if (typeof ctx.inject !== 'function') return
     try {
@@ -210,14 +249,32 @@ export function createSessionModelFallbackSource(ctx: OptionalModelServicesConte
         const service = scope.get(serviceName)
         write(service)
         notify()
-        scope.effect(() => () => {
-          if (read() === service) {
-            write(undefined)
-            notify()
-          }
-        }, `dsh-connect-workbuddy: optional ${serviceName}`)
+        try {
+          scope.effect(() => () => {
+            if (read() === service) {
+              write(undefined)
+              notify()
+            }
+          }, `dsh-connect-workbuddy: optional ${serviceName}`)
+        } catch { /* an inactive scope cannot retain teardown */ }
+        observe?.(service, scope)
       })
     } catch { /* older hosts without ctx.inject degrade to projection-only */ }
+  }
+
+  // `sessions.subagentAddress` can start returning an address only after the
+  // session list learns a new summary or the parent's subagent catalog
+  // projection arrives. Notice those changes so a root default that was never
+  // rendered on the child cannot appear later, and one already withheld is
+  // released as soon as the session is confirmed ordinary.
+  const observeSessionList = (service: unknown, scope: OptionalModelServicesContext): void => {
+    const list = (service as { list?: unknown } | undefined)?.list
+    if (typeof list !== 'object' || list === null) return
+    const subscribe = (list as { subscribe?: unknown }).subscribe
+    if (typeof subscribe !== 'function') return
+    try {
+      scope.effect(() => subscribe.call(list, () => { notify() }) as () => void, 'dsh-connect-workbuddy: session list changes')
+    } catch { /* hosts without a session-list observable keep service-mount reactivity */ }
   }
 
   watch(
@@ -229,17 +286,22 @@ export function createSessionModelFallbackSource(ctx: OptionalModelServicesConte
     'sessions',
     () => currentSessions,
     value => { currentSessions = value as { subagentAddress?: (id: string) => unknown } | undefined },
+    observeSessionList,
   )
 
   return {
     catalogStore: () => {
-      const service = currentModelDirectories ?? (ctx.get('modelDirectories') as { catalogState?: unknown } | undefined)
-      try { return asCatalogStore(service?.catalogState) } catch { return undefined }
+      try {
+        const service = currentModelDirectories ?? (ctx.get('modelDirectories') as { catalogState?: unknown } | undefined)
+        return asCatalogStore(service?.catalogState)
+      } catch { return undefined }
     },
     isSubagent: (session: string) => {
-      const service = currentSessions ?? (ctx.get('sessions') as { subagentAddress?: (id: string) => unknown } | undefined)
-      if (typeof service?.subagentAddress !== 'function') return false
-      try { return service.subagentAddress(session) !== undefined } catch { return false }
+      try {
+        const service = currentSessions ?? (ctx.get('sessions') as { subagentAddress?: (id: string) => unknown } | undefined)
+        if (typeof service?.subagentAddress !== 'function') return undefined
+        return service.subagentAddress(session) !== undefined
+      } catch { return undefined }
     },
     subscribeServices: (listener: () => void) => {
       listeners.add(listener)
@@ -257,6 +319,11 @@ const emptySnapshot = (): undefined => undefined
  * Subscribes to both optional service arrival/reload and the shared catalog
  * store so a blank conversation updates immediately when the catalog finishes
  * loading or the user changes the global default model.
+ *
+ * The catalog default is only consulted for a loaded, still-blank projection on
+ * a session the Host positively identifies as ordinary. Everything else —
+ * missing projection, unloaded catalog, addressed or unclassified subagent —
+ * fails closed to the projection alone.
  */
 export function useEffectiveModelSelection(
   projection: ModelSelectionProjectionLike | undefined,
@@ -269,8 +336,11 @@ export function useEffectiveModelSelection(
     return fallbackSource.subscribeServices(() => { setServiceRevision(value => value + 1) })
   }, [fallbackSource])
 
-  const isSubagent = session !== undefined && fallbackSource?.isSubagent?.(session) === true
-  const store = isSubagent ? undefined : fallbackSource?.catalogStore()
+  const ordinary = session !== undefined
+    && fallbackSource?.isSubagent !== undefined
+    && fallbackSource.isSubagent(session) === false
+  const blank = isLoadedProjection(projection) && projection.next == null && projection.lastUsed == null
+  const store = ordinary && blank ? fallbackSource?.catalogStore() : undefined
   const subscribe = useCallback(
     (listener: () => void) => store?.subscribe(listener) ?? noopSubscribe(),
     [store],
@@ -280,6 +350,6 @@ export function useEffectiveModelSelection(
     [store],
   )
   const catalogSnapshot = useSyncExternalStore(subscribe, getSnapshot, emptySnapshot)
-  const fallback = isSubagent ? undefined : defaultCatalogSelectionOf(catalogSnapshot)
+  const fallback = store === undefined ? undefined : defaultCatalogSelectionOf(catalogSnapshot)
   return selectedModelOf(projection, fallback)
 }

@@ -226,9 +226,10 @@ export function apply(ctx: WorkBuddyClientContext): void {
     const softGet = (name: string): unknown => (ctx as unknown as { get(name: string): unknown }).get(name)
     // Optional read-only fallback for blank new sessions: reads the shared
     // model catalog's default via `modelDirectories.catalogState` (never
-    // `directoryFor`) and suppresses it for addressed subagents via
-    // `sessions.subagentAddress`. Older hosts without these services degrade
-    // silently to the `modelSelection` projection alone.
+    // `directoryFor`), requires a loaded `modelSelection` projection and a
+    // ready routable catalog, and suppresses it for addressed or unclassified
+    // subagents via `sessions.subagentAddress`. Older hosts without these
+    // services degrade silently to the `modelSelection` projection alone.
     const modelSelectionFallback = createSessionModelFallbackSource(ctx as unknown as OptionalModelServicesContext)
 
     /**
@@ -403,10 +404,11 @@ export function apply(ctx: WorkBuddyClientContext): void {
      * Provider-scoped on purpose: it renders only while the session's selected
      * model belongs to this plugin, which is what keeps two connector plugins
      * from competing for one shared row. Registration is unconditional; the
-     * gate reads the Host's `modelSelection` projection (and falls back to the
-     * shared catalog default on blank new sessions, matching the model picker)
-     * and returns null for every other provider, so nothing is drawn and no
-     * fetch loop starts while another provider is selected.
+     * gate reads the Host's `modelSelection` projection (and falls back to a
+     * ready shared catalog default only on loaded blank ordinary sessions,
+     * matching the model picker) and returns null for every other provider, so
+     * nothing is drawn and no fetch loop starts while another provider is
+     * selected or the session's state is still unknown.
      */
     const registerComposerCredits = (): (() => void) | undefined => {
       try {

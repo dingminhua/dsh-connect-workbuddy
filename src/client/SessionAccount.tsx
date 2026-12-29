@@ -136,9 +136,10 @@ function Chevron({ expanded }: { expanded: boolean }): ReactElement {
 
 export function AccountMenu(props: Owner) {
   const projection = props.useProjection('modelSelection')
-  // Match DSH's model picker on brand-new blank sessions: when the session
-  // projection has neither `next` nor `lastUsed`, fall back to the shared
-  // catalog default so the user can choose an account before switching models.
+  // Match DSH's model picker on brand-new blank ordinary sessions: when the
+  // loaded session projection has neither `next` nor `lastUsed`, fall back to
+  // the shared catalog default so the user can choose an account before
+  // switching models. Unknown projection/subagent classification stays off.
   const selected = useEffectiveModelSelection(projection, props.session, props.modelSelectionFallback)
   const region = selected === undefined ? undefined : WORKBUDDY_COMPOSER_PROVIDERS[selected.provider]
   const model = selected?.model
