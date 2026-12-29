@@ -219,7 +219,7 @@ import { RequestUsageClaims, addSettledTurnCredit, lookupRequestUsageCredit, req
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
-import { accountSessionForRequest, sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession } from './session-accounts.ts'
+import { accountSessionForRequest, sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession, type AccountSessionRegistry } from './session-accounts.ts'
 import { accountSession } from './turn-credit-capture.ts'
 import { sessionAccountAvailability } from './session-account-availability.ts'
 import { assertTrustedAuthority } from './loopback.ts'
@@ -2198,8 +2198,8 @@ export function apply(ctx: Context, config: Config): void {
   const hostService = <Service>(name: string): Service | undefined =>
     (ctx as unknown as { get(service: string): unknown }).get(name) as Service | undefined
   const lookupSession = (id: string) => accountSession(id) ?? accountSessionForRequest(id, {
-    sessions: hostService<{ get(id: string): AccountSession | undefined }>('sessions'),
-    agents: hostService<{ get(id: string): AccountSession | undefined, currentInitiator?(): AccountSession | undefined }>('agents'),
+    sessions: hostService<AccountSessionRegistry>('sessions'),
+    agents: hostService<AccountSessionRegistry>('agents'),
   })
   const bindings = sessionAccounts(lookupSession)
   // Private local account aliases (#541): state under DSH_HOME, never settings,
@@ -6971,8 +6971,8 @@ export function apply(ctx: Context, config: Config): void {
             store: stacks[region].store,
             catalog: stacks[region].catalog,
             resolveSession: id => accountSessionForRequest(id, {
-              sessions: hostService<{ get(id: string): AccountSession | undefined }>('sessions'),
-              agents: hostService<{ get(id: string): AccountSession | undefined, currentInitiator?(): AccountSession | undefined }>('agents'),
+              sessions: hostService<AccountSessionRegistry>('sessions'),
+              agents: hostService<AccountSessionRegistry>('agents'),
             }),
             provider: WORKBUDDY_PROVIDERS[region],
             displayName: WORKBUDDY_PROVIDER_DISPLAY_NAMES[region],

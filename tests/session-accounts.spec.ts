@@ -149,14 +149,15 @@ it('resolves the request session from the initiating Agent before the live store
   const stored = { id: 'stored', header: { createdAt: 2 } }
   const services = {
     agents: {
-      currentInitiator: () => current,
-      get: (id: string) => id === stored.id ? stored : undefined,
+      currentInitiator: () => ({ id: current.id, session: current }),
+      get: (id: string) => id === stored.id ? { id, session: stored } : id === 'agent-only' ? { id } : undefined,
     },
     sessions: { get: () => { throw new Error('scoped out') } },
   }
   expect(accountSessionForRequest('current', services)).toBe(current)
   expect(accountSessionForRequest('stored', services)).toBe(stored)
   expect(accountSessionForRequest('missing', services)).toBeUndefined()
+  expect(accountSessionForRequest('agent-only', services)).toBeUndefined()
 })
 
 it('does not let one region initialization failure poison another region snapshot', async () => {

@@ -7,9 +7,9 @@ import type { WorkBuddyRegion } from './upstream.ts'
 
 interface Header { createdAt: number; origin?: string; parentSession?: string }
 export interface AccountSession { id: string; header?: Header; meta?: Header }
-interface AccountSessionRegistry {
-  get?: (id: string) => AccountSession | undefined
-  currentInitiator?: () => AccountSession | undefined
+export interface AccountSessionRegistry {
+  get?: (id: string) => unknown
+  currentInitiator?: () => unknown
 }
 interface Preference { choice: string; served?: string; revision: string }
 interface Defaults { main: string; child: string; since: number }
@@ -128,6 +128,21 @@ export function sessionForAccountRoute(
   return lookup(id) ?? null
 }
 
+/** Agent wrappers expose their Session at `.session`; never return the Agent itself. */
+function accountSessionOf(value: unknown): AccountSession | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const candidate = value as { id?: unknown, header?: unknown, meta?: unknown, session?: unknown }
+  if (candidate.session !== undefined) {
+    const session = candidate.session as { id?: unknown, header?: unknown, meta?: unknown }
+    return typeof session.id === 'string' && (session.header !== undefined || session.meta !== undefined)
+      ? session as AccountSession
+      : undefined
+  }
+  return typeof candidate.id === 'string' && (candidate.header !== undefined || candidate.meta !== undefined)
+    ? value as AccountSession
+    : undefined
+}
+
 /**
  * Resolve the session while the adapter still runs inside the Host's request
  * context. Newer Harness versions carry the initiating Agent through the async
@@ -140,19 +155,19 @@ export function accountSessionForRequest(
   services: { sessions?: AccountSessionRegistry | undefined, agents?: AccountSessionRegistry | undefined },
 ): AccountSession | undefined {
   try {
-    const current = services.agents?.currentInitiator?.()
+    const current = accountSessionOf(services.agents?.currentInitiator?.())
     if (current?.id === id) return current
   } catch {
     // Older hosts do not expose the initiator; fall through to the stores.
   }
   try {
-    const session = services.sessions?.get?.(id)
+    const session = accountSessionOf(services.sessions?.get?.(id))
     if (session !== undefined) return session
   } catch {
     // A missing or scoped-out store must not poison the Agent fallback.
   }
   try {
-    return services.agents?.get?.(id)
+    return accountSessionOf(services.agents?.get?.(id))
   } catch {
     return undefined
   }
