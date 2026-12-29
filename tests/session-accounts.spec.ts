@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { sessionAccounts, preferredOrder, sessionAccountCandidates, sessionForAccountRoute, type AccountSession } from '../src/session-accounts.ts'
+import { accountSessionForRequest, sessionAccounts, preferredOrder, sessionAccountCandidates, type AccountSession } from '../src/session-accounts.ts'
 import { captureWorkBuddyCredits, WORKBUDDY_CREDIT_HEADER, workBuddyCreditRequestId } from '../src/turn-credit-capture.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import { WorkBuddyCatalog } from '../src/catalog.ts'
@@ -56,9 +56,9 @@ it('attributes five overlapping HTTP streams without touching the region selecti
   const shim = createWorkBuddyShim({
     store: { resolve: () => { throw Error('unexpected shared selection') } } as never,
     catalog: new WorkBuddyCatalog(),
-    sessionRoute: async uid => ({
-      credential: { uid } as WorkBuddyCredential,
-      confirm: async id => { receipts.set(uid, id) },
+    sessionRoute: async session => ({
+      credential: { uid: session.id } as WorkBuddyCredential,
+      confirm: async id => { receipts.set(session.id, id) },
     }),
     client: { chatStream: async ({uid}: WorkBuddyCredential) => {
       const frame = { choices: [{ index: 0, delta: { content: uid }, finish_reason: null }] }
@@ -121,7 +121,7 @@ it('fails closed when a requested session route has no live session', async () =
   const shim = createWorkBuddyShim({
     store: { resolve: async () => { resolved++; return { uid: 'global' } as WorkBuddyCredential } } as never,
     catalog: new WorkBuddyCatalog(),
-    sessionRoute: async id => sessionForAccountRoute(() => undefined, id) === null ? null : undefined,
+    sessionRoute: async () => null,
     client: { chatStream: async () => {
       sent++
       return { ok: true, response: new Response('data: {"choices":[{"index":0,"delta":{"content":"global"},"finish_reason":null}]}\n\ndata: [DONE]\n\n') }
@@ -142,6 +142,22 @@ it('fails closed when a requested session route has no live session', async () =
     for await (const _ of captureWorkBuddyCredits(stream, true, 'missing-session')) { /* consume */ }
     expect({ status, resolved, sent }).toEqual({ status: 403, resolved: 0, sent: 0 })
   } finally { await shim.close() }
+})
+
+it('resolves the request session from the initiating Agent before the live stores', () => {
+  const current = { id: 'current', header: { createdAt: 1 } }
+  const stored = { id: 'stored', header: { createdAt: 2 } }
+  const services = {
+    agents: {
+      currentInitiator: () => ({ id: current.id, session: current }),
+      get: (id: string) => id === stored.id ? { id, session: stored } : id === 'agent-only' ? { id } : undefined,
+    },
+    sessions: { get: () => { throw new Error('scoped out') } },
+  }
+  expect(accountSessionForRequest('current', services)).toBe(current)
+  expect(accountSessionForRequest('stored', services)).toBe(stored)
+  expect(accountSessionForRequest('missing', services)).toBeUndefined()
+  expect(accountSessionForRequest('agent-only', services)).toBeUndefined()
 })
 
 it('does not let one region initialization failure poison another region snapshot', async () => {

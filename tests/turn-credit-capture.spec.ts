@@ -5,7 +5,7 @@ import type { WorkBuddyCredential, WorkBuddyCredentialStore } from '../src/auth.
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import type { WorkBuddyShim } from '../src/shim.ts'
-import { captureWorkBuddyCredits, recordWorkBuddyCooldown, workBuddyCreditRequestId } from '../src/turn-credit-capture.ts'
+import { accountSession, captureWorkBuddyCredits, recordWorkBuddyCooldown, workBuddyCreditRequestId } from '../src/turn-credit-capture.ts'
 
 let shim: WorkBuddyShim | undefined
 afterEach(async () => {
@@ -167,4 +167,36 @@ it('distinguishes an unreported charge from a request with no chat session', asy
   const oneShot = await collect(adapter.stream(request))
   expect(chat.find(chunk => chunk.type === 'usage')?.usage).toMatchObject({ outputTokens: 3, workbuddyCredits: null })
   expect(oneShot.find(chunk => chunk.type === 'usage')?.usage).not.toHaveProperty('workbuddyCredits')
+})
+
+it('carries the adapter-resolved session through the loopback route and then releases it', async () => {
+  const catalog = new WorkBuddyCatalog()
+  catalog.set([{ id: model, name: 'Fixture model', contextWindow: 100_000, maxTokens: 2048 }])
+  const session = { id: 'synthetic-session', header: { createdAt: 1 } }
+  const routed: unknown[] = []
+  shim = createWorkBuddyShim({
+    catalog,
+    store,
+    sessionRoute: async received => {
+      routed.push(received)
+      return { credential, confirm: async () => {} }
+    },
+    client: { chatStream: async () => ({ ok: true, response: answer(0.25) }) },
+  })
+  await shim.ready
+  const { adapter } = createWorkBuddyAdapter({
+    shim,
+    catalog,
+    store,
+    resolveSession: id => id === session.id ? session : undefined,
+  })
+  const request: GenerateOptions = {
+    provider: WORKBUDDY_PROVIDER,
+    model,
+    sessionId: session.id as NonNullable<GenerateOptions['sessionId']>,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+  }
+  await collect(adapter.stream(request))
+  expect(routed).toEqual([session])
+  expect(accountSession('missing-correlation')).toBeUndefined()
 })
