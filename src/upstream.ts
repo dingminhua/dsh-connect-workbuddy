@@ -6157,42 +6157,55 @@ export function selectCliModels(
 }
 
 /**
- * De-duplicate a roster by display name, keeping the cheapest variant.
+ * De-duplicate a roster by display name, keeping the cheapest variant unless
+ * the user explicitly enabled several variants of that name.
  *
  * The WorkBuddy AI 5.13.4 client does exactly this on `agents[cli].models`:
  * variants such as `hy4.1-flash-paid` / `hy4.1-flash-free` or
  * `kimi-k3.2-flash-paid` / `kimi-k3.2-flash` share a display name, and the
  * client shows one row with the lower `credits` multiplier (issue #528).
+ * Keeping that default is intentional: it mirrors the desktop client and
+ * avoids turning every free/paid pair into two picker rows for users who never
+ * asked for both.
  *
- * `keepIds` (issue #32: never withdraw a model the user is running) wins over
- * price inside its name group; the rest of the group still collapses to the
- * cheapest. Ties keep the first occurrence, so the upstream's ordering is
- * preserved for equal-price variants.
+ * `keepIds` (issue #32: never withdraw a model the user is running) is the
+ * exception. Every explicitly enabled variant in a name group survives, in
+ * upstream order; when none are enabled, the group still collapses to the
+ * cheapest. Issue #564 is why this is not a single-winner contest: a user who
+ * has both `hy4.1-flash-free` and `hy4.1-flash-paid` enabled loses the paid
+ * row to the cheaper free twin, removing the credit-backed fallback exactly
+ * when the free quota runs out. When only one variant is kept, it stays the
+ * group's sole representative as before. Ties keep the first occurrence, so
+ * the upstream's ordering is preserved for equal-price variants.
  */
 export function dedupeByNameKeepingCheapest(
   models: readonly WorkBuddyUpstreamModel[],
   keepIds: readonly string[] = [],
 ): WorkBuddyUpstreamModel[] {
   const kept = new Set(keepIds)
-  const byName = new Map<string, WorkBuddyUpstreamModel>()
+  const groups = new Map<string, WorkBuddyUpstreamModel[]>()
   const order: string[] = []
   for (const model of models) {
-    const key = model.name
-    const current = byName.get(key)
-    if (current === undefined) {
-      byName.set(key, model)
-      order.push(key)
-      continue
-    }
-    const currentKept = kept.has(current.id)
-    const modelKept = kept.has(model.id)
-    const currentPrice = current.creditMultiplier ?? Number.POSITIVE_INFINITY
-    const modelPrice = model.creditMultiplier ?? Number.POSITIVE_INFINITY
-    if (modelKept && !currentKept || (modelKept === currentKept && modelPrice < currentPrice)) {
-      byName.set(key, model)
+    const group = groups.get(model.name)
+    if (group === undefined) {
+      groups.set(model.name, [model])
+      order.push(model.name)
+    } else {
+      group.push(model)
     }
   }
-  return order.map(name => byName.get(name)!)
+  return order.flatMap(name => {
+    const group = groups.get(name)!
+    const enabled = group.filter(model => kept.has(model.id))
+    if (enabled.length > 0) return enabled
+    let cheapest = group[0]!
+    for (const model of group.slice(1)) {
+      const price = model.creditMultiplier ?? Number.POSITIVE_INFINITY
+      const cheapestPrice = cheapest.creditMultiplier ?? Number.POSITIVE_INFINITY
+      if (price < cheapestPrice) cheapest = model
+    }
+    return [cheapest]
+  })
 }
 
 /**
