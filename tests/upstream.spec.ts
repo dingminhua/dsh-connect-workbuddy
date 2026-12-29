@@ -1209,14 +1209,17 @@ describe('WorkBuddyUpstreamClient.fetchModels', () => {
     const media = await new WorkBuddyUpstreamClient(message => fallbacks.push(message))
       .fetchMediaModels(credential('www.codebuddy.cn'))
     expect(urls).toEqual([
+      // issue #579: CN media discovery reads the miora capabilities first.
+      'https://copilot.tencent.com/miora/v1/capabilities',
       'https://copilot.tencent.com/v3/config',
       'https://copilot.tencent.com/v2/enterprises/personal/models',
     ])
     // The legacy document carries no media tags in practice: the honest answer
     // is "no image model here", not an exception.
     expect(media).toEqual([])
-    expect(fallbacks).toHaveLength(1)
-    expect(fallbacks[0]).toContain('/v3/config')
+    expect(fallbacks).toHaveLength(2)
+    expect(fallbacks[0]).toContain('miora capabilities')
+    expect(fallbacks[1]).toContain('/v3/config')
   })
 
   it('reads the global MEDIA catalog on the app channel, not the product one', async () => {

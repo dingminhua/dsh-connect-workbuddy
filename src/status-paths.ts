@@ -1501,6 +1501,8 @@ export interface WorkBuddyWebMediaModel {
   id: string
   name: string
   tags: readonly string[]
+  /** 生图模型走哪条接口族（issue #579）：`miora` 目录里的模型已经自带新能力。 */
+  imageApi?: 'miora' | 'legacy'
 }
 
 /** Editable WorkBuddy model row rendered by the plugin-owned settings card. */

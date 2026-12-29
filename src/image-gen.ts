@@ -150,6 +150,9 @@ export function imageModelChoices(
   // 「要不要补」只在「能画、但有第二条更贵的路」时才成立。
   if (group.length === 0) return group
   if (tag !== IMAGE_TAG_TEXT_TO_IMAGE) return group
+  // 国内区接入 `/miora/v1` 后目录会动态下发真正的无水印模型（hy-image-3.5 等）；
+  // 旧接口的 v3.0 路由已经 14401，不能再往新目录里补一个点了必然失败的选项。
+  if (group.some(model => model.image?.api === 'miora')) return group
   if (group.some(model => model.id === IMAGE_MODEL_NO_WATERMARK)) return group
   return [...group, IMAGE_MODEL_NO_WATERMARK_ENTRY]
 }
@@ -197,6 +200,50 @@ export interface WorkBuddyMediaModel {
    * 同一份定义，两处必须同步——tests/video-gen.spec.ts 有一条对拍测试）。
    */
   readonly videoGeneration?: WorkBuddyMediaVideoGeneration
+  /**
+   * 生图模型的能力声明（issue #579）。
+   *
+   * 旧 `/v3/config` 的媒体条目只有 id/name/tags，所以这个字段缺席；国内区改读
+   * `/miora/v1/capabilities` 后，模型级能力（尺寸、参考图上限、水印开关、走哪条
+   * 接口）从这里带给工具层——工具不该再靠模型 id 前缀猜能力。
+   */
+  readonly image?: WorkBuddyImageModelInfo
+}
+
+/** 生图模型实际走的接口族。国内区优先 `miora`，旧目录与回退路径是 `legacy`。 */
+export type WorkBuddyImageApi = 'miora' | 'legacy'
+
+/** 模型自己声明的像素约束（`capabilities.sizeConstraint`）。 */
+export interface WorkBuddyImageSizeConstraint {
+  readonly minPixels?: number
+  readonly maxPixels?: number
+  readonly minEdge?: number
+  readonly maxEdge?: number
+}
+
+/** `/miora/v1/capabilities` 里 `image.generate.models[]` 的模型级能力。 */
+export interface WorkBuddyImageModelInfo {
+  readonly api: WorkBuddyImageApi
+  readonly supportsGenerate?: boolean
+  readonly supportsEdit?: boolean
+  readonly maxReferenceImages?: number
+  readonly allowedSizes?: readonly string[]
+  readonly allowedResolutions?: readonly string[]
+  readonly aspectRatios?: readonly string[]
+  /**
+   * 比例 → 分辨率档 → 像素尺寸，例如 `{"1:1":{"2K":"2048x2048"}}`。
+   *
+   * issue #579 的 `hy-image-3.5` 只接受约 2048x2048（minPixels 3686400），
+   * 默认 1024x1024 会被拒；这层映射就是工具把用户尺寸换算成模型可接受档位的依据。
+   */
+  readonly aspectRatioSizes?: Readonly<Record<string, Readonly<Record<string, string>>>>
+  readonly sizeConstraint?: WorkBuddyImageSizeConstraint
+  readonly supportsWatermark?: boolean
+  /** 上游给的 footnote 取值，如 `{enable:"", disable:"0"}`。 */
+  readonly watermarkFootnoteValues?: Readonly<Record<string, string>>
+  readonly defaultResolution?: string
+  readonly promptLengthLimit?: number
+  readonly isDefault?: boolean
 }
 
 /** `WorkBuddyMediaModel.videoGeneration` 的结构。字段缺席就是上游没给，不补默认值。 */
@@ -225,6 +272,13 @@ export interface WorkBuddyImageRequest {
   readonly prompt: string
   readonly size?: string
   readonly n?: number
+  /** 指定接口族；旧调用方缺省仍走 `/v2/images/...`。 */
+  readonly api?: WorkBuddyImageApi
+  /** `/miora/v1/tasks` 的形状参数：与 size 二选一，由上游组装请求体。 */
+  readonly resolution?: string
+  readonly aspectRatio?: string
+  /** 水印开关对应的 footnote 值（由工具按模型能力换算）。 */
+  readonly footnote?: string
 }
 
 /** 上游成功响应的归一化结果。`url` 与 `b64` 至少有一个。 */
@@ -248,6 +302,8 @@ export type WorkBuddyImageErrorCode =
   | 'UPSTREAM'
   | 'EMPTY_RESULT'
   | 'COOLDOWN'
+  /** 调用方中止 / 任务被取消（issue #579）。 */
+  | 'CANCELLED'
 
 /** 生图链路的错误。带一个稳定的 `code`，避免调用方去匹配文案。 */
 export class WorkBuddyImageError extends Error {
@@ -387,7 +443,7 @@ export function pickMediaModel(
     }
     return found
   }
-  const first = group[0]
+  const first = group.find(model => model.image?.isDefault) ?? group[0]
   if (first === undefined) {
     throw new WorkBuddyImageError(
       `workbuddy image: 该区账号的产品配置里没有任何带 ${tag} 标签的模型（${tagLabel(tag)}）。`
