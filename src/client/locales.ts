@@ -959,6 +959,9 @@ export const en = {
   // with any other plugin that registers there — one report is the readout
   // disappearing once another plugin was installed — so the seat is a choice.
   'row.creditPositionLabel': 'Position',
+  'row.compactComposer': 'Original composer',
+  'row.compactComposerHint': 'Hide the WorkBuddy credit pill, the session-account model-menu row, and WorkBuddy model-label badges for this region. Model routing, the account pool, the sidebar, and reply-footer credits are unchanged.',
+  'row.compactComposerHintInline': 'Hide the credit pill, session-account row, and model badges; keep routing and reply-footer credits.',
   'row.creditPositionComposer': 'composer toolbar',
   'row.creditPositionStats': 'below the input box',
   'row.creditPositionAria': 'Credit readout position for {region}',
@@ -1952,6 +1955,9 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 别的插件也注册在那里时本插件读数会消失（报告者遇到的就是这个），
   // 所以位置做成可选项。
   'row.creditPositionLabel': '显示位置',
+  'row.compactComposer': '原版输入框',
+  'row.compactComposerHint': '隐藏本区域的 WorkBuddy 积分胶囊、模型菜单「会话账号」行和模型标签徽标。模型路由、账号池、侧边栏与回复页脚积分不受影响。',
+  'row.compactComposerHintInline': '隐藏积分胶囊、会话账号行与模型徽标；模型路由和回复页脚积分保持不变。',
   'row.creditPositionComposer': '输入框工具栏',
   'row.creditPositionStats': '输入框下方',
   'row.creditPositionAria': '{region} 的积分显示位置',

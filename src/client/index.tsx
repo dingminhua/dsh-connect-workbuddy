@@ -24,6 +24,7 @@
 
 import { resolveRequestUrl } from './request-url.ts'
 import { WORKBUDDY_SETTINGS_NAMESPACE_CANDIDATES, WORKBUDDY_SETTINGS_NS, WORKBUDDY_SETTINGS_SECTION_ID, WORKBUDDY_SETTINGS_SECTION_ORDER, WORKBUDDY_USAGE_PATH, withWorkBuddyRegion } from '../status-paths.ts'
+import { observeHostCompactComposer } from './compact-composer.ts'
 import { createElement as h } from 'react'
 import type { JSX } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
@@ -977,7 +978,12 @@ export function apply(ctx: WorkBuddyClientContext): void {
             register(options: object, component: unknown): () => void
           }).register({
             name: 'conversation.input.model.options', id: 'workbuddy-session-account', order: 8,
-            inject: (session: string) => ({ session, t, modelSelectionFallback }),
+            inject: (session: string) => ({
+              session,
+              t,
+              modelSelectionFallback,
+              ...settingsScope === undefined ? {} : { settingsScope },
+            }),
           }, AccountMenu))
         } catch { return undefined } // Older picker hosts do not expose the list.
       })(),
@@ -1199,14 +1205,17 @@ export function apply(ctx: WorkBuddyClientContext): void {
       'dsh-connect-workbuddy: sidebar panel opt-in',
     )
     void (async () => {
-      try {
-        const response = await fetch(resolveRequestUrl(withWorkBuddyRegion(WORKBUDDY_USAGE_PATH, 'cn')), {
-          headers: { accept: 'application/json' },
-        })
-        if (!response.ok) return
-        const document = await response.json() as { sidebarPanelEnabled?: unknown }
-        if (document.sidebarPanelEnabled === true) setSidebarPanelWanted(true)
-      } catch { /* no answer means no row; the switch stays off */ }
+      await Promise.all((['cn', 'global'] as const).map(async region => {
+        try {
+          const response = await fetch(resolveRequestUrl(withWorkBuddyRegion(WORKBUDDY_USAGE_PATH, region)), {
+            headers: { accept: 'application/json' },
+          })
+          if (!response.ok) return
+          const document = await response.json() as { sidebarPanelEnabled?: unknown, compactComposer?: unknown }
+          observeHostCompactComposer(region, document.compactComposer)
+          if (region === 'cn' && document.sidebarPanelEnabled === true) setSidebarPanelWanted(true)
+        } catch { /* no answer keeps the enhanced UI and the sidebar row off */ }
+      }))
     })()
   } catch (error: unknown) {
     // Degrade silently on the page: the host provider still serves models.

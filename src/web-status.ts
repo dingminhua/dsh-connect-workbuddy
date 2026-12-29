@@ -393,6 +393,11 @@ export interface WorkBuddyStatusRouteOptions {
    */
   showCreditsInMainUi?(region: WorkBuddyRegion): boolean
   /**
+   * Whether this region uses the original compact composer (issue #577).
+   * Optional, and absent reads as enhanced — the compatibility default.
+   */
+  compactComposer?(region: WorkBuddyRegion): boolean
+  /**
    * Whether the composer pill shows its "· N 新模型" segment (opt-IN).
    *
    * Optional, and ABSENT reads as OFF — the opposite of the two switches above,
@@ -1723,6 +1728,9 @@ export async function workBuddyWebStatus(
   // after a successful write — the switch looked impossible to turn off
   // ("关闭不了"). Absent means ON, matching the schema's `default(true)`.
   const showCreditsInMainUi = deps.showCreditsInMainUi?.(region) ?? true
+  // Opt-in like the new-model segment: an older Host that cannot answer must
+  // keep the enhanced composer rather than silently hiding its decorations.
+  const compactComposer = deps.compactComposer?.(region) === true
   // `?? false`, unlike the line above: showing "N new models" is a claim the
   // user has to opt into, so an older Host that cannot answer is not consent.
   const showNewModelsInMainUi = deps.showNewModelsInMainUi?.(region) ?? false
@@ -1812,6 +1820,7 @@ export async function workBuddyWebStatus(
       selectionExplicit,
       enabled,
       showCreditsInMainUi,
+      compactComposer,
       showNewModelsInMainUi,
       imageToolEnabled,
       videoToolEnabled,
@@ -1889,7 +1898,8 @@ export async function workBuddyWebStatus(
       selectionExplicit,
       enabled,
       showCreditsInMainUi,
-    showNewModelsInMainUi,
+      compactComposer,
+      showNewModelsInMainUi,
       creditPosition,
       imageToolEnabled,
       videoToolEnabled,
@@ -1940,6 +1950,7 @@ export async function workBuddyWebStatus(
     selectionExplicit,
     enabled,
     showCreditsInMainUi,
+    compactComposer,
     creditPosition,
     imageToolEnabled,
     videoToolEnabled,

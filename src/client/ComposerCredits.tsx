@@ -65,6 +65,7 @@ import type { WorkBuddySettingsKey } from './locales.ts'
 import type { WorkBuddyCardInjected } from './WorkBuddyCard.tsx'
 import { accountDisplayLabel, accountDisplayLabels } from './account-labels.ts'
 import { subscribeSessionAccountChanged } from './session-account-events.ts'
+import { observeHostCompactComposer } from './compact-composer.ts'
 
 /**
  * Inject the readout's styles into the document head, once, on module load.
@@ -241,6 +242,12 @@ export function hostCreditsShownOf(usage: WorkBuddyWebUsage | undefined): boolea
   if (usage === undefined || usage.status === 'error') return undefined
   const value = usage.showCreditsInMainUi
   return typeof value === 'boolean' ? value : undefined
+}
+
+/** The Host's original-composer answer, when the usage document carries one. */
+export function hostCompactComposerOf(usage: WorkBuddyWebUsage | undefined): boolean | undefined {
+  if (usage === undefined || usage.status === 'error') return undefined
+  return typeof usage.compactComposer === 'boolean' ? usage.compactComposer : undefined
 }
 
 /**
@@ -478,6 +485,7 @@ export function ComposerCredits(props: ComposerCreditsProps) {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const value = await response.json() as WorkBuddyWebUsage
         if (!mounted.current || signal?.aborted === true || activeRegionRef.current !== activeRegion) return
+        observeHostCompactComposer(activeRegion, value.status === 'error' ? undefined : value.compactComposer)
         setUsage(value)
         setLastRefresh(Date.now())
         setFailed(false)
@@ -612,11 +620,12 @@ export function ComposerCredits(props: ComposerCreditsProps) {
   // The timer starts only after the first fetch settles, so a slow upstream
   // cannot stack overlapping reads.
   //
-  // A region the HOST reports as hidden gets exactly one read and no timer: the
-  // read is what tells us it is hidden, and re-reading a readout that must not
-  // render would be a background poll for nothing. Should the Host flip the flag
-  // back on, the scope subscription (or a remount) brings us back.
-  const hostHidden = hostCreditsShownOf(usage) === false
+  // A region the HOST reports as hidden — or as using the original composer —
+  // gets exactly one read and no timer: the read is what tells us it is hidden,
+  // and re-reading a readout that must not render would be a background poll for
+  // nothing. Should the Host flip the flag back on, the gate's Host subscription
+  // (or a remount) brings us back.
+  const hostHidden = hostCreditsShownOf(usage) === false || hostCompactComposerOf(usage) === true
   useEffect(() => {
     // While open, the panel owns the usage cadence so two timers cannot read
     // the same document every five minutes. Closing restores the readout timer.
@@ -916,6 +925,7 @@ export function ComposerCredits(props: ComposerCreditsProps) {
    * may have hidden, against a persistent wrong number on screen.
    */
   if (hostCreditsShownOf(usage) === false) return null
+  if (hostCompactComposerOf(usage) === true) return null
 
   const signedIn = usage?.status === 'signed-in' ? usage : undefined
   const total = signedIn === undefined ? undefined : creditsOf(signedIn)

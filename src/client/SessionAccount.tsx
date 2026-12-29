@@ -7,6 +7,7 @@ import {
   type WorkBuddySessionAccountUnavailableReason,
   type WorkBuddyWebRegion,
 } from '../status-paths.ts'
+import { effectiveCompactComposerOf, subscribeHostCompactComposer } from './compact-composer.ts'
 import { resolveRequestUrl } from './request-url.ts'
 import {
   useEffectiveModelSelection,
@@ -40,6 +41,7 @@ interface Owner {
   session: string; t: Copy; locked: boolean; dismiss(): void; reportFailure(message: string): void
   useProjection(key: 'modelSelection'): ModelSelectionProjectionLike
   modelSelectionFallback?: SessionModelFallbackSource
+  settingsScope?: WorkBuddyCardInjected['settingsScope']
 }
 
 /**
@@ -135,6 +137,12 @@ function Chevron({ expanded }: { expanded: boolean }): ReactElement {
 }
 
 export function AccountMenu(props: Owner) {
+  const [, setRevision] = useState(0)
+  useEffect(() => {
+    const unsubscribeScope = props.settingsScope?.subscribe(() => setRevision(value => value + 1))
+    const unsubscribeHost = subscribeHostCompactComposer(() => setRevision(value => value + 1))
+    return () => { unsubscribeScope?.(); unsubscribeHost() }
+  }, [props.settingsScope])
   const projection = props.useProjection('modelSelection')
   // Match DSH's model picker on brand-new blank ordinary sessions: when the
   // loaded session projection has neither `next` nor `lastUsed`, fall back to
@@ -142,6 +150,7 @@ export function AccountMenu(props: Owner) {
   // switching models. Unknown projection/subagent classification stays off.
   const selected = useEffectiveModelSelection(projection, props.session, props.modelSelectionFallback)
   const region = selected === undefined ? undefined : WORKBUDDY_COMPOSER_PROVIDERS[selected.provider]
+  if (region !== undefined && effectiveCompactComposerOf(props.settingsScope?.getSnapshot().value, region)) return null
   const model = selected?.model
   return region ? <AccountChoices key={props.session + region + (model ?? '')} region={region} model={model} t={props.t} owner={props} /> : null
 }
