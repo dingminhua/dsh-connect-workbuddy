@@ -6418,6 +6418,8 @@ export class WorkBuddyUpstreamClient {
    * 这回事。返回值必须已由 `resolveCnGateway` 的允许清单校验过，这个类不重新校验。
    */
   private readonly cnBaseOf: () => string
+  /** Expiring-soon window (ms) for this credential's region; defaults to 72h. */
+  private readonly expiringSoonWindowMsOf: (region: WorkBuddyRegion) => number
   /** Edge-auth failure observer; the host uses it to demote one file (#404). */
   private readonly onGatewayAuth: WorkBuddyGatewayAuthObserver | undefined
   /**
@@ -6449,6 +6451,12 @@ export class WorkBuddyUpstreamClient {
        * 同一条规则。返回空串表示用内置网关。
        */
       cnBase?: () => string
+      /**
+       * Expiring-soon window (ms) for one credential region's balance read.
+       * Read per call: `regions` is a volatile setting and a saved value must
+       * take effect on the next balance read, not only after a reload.
+       */
+      expiringSoonWindowMsOf?: (region: WorkBuddyRegion) => number
       /** Observe an edge-auth 401 for one credential file (#404). */
       onGatewayAuth?: WorkBuddyGatewayAuthObserver
       /** Global `/v3/config` catalog mode; the plugin passes its configured value. */
@@ -6458,6 +6466,7 @@ export class WorkBuddyUpstreamClient {
     this.onGatewayAuth = options.onGatewayAuth
     this.globalCatalogMode = options.globalCatalogMode ?? 'legacy'
     this.cnBaseOf = options.cnBase === undefined ? () => '' : options.cnBase
+    this.expiringSoonWindowMsOf = options.expiringSoonWindowMsOf ?? (() => CREDIT_SOON_MS)
     this.baseIdentity = resolveWireIdentity(identity)
     this.deviceProfiles = options.deviceProfiles
     this.realDevice = options.realDevice
@@ -8413,6 +8422,7 @@ export class WorkBuddyUpstreamClient {
     // moment, and reading the clock per package let a slow read straddle the
     // boundary for some packages and not others.
     const nowMs = Date.now()
+    const expiringSoonWindowMs = this.expiringSoonWindowMsOf(regionOf(credential.domain))
     const parseDate = (raw: unknown): number | undefined => {
       if (typeof raw === 'number' && raw > 1000000000000) return raw
       if (typeof raw === 'string' && raw !== '') {
@@ -8504,7 +8514,7 @@ export class WorkBuddyUpstreamClient {
       const expiryMs = expiresAtMs
       if (expiryMs !== undefined) {
         if (nearestExpiryMs === undefined || expiryMs < nearestExpiryMs) nearestExpiryMs = expiryMs
-        if (expiryMs - nowMs <= CREDIT_SOON_MS) expiringSoon += cappedRemain
+        if (expiryMs - nowMs <= expiringSoonWindowMs) expiringSoon += cappedRemain
       }
       packages.push({
         packageName: typeof account['PackageName'] === 'string' ? account['PackageName'] : '(unnamed)',
@@ -8526,7 +8536,7 @@ export class WorkBuddyUpstreamClient {
     // rule as the ranking, though — `monthlyAtRiskOf` is the single
     // definition, so a warning and a promotion can never describe different
     // credit.
-    const resetting = monthlyAtRiskOf(packages, nowMs)
+    const resetting = monthlyAtRiskOf(packages, nowMs, false, expiringSoonWindowMs)
     return {
       total,
       packages,

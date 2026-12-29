@@ -270,6 +270,24 @@ describe('rankPool', () => {
     expect(ranked.map(row => row.account.id)).toEqual(['high', 'mid', 'low'])
   })
 
+  it('uses the sixth argument as the expiring-soon window for monthly allowances', () => {
+    const resetting = {
+      monthly: true,
+      remain: 300,
+      refreshAtMs: NOW + 4 * 86_400_000,
+    }
+    const members = [
+      member('resetting', { credits: 1_000, packages: [resetting] }),
+      member('rich', { credits: 5_000 }),
+    ]
+    // Default 3-day window: the 4-day reset is not at risk, so the larger balance wins.
+    expect(rankPool(members, NOW).map(row => row.account.id)).toEqual(['rich', 'resetting'])
+    // A 5-day window makes the reset at risk and it outranks the larger balance.
+    expect(rankPool(members, NOW, undefined, undefined, 0, 5).map(row => row.account.id)).toEqual(['resetting', 'rich'])
+    // A window of 0 disables the at-risk preference.
+    expect(rankPool(members, NOW, undefined, undefined, 0, 0).map(row => row.account.id)).toEqual(['rich', 'resetting'])
+  })
+
   it('puts usable accounts ahead of every excluded one', () => {
     const ranked = rankPool([
       member('rich-but-limited', {

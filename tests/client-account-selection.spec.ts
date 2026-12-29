@@ -322,6 +322,21 @@ describe('writePoolPreferences', () => {
     expect(pool?.['creditFloor']).toBe(50)
   })
 
+  it('writes the expiring-soon window when supplied, and preserves it when omitted', async () => {
+    const { scope, document } = scopeWith({ regions: { cn: {} } })
+    await writePoolPreferences(scope, 'cn', { ...PREFERENCES, expiringSoonDays: 7 })
+    const pool = (document()['regions'] as Record<string, { pool?: Record<string, unknown> }>).cn?.pool
+    expect(pool?.['expiringSoonDays']).toBe(7)
+
+    // A save from a caller that predates the setting must not reset it to the default.
+    const existing = scopeWith({
+      regions: { cn: { pool: { ...PREFERENCES, expiringSoonDays: 7 } } },
+    })
+    await writePoolPreferences(existing.scope, 'cn', { ...PREFERENCES })
+    const preserved = (existing.document()['regions'] as Record<string, { pool?: Record<string, unknown> }>).cn?.pool
+    expect(preserved?.['expiringSoonDays']).toBe(7)
+  })
+
 
   it('PRESERVES the model list when saving pool preferences', async () => {
     // The pool shares a slot with the model list, so this write must merge

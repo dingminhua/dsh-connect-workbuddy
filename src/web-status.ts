@@ -812,6 +812,11 @@ export interface WorkBuddyPoolDeps {
      */
     creditFloor?: number
     /**
+     * Expiring-soon window (days). Optional so a Host that predates the setting
+     * reads it as the default 3 (former fixed 72 hours); 0 disables it.
+     */
+    expiringSoonDays?: number
+    /**
      * Whether the user asked for the automatic daily check-in (issue #191).
      *
      * Optional so a Host that predates the setting still satisfies this
@@ -2148,7 +2153,7 @@ async function workBuddyWebPool(
   // show an order the next request will not follow — and "被限流 / 当前使用" on
   // this screen are exactly the claims that would then read as wrong.
   const currentAccountId = await pool.currentAccountId?.(region)
-  const ranked = rankPool(members, nowMs, preferences.orderAccountIds, currentAccountId, preferences.creditFloor ?? 0)
+  const ranked = rankPool(members, nowMs, preferences.orderAccountIds, currentAccountId, preferences.creditFloor ?? 0, preferences.expiringSoonDays ?? 3)
   const catalog = pool.catalog?.(region) ?? []
   // Automatic mode must follow the model actually in use, not the largest free
   // one — the same resolution the per-row and batch test paths perform, so the
@@ -2237,7 +2242,7 @@ async function workBuddyWebPool(
       // personal branch of the billing read, which enterprise accounts return
       // before. Without the flag this row announced "500 credits lost" from a
       // quota the ranking (#344) deliberately never promotes.
-      : monthlyAtRiskOf(measured.credits.packages, nowMs, account.enterprise === true)
+      : monthlyAtRiskOf(measured.credits.packages, nowMs, account.enterprise === true, (preferences.expiringSoonDays ?? 3) * 86_400_000)
     // #352: hover-only lookup from the same snapshot, no 72h window.
     const nextExpiry = measured?.credits === undefined
       ? undefined
@@ -2357,6 +2362,8 @@ async function workBuddyWebPool(
     // #376: the safety line, so the card's draft starts from the saved value.
     ...preferences.creditFloor === undefined || preferences.creditFloor === 0
       ? {} : { creditFloor: preferences.creditFloor },
+    // Expiring-soon window so the card's draft starts from the saved value.
+    expiringSoonDays: preferences.expiringSoonDays ?? 3,
     // Reported so the card can decide whether to render the check-in action at
     // all. The route still refuses the action for an unsupported region, so a
     // stale page cannot reach it by calling the endpoint directly.

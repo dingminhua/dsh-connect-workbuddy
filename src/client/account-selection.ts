@@ -1246,6 +1246,11 @@ export async function writePoolPreferences(
      * stored value untouched rather than resetting it to 0.
      */
     creditFloor?: number
+    /**
+     * Expiring-soon window in days. Optional so an older card's save leaves the
+     * stored value untouched rather than resetting it to the default.
+     */
+    expiringSoonDays?: number
     /** Manual priority order for member accounts; always a real array. */
     orderAccountIds: readonly string[]
     /**
@@ -1317,6 +1322,12 @@ export async function writePoolPreferences(
   if (preferences.creditFloor !== undefined) {
     slot['creditFloor'] = preferences.creditFloor
   }
+  if (preferences.expiringSoonDays === undefined && typeof currentPool?.['expiringSoonDays'] === 'number') {
+    slot['expiringSoonDays'] = currentPool['expiringSoonDays']
+  }
+  if (preferences.expiringSoonDays !== undefined) {
+    slot['expiringSoonDays'] = preferences.expiringSoonDays
+  }
   if (preferences.probeInputTokens !== undefined) {
     slot['probeInputTokens'] = preferences.probeInputTokens
   }
@@ -1362,6 +1373,13 @@ export async function writePoolPreferences(
     const wantedFloor = preferences.creditFloor ?? 0
     const storedFloor = pool['creditFloor'] ?? 0
     if (storedFloor !== wantedFloor) return false
+    // Expiring-soon window: the slot carries either the supplied value or the
+    // value preserved from the current profile, so verify against the slot —
+    // not against `preferences` alone, which would reject a save from a caller
+    // that predates the setting. Absent normalises to the default 3.
+    const wantedExpiringSoonDays = typeof slot['expiringSoonDays'] === 'number' ? slot['expiringSoonDays'] : 3
+    const storedExpiringSoonDays = pool['expiringSoonDays'] ?? 3
+    if (storedExpiringSoonDays !== wantedExpiringSoonDays) return false
     // Membership is compared as a SET: the stored order is not meaningful, and
     // an order-sensitive check would report a failed save for a write that
     // landed correctly — which, because success is what discards the draft,

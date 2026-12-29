@@ -492,7 +492,7 @@ export const en = {
   // not expire. What the reader loses is identical (unspent points are erased
   // rather than carried over), so one wording has to cover both, and "will be
   // lost" is the only accurate half of the two.
-  'row.poolCreditSoon': '{count} credits lost within 3 days',
+  'row.poolCreditSoon': '{count} credits expiring soon',
   // Which deadline the hover names (issue #346). Kept apart because the two are
   // different upstream facts even though they call for the same action: spend it
   // before then.
@@ -503,7 +503,7 @@ export const en = {
   // account: `status.credits` is the selected account's answer, not a pool
   // total, and an unlabelled figure above a multi-account table would be read
   // as the table's sum.
-  'row.creditExpirySoon': '{accountName}: {count} credits lost within 3 days',
+  'row.creditExpirySoon': '{accountName}: {count} credits expiring soon',
   // The one printed expiry date in this plugin's account surfaces. Hover-only
   // per row by the 5.20.22 decision; here it appears once for the account.
   'row.creditExpiryEarliest': 'Earliest deadline: {time}',
@@ -594,6 +594,8 @@ export const en = {
   // to the point the upstream sends the user an SMS.
   'row.poolCreditFloorLabel': 'Credit safety line',
   'row.poolCreditFloorHint': 'Skip accounts whose last balance is below this value. 0 turns it off.',
+  'row.poolExpiringWindowLabel': 'Expiring-soon window (days)',
+  'row.poolExpiringWindowHint': 'Credits expiring or monthly allowances resetting within this many days count as expiring soon and are used first. 0 turns it off.',
   'row.poolProbeSizeLabel': 'Test request size',
   'row.poolProbeSizeHint': 'Longer tests are more realistic and cost more credits.',
   'row.poolProbeSizeDefault': 'Default (25K)',
@@ -701,14 +703,14 @@ export const en = {
   // Credit exhaustion has no cooldown any more, so it is named separately rather
   // than being folded into a clause that would promise it clears on a clock.
   'row.poolOrderRuleUsable': '1. Can it be billed right now? Accounts that are rate-limited, credential-rejected, or failing are moved to the back until their cooldown ends; an account out of credit stays out until a balance read confirms replenishment. This outranks everything, including your own order below.',
-  'row.poolOrderRuleExpiring': '2. Does it have credits expiring within 3 days? Yes goes first. This also outranks your manual order — see the note below.',
+  'row.poolOrderRuleExpiring': '2. Does it have credits expiring within the expiring-soon window? Yes goes first. This also outranks your manual order — see the note below.',
   'row.poolOrderRuleManual': '3. Your manual order. The position you set with the ↑ / ↓ arrows. Accounts you never ordered are placed after every ordered one.',
   'row.poolOrderRuleNearestExpiry': '4. Which expiry comes first? Between accounts that both have credits expiring, the one losing them sooner goes first.',
   'row.poolOrderRuleExpiringAmount': '5. How many are expiring? Between those same accounts, the one with more at stake goes first. With nothing expiring this is equivalent to comparing totals.',
   'row.poolOrderRuleTotal': '6. Total credits. The account holding more goes first, so a nearly-drained account is kept in reserve.',
   'row.poolOrderRuleFreshness': '7. Freshness of the sign-in. The more recently issued credential wins a draw.',
   'row.poolOrderRuleId': '8. Account id. A final tie-break, so the same pool always produces the same order.',
-  'row.poolOrderWhy': 'Why expiring credits outrank your manual order: expiring credits are money about to disappear, while a manual order may be stale or set by accident. If the manual order won, one mis-drag could let credits lapse unused. So an account with credits expiring within 3 days always goes ahead of one without, even if you dragged it to the bottom.',
+  'row.poolOrderWhy': 'Why expiring credits outrank your manual order: expiring credits are money about to disappear, while a manual order may be stale or set by accident. If the manual order won, one mis-drag could let credits lapse unused. So an account with credits expiring within the expiring-soon window always goes ahead of one without, even if you dragged it to the bottom.',
   'row.poolOrderBadgeNote': 'The badge shows the position you SAVED, not the live ranking. An account can read "No. 2" while being benched for a rate limit — the number is your saved preference, and the pool skips accounts it cannot bill right now.',
   'row.poolOrderRulesToggle': 'Show the full ordering rule',
   'row.poolNoneSelected': 'No account is checked into this pool.',
@@ -1519,7 +1521,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 刷新，而月度套餐在刷新时是**续期**、不是过期。读者真正失去的东西是一样的
   // （本周期没用完的积分作废、不结转），所以一条措辞要同时盖住两种情况，「失效」
   // 是两者唯一都准确的那一半。
-  'row.poolCreditSoon': '{count} 积分 3 天内失效',
+  'row.poolCreditSoon': '{count} 积分即将失效',
   // 悬停时点名是哪一种截止（issue #346）。分开写是因为它们是上游的两个不同事实，
   // 尽管要做的动作一样：在那个时刻之前花掉。
   'row.poolCreditSoonExpiry': '最近到期：{when}',
@@ -1527,7 +1529,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 账号池上方的提醒（issue #263）。与 `row.poolCreditSoon` 是同一个事实，措辞
   // 也刻意保持一致，但这里**点名账号**：`status.credits` 是当前选用那个账号的
   // 账单答案，不是整池合计，一个不带主语、又放在多账号表格上方的数字会被当成总和。
-  'row.creditExpirySoon': '{accountName}：{count} 积分将在 3 天内失效',
+  'row.creditExpirySoon': '{accountName}：{count} 积分即将失效',
   // 本插件账号相关界面里唯一打印出来的到期日期。按 5.20.22 的决定，行内只在
   // 悬停时给出；这里只为一个账号出现一次。
   'row.creditExpiryEarliest': '最早截止：{time}',
@@ -1613,6 +1615,8 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // #376：积分安全线——账号被花到见底前主动避开，避免上游给用户发短信。
   'row.poolCreditFloorLabel': '积分安全线',
   'row.poolCreditFloorHint': '余额低于此值的账号会被跳过；0 为关闭。',
+  'row.poolExpiringWindowLabel': '临期窗口（天）',
+  'row.poolExpiringWindowHint': '多少天内到期或即将重置的积分算临期并优先使用；0 为关闭。',
   'row.poolProbeSizeLabel': '测试请求体积',
   'row.poolProbeSizeHint': '发送的测试文本越长越接近真实请求，也会消耗更多积分。',
   'row.poolProbeSizeDefault': '默认（2.5 万）',
@@ -1716,14 +1720,14 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   // 「直到冷却结束」只对真有冷却的那几类成立。积分耗尽已经没有冷却了，所以
   // 单独说它，不塞进那个会让人以为"到点自动回池"的分句里。
   'row.poolOrderRuleUsable': '1. 现在能扣费吗？被限流、凭证被拒或调用失败的账号会被挪到后面，直到冷却结束；积分耗尽的账号则要等一次余额查询确认到账后才回池。这一条优先级最高，压过下面的手动顺序。',
-  'row.poolOrderRuleExpiring': '2. 有 3 天内会过期的积分吗？有就排前面。这一条同样压过手动顺序，原因见下方说明。',
+  'row.poolOrderRuleExpiring': '2. 有临期窗口内会过期的积分吗？有就排前面。这一条同样压过手动顺序，原因见下方说明。',
   'row.poolOrderRuleManual': '3. 你排的手动顺序。就是用 ↑ / ↓ 设定的位置。没有手动排过的账号，会排在所有已排序账号之后。',
   'row.poolOrderRuleNearestExpiry': '4. 谁先过期？两个都有临期积分时，先到期的排前面。',
   'row.poolOrderRuleExpiringAmount': '5. 过期多少？同样是两个都有临期积分时，临期数额大的排前面。没有临期积分时，这一步等同于比较总积分。',
   'row.poolOrderRuleTotal': '6. 总积分。积分多的排前面，接近耗尽的号先留着备用。',
   'row.poolOrderRuleFreshness': '7. 登录凭证新旧。凭证签发更晚的赢下平局。',
   'row.poolOrderRuleId': '8. 账号 id。最终兜底，保证同样的池子每次排出来的顺序都一样。',
-  'row.poolOrderWhy': '为什么临期积分压过手动顺序：临期积分是马上要过期的钱，而手动顺序可能已经过时、也可能是手滑拖错了。如果让手动顺序赢，一次误拖就足以让积分白白过期。所以有 3 天内到期积分的账号，永远排在没有的账号前面 —— 哪怕你把它拖到了最后一位。',
+  'row.poolOrderWhy': '为什么临期积分压过手动顺序：临期积分是马上要过期的钱，而手动顺序可能已经过时、也可能是手滑拖错了。如果让手动顺序赢，一次误拖就足以让积分白白过期。所以有临期窗口内到期积分的账号，永远排在没有的账号前面 —— 哪怕你把它拖到了最后一位。',
   'row.poolOrderBadgeNote': '徽标显示的是你「保存」的位置，不是此刻的实际排序。一个账号可能写着「第 2 位」却因为被限流而暂时不被选中 —— 那个数字代表你的偏好，池子会跳过当下无法扣费的账号。',
   'row.poolOrderRulesToggle': '查看完整排序规则',
   'row.poolNoneSelected': '还没有勾选任何账号。',

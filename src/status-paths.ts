@@ -2770,6 +2770,11 @@ export interface WorkBuddyWebPool {
   /** Credit safety line (#376); absent/0 means the feature is off. */
   creditFloor?: number
   /**
+   * Expiring-soon window (days) for at-risk ranking and warnings. Absent reads
+   * as the default 3 (former fixed 72 hours); 0 disables the at-risk preference.
+   */
+  expiringSoonDays?: number
+  /**
    * Whether this region offers the daily check-in at all.
    *
    * The card hides the action entirely when false, rather than rendering a

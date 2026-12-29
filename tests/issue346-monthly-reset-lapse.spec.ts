@@ -37,6 +37,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { monthlyAtRiskOf } from '../src/credit-timing.ts'
+import { rankPool } from '../src/account-pool.ts'
 import { lapsingOf } from '../src/client/credit-lapse.ts'
 import { WorkBuddyUpstreamClient } from '../src/upstream.ts'
 import type { WorkBuddyCredential } from '../src/auth.ts'
@@ -93,14 +94,17 @@ function gift(expiresAtMs: number, remain: number): Record<string, unknown> {
   }
 }
 
-async function creditsFor(accounts: readonly Record<string, unknown>[]) {
+async function creditsFor(
+  accounts: readonly Record<string, unknown>[],
+  options: NonNullable<ConstructorParameters<typeof WorkBuddyUpstreamClient>[2]> = {},
+) {
   vi.stubGlobal('fetch', async () => ({
     ok: true,
     status: 200,
     json: async () => ({ code: 0, msg: 'OK', data: { Response: { Data: { Accounts: accounts } } } }),
     text: async () => JSON.stringify({ code: 0, msg: 'OK', data: { Response: { Data: { Accounts: accounts } } } }),
   }) as unknown as Response)
-  return new WorkBuddyUpstreamClient().fetchCredits(credential())
+  return new WorkBuddyUpstreamClient(undefined, {}, options).fetchCredits(credential())
 }
 
 afterEach(() => {
@@ -215,6 +219,35 @@ describe('one shared window rule for ranking and warnings', () => {
     expect(monthlyAtRiskOf([monthly(500, NOW + HOUR)], NOW, true).amount).toBe(0)
     // The same package in a personal account still warns.
     expect(monthlyAtRiskOf([monthly(500, NOW + HOUR)], NOW, false).amount).toBe(500)
+  })
+
+  it('accepts an explicit window and leaves the default at 72 hours', () => {
+    const inFourDays = [monthly(100, NOW + 4 * DAY)]
+    expect(monthlyAtRiskOf(inFourDays, NOW).amount).toBe(0)
+    expect(monthlyAtRiskOf(inFourDays, NOW, false, 5 * DAY).amount).toBe(100)
+    expect(monthlyAtRiskOf(inFourDays, NOW, false, 5 * DAY).earliestMs).toBe(NOW + 4 * DAY)
+
+    // The ranking forwards the configured window (sixth argument) to the same rule.
+    const members = [
+      { account: { id: 'resetting', accountName: 'resetting', credentialOwner: 'plugin' as const }, credits: { total: 1_000, expiringSoon: 0, packages: inFourDays } },
+      { account: { id: 'rich', accountName: 'rich', credentialOwner: 'plugin' as const }, credits: { total: 5_000, expiringSoon: 0 } },
+    ]
+    expect(rankPool(members, NOW).map(row => row.account.id)).toEqual(['rich', 'resetting'])
+    expect(rankPool(members, NOW, undefined, undefined, 0, 5).map(row => row.account.id)).toEqual(['resetting', 'rich'])
+  })
+
+  it('reads one-off and monthly credits with the injected window; the default stays at 72 hours', async () => {
+    const accounts = [
+      gift(Date.now() + 5 * DAY, 30),
+      cnMonthly(Date.now() + 4 * DAY, 200),
+    ]
+    const defaulted = await creditsFor(accounts)
+    expect(defaulted.expiringSoon).toBe(0)
+    expect(defaulted.resettingSoon).toBeUndefined()
+    const widened = await creditsFor(accounts, { expiringSoonWindowMsOf: () => 7 * DAY })
+    expect(widened.expiringSoon).toBeCloseTo(30, 6)
+    expect(widened.resettingSoon).toBeCloseTo(200, 6)
+    expect(widened.nearestResetMs).toBeGreaterThan(Date.now())
   })
 })
 
