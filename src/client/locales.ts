@@ -850,10 +850,11 @@ export const en = {
   'sdk.fallbackHint': 'On: when the SDK is unavailable (no desktop app, wrong directory, no token) the plugin sends the salt-derived virtual device pair instead, and the tier shown changes to “Virtual” with it — it never claims to be real. Off: no device header is sent at all, which is what the Real tier did before this switch.',
   // The image tool is the ONE capability where the model spends on its own
   // (no per-call approval in the host). Opt-in for that reason, so the copy says
-  // what it costs instead of only naming it — and it names BOTH gateways, since
-  // a picture costs ~5.71 credits on CN and ~0.03 internationally (measured
-  // 2026-10-25; the media catalog carries no price, the settled usage.credit
-  // does). The tool reports the actual charge either way.
+  // what it costs instead of only naming it — and it names BOTH gateways: the
+  // international gateway settles ~0.03 credits per picture, CN's legacy
+  // catalog ~5.71 (measured 2026-10-25), while issue #579's CN miora catalog
+  // prices per model (the catalog carries no price; the settled credit does).
+  // The tool reports the actual charge either way.
   'row.modelToolsHint': 'These three decide what the model may DO on this tab: which commands it can run, and whether it can spend credits generating images or video. Each takes effect on the click.',
   'row.webSearchLabel': 'Use WorkBuddy for web search',
   'row.webSearchHint': 'Registers a WorkBuddy-backed provider for DSH\'s web_search, using this plugin\'s signed-in account (fast snippets; enable agentic mode in the plugin config for a cited synthesis). You still have to pick it in DSH\'s web-search settings. Off by default.',
@@ -927,7 +928,7 @@ export const en = {
   'row.cliBridgeRegionOrderGlobalOnly': 'Global only',
   'row.cliBridgePickersHint': 'All three pickers write the global cliBridge block; "CLI default" on model and effort is an explicit empty value, not "unset" — the CLI then uses its own defaults; the region picker writes cliBridge.regionOrder.',
   'row.imageToolLabel': 'Let the model draw images',
-  'row.imageToolHint': 'Adds the workbuddy_draw_image tool, which the MODEL may call on its own — about 5.71 credits per image on the CN gateway and about 0.03 on the international one, with no per-call confirmation. Ticking it here only authorizes THIS tab\'s region. Off everywhere means the tool is not registered at all.',
+  'row.imageToolHint': 'Adds the workbuddy_draw_image tool, which the MODEL may call on its own — about 0.03 credits per image on the international gateway, and on CN about 5.71 for the legacy catalog (miora catalog models are priced per model and report the actual charge), with no per-call confirmation. Ticking it here only authorizes THIS tab\'s region. Off everywhere means the tool is not registered at all.',
   'row.videoToolLabel': 'Let the model generate videos',
   'row.videoToolHint': 'Adds the workbuddy_draw_video tool, which the MODEL may call on its own — a video is an async task (submit, poll, then download) that costs WorkBuddy credits and runs tens of seconds to minutes, with no per-call confirmation. Ticking it here only authorizes THIS tab\'s region. Off everywhere means the tool is not registered at all.',
   'row.videoModelLabel': 'Video model per mode',
@@ -935,7 +936,7 @@ export const en = {
   'row.videoModelDefault': 'Default (first in the group)',
   'row.imageModelLabel': 'Image model (watermark)',
   'row.imageModelHint': 'CN image models come from the live miora capabilities catalog (issue #579), including watermark-free models such as hy-image-3.5 and their own size limits. The picker lists what the catalog currently offers; leave it on "default" to use the catalog default and its advertised capabilities. The legacy hunyuan-image-v3.0 fallback only appears when the new catalog is unavailable.',
-  'row.imageModelDefault': 'Default (first in the group, watermarked)',
+  'row.imageModelDefault': 'Default (catalog default model)',
   'row.imageModelWatermarkFree': 'Hunyuan Image v3.0 (no watermark — ~11.1 credits/image, smaller size limit)',
   // The media roster. It answers "what can this region actually draw" from the
   // region's own product configuration, which is the ONLY source of truth for
@@ -1852,8 +1853,9 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'sdk.fallbackHint': '开启时：SDK 不可用（没装桌面端、目录填错、token 取不到）就改发按本机盐派生的虚拟设备对，档位显示也会跟着变成「虚拟值」——不静默冒充。关闭时：一个设备头都不发，那是「真实值」档原本的行为。',
   // 生图工具是本插件里唯一「由模型自己决定花钱」的能力（宿主没有逐次确认的
   // 机制），所以默认关闭，文案也必须把单价说出来，而不是只给它一个名字。
-  // 单价按区分：国内区约 5.71、国际区约 0.03 积分/张（2026-10-25 实测；目录
-  // 里没有价格，只有结算时的 usage.credit），工具本身回报的是实扣值。
+  // 单价按区/目录分：国际区约 0.03、国内旧目录约 5.71 积分/张（2026-10-25
+  // 实测；目录里没有价格，只有结算时的 usage.credit）；issue #579 的国内
+  // miora 新目录按模型计价，工具本身回报的始终是实扣值。
   'row.modelToolsHint': '这三项决定模型在这个 tab 上能「做」什么：能跑哪些命令，以及能不能花积分生图、生视频。点一下即生效。',
   'row.webSearchLabel': '让 DSH 网页搜索走 WorkBuddy',
   'row.webSearchHint': '给 DSH 的 web_search 注册一个用本插件登录态的搜索提供方（默认约 1 秒的结构化摘要；综述模式在插件配置里开）。开启时会同时把宿主的网页搜索提供方自动切到它，关闭时自动恢复。默认关闭。',
@@ -1923,7 +1925,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.cliBridgeRegionOrderGlobalOnly': '仅国际',
   'row.cliBridgePickersHint': '三个选择都写入全局 cliBridge 块；模型/档位的"CLI 默认"是显式的空值而非未设置，届时 CLI 使用自己的默认；区域选择写入 cliBridge.regionOrder。',
   'row.imageToolLabel': '允许模型自主生图',
-  'row.imageToolHint': '开启后模型可以自己调用 workbuddy_draw_image 画图——国内区约 5.71、国际区约 0.03 积分/张，没有逐次确认。在这里勾选只授权当前这一区的账号。两区都关着时该工具根本不会注册。',
+  'row.imageToolHint': '开启后模型可以自己调用 workbuddy_draw_image 画图——国际区约 0.03 积分/张，国内旧目录约 5.71、miora 新目录按模型计价并以返回的实扣为准，没有逐次确认。在这里勾选只授权当前这一区的账号。两区都关着时该工具根本不会注册。',
   'row.videoToolLabel': '允许模型自主生视频',
   'row.videoToolHint': '开启后模型可以自己调用 workbuddy_draw_video 生成短视频——视频是异步任务（提交、轮询到完成、再下载到本地），要几十秒到几分钟，没有逐次确认。在这里勾选只授权当前这一区的账号。两区都关着时该工具根本不会注册。',
   'row.videoModelLabel': '按模式指定视频模型',
@@ -1931,7 +1933,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   'row.videoModelDefault': '默认（组内第一个）',
   'row.imageModelLabel': '生图模型（水印）',
   'row.imageModelHint': '国内区生图模型来自动态的 miora 能力目录（issue #579），其中包含 hy-image-3.5 等自带无水印及各自尺寸限制的模型；这里列出的是目录当前下发的选项。留在「默认」使用目录默认模型及其声明能力；旧接口的 hunyuan-image-v3.0 仅在回退到旧目录时出现。',
-  'row.imageModelDefault': '默认（组内第一个，带水印）',
+  'row.imageModelDefault': '默认（目录默认模型）',
   'row.imageModelWatermarkFree': 'Hunyuan Image v3.0（无水印——约 11.1 积分/张，尺寸上限更小）',
   // 媒体模型清单。它回答的是「这一区到底能画什么」，唯一可信来源是该区账号
   // 自己的产品配置：目录里既没有价格也没有能力标志。其中「图像」那一半仍是

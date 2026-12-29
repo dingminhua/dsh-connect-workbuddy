@@ -7368,11 +7368,21 @@ export class WorkBuddyUpstreamClient {
     signal: AbortSignal | undefined,
     legacy: () => Promise<WorkBuddyImageOutcome>,
   ): Promise<WorkBuddyImageOutcome> {
+    // 一旦 POST /tasks 返回了 task_id，任务就已经在上游创建；此后轮询阶段的
+    // 404/14401 只说明查询路由不可用，任务本身可能已在跑或已扣费。此时再回退
+    // 旧 /v2/images 会重新建一次任务、二次扣费，所以回退只允许发生在提交之前。
+    let submitted = false
     try {
-      return await this.mioraImage(credential, request, images, signal)
+      return await this.mioraImage(
+        credential,
+        request,
+        images,
+        signal,
+        () => { submitted = true },
+      )
     } catch (error: unknown) {
-      // 只在路由明确不存在时回退旧接口（见 generateImage 注释）。
-      if (error instanceof WorkBuddyImageError && error.code === 'NO_ROUTE') {
+      // 只在任务尚未提交、路由明确不存在时回退旧接口（见 generateImage 注释）。
+      if (!submitted && error instanceof WorkBuddyImageError && error.code === 'NO_ROUTE') {
         this.onFallback?.(
           `CN miora image route unavailable; falling back to legacy image endpoint: ${error.message}`,
         )
@@ -7394,6 +7404,7 @@ export class WorkBuddyUpstreamClient {
     },
     images: readonly string[] | undefined,
     signal: AbortSignal | undefined,
+    onSubmitted: () => void,
   ): Promise<WorkBuddyImageOutcome> {
     const startedAt = Date.now()
     const timeoutSignal = AbortSignal.timeout(IMAGE_TIMEOUT_MS)
@@ -7442,6 +7453,7 @@ export class WorkBuddyUpstreamClient {
         { 'Idempotency-Key': idempotencyKey },
       )
       state = parseMioraSubmittedTask(payload)
+      onSubmitted()
     } catch (error: unknown) {
       if (combined.aborted) throw cancelled()
       throw error
@@ -7476,6 +7488,11 @@ export class WorkBuddyUpstreamClient {
         if (combined.aborted) {
           await this.cancelMioraTask(credential, state.taskId)
           throw cancelled(state.taskId)
+        }
+        // 任务已提交：轮询路由缺失时尽力取消这个任务，既不重新提交，也不让
+        // 它在后台继续跑到计费。取消失败只记日志，原始错误原样上抛。
+        if (error instanceof WorkBuddyImageError && error.code === 'NO_ROUTE') {
+          await this.cancelMioraTask(credential, state.taskId)
         }
         throw error
       }

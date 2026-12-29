@@ -29,6 +29,8 @@ import {
 } from '../src/image-miora.ts'
 import { WorkBuddyUpstreamClient } from '../src/upstream.ts'
 import { createImageTool, type ImageToolDeps } from '../src/image-tool.ts'
+import { WORKBUDDY_IMAGE_SKILL_GUIDE } from '../src/image-guide.ts'
+import { en, zh } from '../src/client/locales.ts'
 
 function credential(overrides: Partial<WorkBuddyCredential> = {}): WorkBuddyCredential {
   return {
@@ -173,6 +175,28 @@ describe('miora size 规划', () => {
     const minimax = parseMioraImageModels(capabilitiesPayload)[2]!.image!
     expect(planMioraImageSize({ width: 512, height: 512, label: '512x512' }, minimax)?.size)
       .toBe('1024x1024')
+  })
+
+  it('模型档位全部违反 sizeConstraint 时不会原样发出非法档位', () => {
+    const strict = parseMioraImageModels({
+      data: {
+        capabilities: [{
+          key: 'image.generate',
+          models: [{
+            model_id: 'strict-model',
+            capabilities: {
+              supportedTools: ['text_to_image'],
+              allowedSizes: ['1024x1024'],
+              sizeConstraint: { minPixels: 3_686_400, maxPixels: 4_194_304 },
+            },
+          }],
+        }],
+      },
+    })[0]!.image!
+    const plan = planMioraImageSize({ width: 1024, height: 1024, label: '1024x1024' }, strict)
+    expect(plan?.size).toBe('1920x1920')
+    expect(plan?.params).toEqual({ size: '1920x1920' })
+    expect(plan?.requested).toBe('1024x1024')
   })
 })
 
@@ -400,6 +424,32 @@ describe('upstream miora 链路（mock fetch）', () => {
     expect(error.message).toContain('task-cancel')
   })
 
+  it('任务已提交后轮询路由缺失不回退旧接口（避免重复建任务/扣费）', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(url)
+      if (url.endsWith('/miora/v1/tasks')) {
+        return jsonResponse({
+          code: 0,
+          data: { task_id: 'task-submitted', status: 'queued', next_poll_after_ms: 1 },
+        })
+      }
+      if (url.endsWith('/miora/v1/tasks/batch-get')) {
+        return jsonResponse({ code: 14401, msg: 'route config not found' }, 404)
+      }
+      return jsonResponse({ code: 0, data: {} })
+    })
+    const error = await new WorkBuddyUpstreamClient().generateImage(
+      credential({ domain: 'www.codebuddy.cn' }),
+      { model: 'hy-image-3.5', prompt: 'a cat', size: '2048x2048', api: 'miora' },
+    ).catch((thrown: unknown) => thrown as WorkBuddyImageError) as WorkBuddyImageError
+    expect(error).toBeInstanceOf(WorkBuddyImageError)
+    expect(error.code).toBe('NO_ROUTE')
+    expect(urls.filter(url => url.endsWith('/miora/v1/tasks'))).toHaveLength(1)
+    expect(urls.some(url => url.includes('/v2/images/'))).toBe(false)
+    expect(urls.some(url => url.endsWith('/miora/v1/tasks/task-submitted/cancel'))).toBe(true)
+  })
+
   it('miora 路由 404/14401 时只回退一次旧 /v2/images/generations', async () => {
     const urls: string[] = []
     const fallbacks: string[] = []
@@ -548,5 +598,16 @@ describe('工具层按 miora 能力适配', () => {
     const value = await tool.execute({ prompt: '猫', size: '2048x2048', watermark: false }, {})
     expect(generated[0]?.footnote).toBeUndefined()
     expect(String(value['hint'])).toContain('不带 WorkBuddy 水印')
+  })
+
+  it('默认模型与价格文案不再假设带水印、更便宜或尺寸档位固定', () => {
+    const { deps: fake } = deps()
+    const tool = createImageTool(fake)
+    expect(String(tool.description)).not.toContain('默认那条更便宜')
+    expect(String(tool.description)).not.toContain('尺寸档位也全')
+    expect(WORKBUDDY_IMAGE_SKILL_GUIDE).not.toContain('默认那条更便宜')
+    expect(WORKBUDDY_IMAGE_SKILL_GUIDE).not.toContain('国内区在卡片把生图模型选成 hunyuan-image-v3.0')
+    expect(zh['row.imageModelDefault']).not.toContain('带水印')
+    expect(en['row.imageModelDefault']).not.toContain('watermark')
   })
 })

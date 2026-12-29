@@ -768,8 +768,9 @@ export function planMioraImageSize(
     }
   }
   const all = [...candidates.values()]
-  const valid = all.filter(candidate => satisfiesConstraint(candidate, constraint))
-  const pool = valid.length > 0 ? valid : all
+  // 只用真正满足 sizeConstraint 的候选：任何候选都不满足时，宁可退回下面的
+  // 约束缩放或 resolution/aspect_ratio 形态，也不能把已知越界的档位发上去。
+  const pool = all.filter(candidate => satisfiesConstraint(candidate, constraint))
   const requestedWidth = Math.max(1, Math.round(request.width))
   const requestedHeight = Math.max(1, Math.round(request.height))
   const requestedLabel = request.label ?? `${requestedWidth}x${requestedHeight}`
