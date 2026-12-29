@@ -6,6 +6,8 @@
 >
 > 2026-12-17 更新：完整说明书（原 7106 字符的工具 description 与四个参数的完整说明）可由运行时 skill `workbuddy-draw-image` 按需承载。顶层配置 `runtimeSkillGuides` 默认关闭；只有显式开启且 skills 注册成功时，工具 schema 才留精简入口与护栏。运行时 skill 正文在保留全部行为规则（包括「回复里翻译成中文」）的前提下去重压缩到 5590 字符（原 7992，降约 30%）。能力开关关闭、skills 服务缺席、注册失败或被卸载时保留旧版完整 description；下文提到「工具描述里写明」的规则均指这份说明书。启用前请确认没有同名高优先级 skill 覆盖 `workbuddy-draw-image`：宿主对同名 runtime skill 采用 first-wins，项目 skill 的优先级也高于 runtime skill。
 
+> **2026-12-29 协议更新（5.43.11）**：国内区已改为优先读取 `/miora/v1/capabilities`，生图/改图走 `uploads → tasks → tasks/batch-get`，支持动态模型、尺寸能力、参考图上限、水印 footnote、取消任务与 `billing.actual_credit`。只有在新目录不可用或任务提交前明确路由缺失时才回退旧 `/v2/images/*`；任务提交后不会回退，避免重复建任务/二次扣费。国际区保持旧路径。下文的 `/v2/images` 请求、5.71 单价与 `hunyuan-image-v3.0` 水印结论属于旧目录/历史取证，不再描述国内新目录的默认行为。
+
 ## 结论
 
 1. **WorkBuddy 的生图能力是官方 CLI 的一等能力，不是网页端私有的。** 端点

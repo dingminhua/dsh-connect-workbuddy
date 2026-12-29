@@ -1,5 +1,22 @@
 # Changelog
 
+## 5.43.11 (2026-12-29)
+
+### Fixes
+
+- 恢复新版 DSH 回复页脚积分：读取 `nodes.values()` 的全部 assistant-step（含折叠步骤），按消息 ID 去重并按轮汇总；旧宿主继续走 legacy 路径，展示口径不变（PR #573）。
+- 国际版 desktop 目录保留同一显示名分组内所有 `enabledModelIds` 显式启用的变体，免费额度耗尽后已启用的 paid 通道不再被折叠；没有显式启用项时仍保持官方客户端默认去重（PR #580）。
+- 在 Host 请求上下文内捕获并解包 `Agent.session`，随 correlation 传给 loopback shim，修复会话账号路由查找失败导致的本地 403 `account_unavailable`；无完整 Host 会话时仍 fail-closed（PR #581）。
+- CN 主目录与 legacy fallback 合并企业作用域 `/console/enterprises/<enterpriseId>/config/models`，按 id 去重；企业 ID 缺失、请求失败、非 0 code 或坏 payload 均静默忽略，global 不变（PR #582）。
+- 新建普通会话在投影已加载、共享目录 ready 且默认模型可路由时，立即显示对应区域积分胶囊与会话账号；投影未加载、目录刷新/失败、子任务或类型未知时不再回退（原作者 Altairpaca，维护者接管 PR #583）。
+- reasoning-only + `finish_reason=stop` 由 shim 呈现为可重试 `EMPTY_RESPONSE`，避免轮次被当作正常完成；reasoning 后接正文/工具调用、`length`、普通空 stop 与 DSML 残留重试保持原行为（PR #584）。
+- 设置卡片新增每区域「原版输入框」开关，可隐藏积分胶囊/面板、模型菜单「会话账号」行与 WorkBuddy 模型徽标；模型路由、账号池、侧边栏和回复页脚积分不变（PR #585）。
+- 国内生图优先从 `/miora/v1/capabilities` 动态发现模型与能力，改图上传参考图后提交任务并轮询结果，支持取消与实际积分展示；任务提交后不再回退旧接口，避免重复建任务/二次扣费，失效的 `hunyuan-image-v3.0` 不再补回新目录（PR #586）。
+
+### Notes
+
+- 本版保留 PR #576 原作者提交与贡献，只追加维护者 blocker 修复；#477 的桌面凭据普通 chat 会话吊销仍未修复。
+
 ## 5.43.10 (2026-12-28)
 
 ### Fixes
