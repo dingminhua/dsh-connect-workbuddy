@@ -168,7 +168,10 @@ it('does not let one region initialization failure poison another region snapsho
     await writeFile(join(dir, 'global-defaults.json'), '{bad', 'utf8')
     const session = { id: 'session', header: { createdAt: Date.now() } }
     const store = sessionAccounts(() => session, root)
-    void store.created(session)?.catch(() => undefined)
+    // Wait for both region initializers to settle before snapshotting or
+    // removing the fixture directory. The global defaults file is deliberately
+    // corrupt, so `created()` rejects for that region; CN must still initialize.
+    await store.created(session).catch(() => undefined)
     await expect(store.snapshot('cn', session)).resolves.toMatchObject({ choice: 'follow' })
   } finally { await rm(root, { recursive: true, force: true }) }
 })
