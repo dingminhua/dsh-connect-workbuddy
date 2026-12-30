@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { doneTodayMap, isDoneToday, markDoneToday } from '../src/daily-done-store.ts'
@@ -9,7 +9,11 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'wb-daydone-'))
   process.env.DSH_HOME = root
 })
-afterEach(async () => { await rm(root, { force: true, recursive: true }) })
+afterEach(async () => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+  await rm(root, { force: true, recursive: true })
+})
 
 describe('daily-done-store', () => {
   it('records a done account and never asks again today', async () => {
@@ -42,16 +46,30 @@ describe('daily-done-store', () => {
     expect(await doneTodayMap('growth-redeem', 'cn')).toEqual({ a: true, b: true })
   })
 
-  it('resets on a new local day', async () => {
+  it.each([
+    { tz: 'America/Los_Angeles', globalDone: true },
+    { tz: 'Asia/Shanghai', globalDone: false },
+  ])('resets CN stamps at Beijing midnight on a $tz host (#595)', async ({ tz, globalDone }) => {
+    vi.stubEnv('TZ', tz)
+    const midnight = Date.parse('2026-12-29T16:00:00Z')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(midnight - 1_000)
     await markDoneToday('checkin', 'cn', ['a'])
-    // Simulate midnight by making "today" a different key through the module's
-    // own day source is not injectable; the day-boundary logic is exercised in
-    // the isDoneToday check against localDayKey(Date.now()). A fresh process
-    // reading yesterday's file is covered by the load path's day comparison,
-    // which starts empty when the file day != today. We assert the file carries
-    // an explicit day so that comparison is possible.
+    await markDoneToday('growth-redeem', 'global', ['b'])
+    vi.setSystemTime(midnight)
+    expect(await doneTodayMap('checkin', 'cn')).toEqual({})
+    expect(await isDoneToday('checkin', 'cn', 'a')).toBe(false)
+    expect(await isDoneToday('growth-redeem', 'global', 'b')).toBe(globalDone)
+    await markDoneToday('checkin', 'cn', ['c'])
     const raw = JSON.parse(await readFile(join(root, '.workbuddy-daydone-checkin.cn.json'), 'utf8'))
-    expect(typeof raw.day).toBe('string')
-    expect(raw.day).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(raw).toMatchObject({ day: '2026-12-30', ids: ['c'] })
+  })
+
+  it('loads CN growth stamps from disk for the Beijing day after a restart', async () => {
+    const path = join(root, '.workbuddy-daydone-growth-activity.cn.json')
+    await writeFile(path, JSON.stringify({ version: 1, day: '2026-12-30', ids: ['a'] }))
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse('2026-12-29T16:00:00Z'))
+    expect(await doneTodayMap('growth-activity', 'cn')).toEqual({ a: true })
   })
 })

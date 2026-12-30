@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { emptyAutoCheckinState, foldAttempt } from '../src/auto-checkin.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { emptyAutoCheckinState, foldAttempt, localDayKey } from '../src/auto-checkin.ts'
 import {
   activateGrowthAll,
   foldGrowthAttempt,
@@ -46,6 +46,8 @@ describe('growthRowsForFold (issue #286, hash-as-error bug)', () => {
 })
 
 describe('growth stable day state (issue #286, no error noise)', () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+
   const targets = [
     { accountId: 'a' }, { accountId: 'b' }, { accountId: 'c' },
   ]
@@ -76,9 +78,15 @@ describe('growth stable day state (issue #286, no error noise)', () => {
     expect(growthTodaySummary(state, '2026-11-21')).toEqual({ done: 3, total: 3 })
   })
 
-  it('reports nothing for a different day (local midnight rollover)', () => {
-    const state = foldGrowthAttempt(emptyAutoCheckinState('2026-11-20'), ['a'], 3, 1000)
-    expect(growthTodaySummary(state, '2026-11-21')).toBeUndefined()
+  it.each([
+    { tz: 'America/Los_Angeles', globalSummary: { done: 1, total: 3 } },
+    { tz: 'Asia/Shanghai', globalSummary: undefined },
+  ])('expires CN growth progress at Beijing midnight on a $tz host (#595)', ({ tz, globalSummary }) => {
+    vi.stubEnv('TZ', tz)
+    const midnight = Date.parse('2026-11-20T16:00:00Z')
+    const state = foldGrowthAttempt(emptyAutoCheckinState('2026-11-20'), ['a'], 3, midnight - 1_000)
+    expect(growthTodaySummary(state, localDayKey(midnight, 'cn'))).toBeUndefined()
+    expect(growthTodaySummary(state, localDayKey(midnight, 'global'))).toEqual(globalSummary)
   })
 })
 

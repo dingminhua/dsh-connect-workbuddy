@@ -20,6 +20,7 @@ import * as WorkBuddy from '../src/index.ts'
 import { WORKBUDDY_POOL_PATH, WORKBUDDY_USAGE_PATH } from '../src/status-paths.ts'
 import { WorkBuddyUpstreamClient } from '../src/upstream.ts'
 import { readPoolProbes, writePoolProbes } from '../src/account-pool-store.ts'
+import { readAutoCheckinState } from '../src/auto-checkin-store.ts'
 import { exclusionOf } from '../src/account-pool.ts'
 import * as Shim from '../src/shim.ts'
 
@@ -1219,8 +1220,9 @@ async function waitFor(done: () => Promise<boolean>, label: string): Promise<voi
   // compete for CPU (recorded in docs/DSH-0.2.2-RC3-FOLLOWUP.md §5.1). This is a
   // ceiling, not a fixed sleep: a healthy tick still returns in ~25ms, while a
   // genuinely broken poll still fails (just 20s later).
-  const deadline = Date.now() + 30_000
-  while (Date.now() < deadline) {
+  // The midnight test freezes Date while the real tick is still in flight.
+  const deadline = performance.now() + 30_000
+  while (performance.now() < deadline) {
     if (await done()) return
     await new Promise(resolve => setTimeout(resolve, 25))
   }
@@ -1336,6 +1338,10 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
       } } })
       await waitFor(async () => claimed && (await readPoolProbes('cn'))[accountId] === undefined,
         'automatic check-in to reconcile the depleted state')
+      // The tick persists completion after refreshing balances. Restoring DSH_HOME
+      // too soon lets that write mark the next test's account done for today.
+      await waitFor(async () => (await readAutoCheckinState('cn'))?.doneAccountIds.includes(accountId) === true,
+        'automatic check-in to persist the completed account')
       expect(credits).toHaveBeenCalled()
       expect(modelRequests).toBe(0)
     } finally {
@@ -1463,12 +1469,20 @@ describe('the automatic check-in: the poll finds an unchecked account and claims
 })
 
 describe('the automatic check-in status line does not survive midnight (#232)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  })
+
   it('stops reporting yesterday\'s completion as today\'s', async () => {
     // THE REPORT: at 00:08 the card read 「今日：4 个全部已签」 while every row
     // underneath read 未签到. The state had not been rewritten yet — the next
     // idle tick was up to 30 minutes away — so the header asserted a completed
     // day that had not started. The fix is in the READ path, not the timer: the
     // user explicitly did not ask for midnight-precise scheduling.
+    vi.stubEnv('DSH_HOME', root)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse('2026-12-29T23:58:00+08:00'))
     const authFile = await writeAuthFixture(root)
     const accountId = await discoverAccountId(authFile)
     await promoteFirstFixtureToPlugin(accountId)
@@ -1511,22 +1525,14 @@ describe('the automatic check-in status line does not survive midnight (#232)', 
       const today = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
       expect((today.body['pool'] as { autoCheckinToday?: unknown }).autoCheckinToday).toBeDefined()
 
-      // Now stand at 00:08 the next morning, with the idle timer still pending —
+      // Now stand at 00:08 in Beijing, with the idle timer still pending —
       // i.e. exactly the reported situation. Only the clock moves.
-      const tomorrow = new Date()
-      tomorrow.setDate(tomorrow.getDate() + 1)
-      tomorrow.setHours(0, 8, 0, 0)
-      vi.useFakeTimers({ toFake: ['Date'] })
-      vi.setSystemTime(tomorrow)
-      try {
-        const { body } = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
-        const pool = body['pool'] as { autoCheckin?: boolean, autoCheckinToday?: unknown } | undefined
-        // The switch is still ON — only the claim about today must go away.
-        expect(pool?.autoCheckin).toBe(true)
-        expect(pool?.autoCheckinToday, 'yesterday\'s completion must not be reported as today\'s').toBeUndefined()
-      } finally {
-        vi.useRealTimers()
-      }
+      vi.setSystemTime(Date.parse('2026-12-30T00:08:00+08:00'))
+      const { body } = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
+      const pool = body['pool'] as { autoCheckin?: boolean, autoCheckinToday?: unknown } | undefined
+      // The switch is still ON — only the claim about today must go away.
+      expect(pool?.autoCheckin).toBe(true)
+      expect(pool?.autoCheckinToday, 'yesterday\'s completion must not be reported as today\'s').toBeUndefined()
     } finally {
       globalThis.fetch = realFetch
     }

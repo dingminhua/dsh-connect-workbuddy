@@ -66,7 +66,7 @@ export function autoCheckinRegions(): readonly WorkBuddyRegion[] {
  * numbers: the first retry is soon (a transient socket fault clears in seconds),
  * and the tail is slow (an upstream outage should not be probed every minute for
  * the rest of the day). After the last entry, {@link AUTO_CHECKIN_TAIL_MS}
- * repeats until the local day rolls over.
+ * repeats until the region's day rolls over.
  */
 export const AUTO_CHECKIN_BACKOFF_MS: readonly number[] = [
   30_000,
@@ -84,23 +84,19 @@ export const AUTO_CHECKIN_TAIL_MS = 30 * 60_000
  *
  * Not a retry: this is the "everything is done, come back tomorrow" interval.
  * It exists so the timer keeps a slow heartbeat rather than stopping dead — a
- * stopped timer cannot notice the local day rolling over, and re-arming from a
+ * stopped timer cannot notice the day rolling over, and re-arming from a
  * one-shot is how a background feature silently dies after its first day.
  */
 export const AUTO_CHECKIN_IDLE_MS = 30 * 60_000
 
 /**
- * The local calendar day, as `YYYY-MM-DD`.
+ * The check-in and growth day, as `YYYY-MM-DD`.
  *
- * LOCAL, not UTC, and deliberately so: the upstream resets its check-in at the
- * user's local midnight (the card's own wording is 「今天」), so a runner keyed
- * to UTC would consider 08:00 local a new day and try to claim twice, or think
- * the day was done while the reward was still claimable.
- *
- * Built from the local getters rather than `toISOString()` — the latter is UTC
- * and would put the boundary in the wrong place for every user not on UTC.
+ * CN resets at Beijing midnight (UTC+8) even when the host is abroad (#595).
+ * Global keeps the host's local calendar day.
  */
-export function localDayKey(nowMs: number): string {
+export function localDayKey(nowMs: number, region: WorkBuddyRegion): string {
+  if (region === 'cn') return new Date(nowMs + 8 * 60 * 60 * 1_000).toISOString().slice(0, 10)
   const date = new Date(nowMs)
   const year = date.getFullYear()
   const month = `${date.getMonth() + 1}`.padStart(2, '0')
@@ -116,7 +112,7 @@ export function localDayKey(nowMs: number): string {
  * is idempotent but spends one status request per account each time.
  */
 export interface AutoCheckinState {
-  /** The local day this state describes; a different day resets everything. */
+  /** The region's day this state describes; a different day resets everything. */
   day: string
   /**
    * Accounts confirmed done TODAY: `claimed` or `already`.
@@ -154,6 +150,16 @@ export interface AutoCheckinState {
 /** A state for a day with nothing done yet. */
 export function emptyAutoCheckinState(day: string): AutoCheckinState {
   return { day, doneAccountIds: [], unsupportedAccountIds: [], scopeSize: 0, failures: 0 }
+}
+
+/** Check-in and both growth jobs must discard yesterday's settled accounts together. */
+export function stateForToday(
+  stored: AutoCheckinState | undefined,
+  nowMs: number,
+  region: WorkBuddyRegion,
+): AutoCheckinState {
+  const today = localDayKey(nowMs, region)
+  return stored?.day === today ? stored : emptyAutoCheckinState(today)
 }
 
 /**
@@ -282,7 +288,7 @@ export function summarizeAutoCheckin(state: AutoCheckinState): AutoCheckinSummar
  *
  * The day check is NOT a nicety (issue #232). The state is only rewritten when a
  * tick runs, and after a finished day the next tick is an idle heartbeat up to
- * {@link AUTO_CHECKIN_IDLE_MS} away — so for the first half hour of a new local
+ * {@link AUTO_CHECKIN_IDLE_MS} away — so for the first half hour of a new
  * day the in-memory state still describes YESTERDAY. Summarizing it as today made
  * the card announce 「今日：N 个全部已签」 at 00:08 while every row underneath
  * read 未签到, i.e. the one place that is supposed to prove the runner works
@@ -292,8 +298,12 @@ export function summarizeAutoCheckin(state: AutoCheckinState): AutoCheckinSummar
  * "no status line", and it is the honest answer: nothing has run today yet. The
  * zeroed variant would invent a denominator for a day no attempt has measured.
  */
-export function todaySummary(state: AutoCheckinState, nowMs: number): AutoCheckinSummary | undefined {
-  if (state.day !== localDayKey(nowMs)) return undefined
+export function todaySummary(
+  state: AutoCheckinState,
+  nowMs: number,
+  region: WorkBuddyRegion,
+): AutoCheckinSummary | undefined {
+  if (state.day !== localDayKey(nowMs, region)) return undefined
   return summarizeAutoCheckin(state)
 }
 
@@ -301,7 +311,7 @@ export function todaySummary(state: AutoCheckinState, nowMs: number): AutoChecki
  * Whether a cached check-in reading may still be served.
  *
  * Two conditions, and the second is the one that took a bug report: a reading is
- * an answer to "has this account checked in TODAY", so it must not survive local
+ * an answer to "has this account checked in TODAY", so it must not survive the region's
  * midnight. The TTL alone would serve a `true` read taken at 23:58 until 00:08,
  * so the column would assert a check-in that has not happened — the per-account
  * half of the same lie as {@link todaySummary}.
@@ -310,9 +320,9 @@ export function todaySummary(state: AutoCheckinState, nowMs: number): AutoChecki
  * already says which day the answer belongs to, and a second field could drift
  * out of step with it.
  */
-export function checkinReadingFresh(atMs: number, nowMs: number, ttlMs: number): boolean {
+export function checkinReadingFresh(atMs: number, nowMs: number, ttlMs: number, region: WorkBuddyRegion): boolean {
   if (nowMs - atMs >= ttlMs) return false
-  return localDayKey(atMs) === localDayKey(nowMs)
+  return localDayKey(atMs, region) === localDayKey(nowMs, region)
 }
 
 /**

@@ -8,7 +8,7 @@
  * today, remember it locally and stop asking; only read when there is no record
  * yet (a fresh day, or an account the plugin has never observed). This module is
  * that memory. It is keyed by (kind, region), persisted under `$DSH_HOME`, and
- * bounded by the LOCAL day so a `true` read at 23:58 never answers for 00:08.
+ * bounded by the region's day so a `true` read at 23:58 never answers for 00:08.
  *
  * It deliberately does NOT distinguish "we did it" from "the user did it in the
  * official client": both are observed as `true` from upstream and both mean the
@@ -18,7 +18,7 @@
  * Reads/writes never throw — a corrupt or missing file means "nothing done
  * today", and the caller then performs the one read this module saves.
  *
- * No token, no account name in the file — only account ids and a local day key.
+ * No token, no account name in the file — only account ids and a day key.
  *
  * @module dsh-connect-workbuddy/daily-done-store
  */
@@ -70,12 +70,12 @@ async function load(kind: DailyDoneKind, region: WorkBuddyRegion): Promise<{ day
   const key = keyOf(kind, region)
   const hit = memory[key]
   if (hit !== undefined) return hit
-  let loaded: { day: string; ids: Set<string> } = { day: localDayKey(Date.now()), ids: new Set() }
+  const loaded = { day: localDayKey(Date.now(), region), ids: new Set<string>() }
   try {
     const raw = await readFile(filePath(kind, region), 'utf8')
     const parsed: unknown = JSON.parse(raw)
-    if (isDocument(parsed) && parsed.day === localDayKey(Date.now())) {
-      loaded = { day: parsed.day, ids: new Set(parsed.ids) }
+    if (isDocument(parsed) && parsed.day === loaded.day) {
+      loaded.ids = new Set(parsed.ids)
     }
   } catch { /* absent or corrupt — start empty */ }
   memory[key] = loaded
@@ -89,10 +89,11 @@ export async function isDoneToday(
   accountId: string,
 ): Promise<boolean> {
   const state = await load(kind, region)
-  if (state.day !== localDayKey(Date.now())) {
+  const today = localDayKey(Date.now(), region)
+  if (state.day !== today) {
     // Day rolled over in a long-lived process: reset in memory; the file is
     // rewritten on the next mark.
-    memory[keyOf(kind, region)] = { day: localDayKey(Date.now()), ids: new Set() }
+    memory[keyOf(kind, region)] = { day: today, ids: new Set() }
     return false
   }
   return state.ids.has(accountId)
@@ -106,7 +107,7 @@ export async function markDoneToday(
 ): Promise<void> {
   if (accountIds.length === 0) return
   const key = keyOf(kind, region)
-  const today = localDayKey(Date.now())
+  const today = localDayKey(Date.now(), region)
   const state = memory[key]?.day === today ? memory[key]! : { day: today, ids: new Set<string>() }
   for (const id of accountIds) state.ids.add(id)
   memory[key] = state
@@ -125,6 +126,6 @@ export async function doneTodayMap(
   region: WorkBuddyRegion,
 ): Promise<Readonly<Record<string, boolean>>> {
   const state = await load(kind, region)
-  if (state.day !== localDayKey(Date.now())) return {}
+  if (state.day !== localDayKey(Date.now(), region)) return {}
   return Object.fromEntries([...state.ids].map(id => [id, true]))
 }

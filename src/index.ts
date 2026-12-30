@@ -181,12 +181,12 @@ import {
 import { readPoolCredits, readPoolProbes, readPoolRotation, writePoolCredits, writePoolProbes, writePoolRotation, reconcilePoolCredits } from './account-pool-store.ts'
 import {
   autoCheckinRegions,
-  emptyAutoCheckinState,
   foldAttempt,
   isDue,
   localDayKey,
   nextDelayMs,
   pendingTargets,
+  stateForToday,
   todaySummary,
   AUTO_CHECKIN_IDLE_MS,
 } from './auto-checkin.ts'
@@ -4790,7 +4790,7 @@ export function apply(ctx: Context, config: Config): void {
         // next tick, which can be up to `AUTO_CHECKIN_IDLE_MS` after midnight —
         // reporting yesterday's progress as today's is how the card came to say
         // 「今日：N 个全部已签」 while every row read 未签到.
-        return todaySummary(state, Date.now())
+        return todaySummary(state, Date.now(), region)
       },
       /**
        * Today's growth-job progress (issue #286), from the runner's own in-memory
@@ -4813,7 +4813,7 @@ export function apply(ctx: Context, config: Config): void {
       growthDoneAccountIds: async (region, cap) => {
         const map: Record<string, boolean> = { ...await doneTodayMap(cap, region) }
         const state = growthState[growthKey(cap, region)] ?? await readGrowthState(cap, region)
-        if (state !== undefined && state.day === localDayKey(Date.now())) {
+        if (state !== undefined && state.day === localDayKey(Date.now(), region)) {
           for (const id of state.doneAccountIds) map[id] = true
         }
         return map
@@ -4828,9 +4828,7 @@ export function apply(ctx: Context, config: Config): void {
         const key = growthKey(cap, region)
         const nowMs = Date.now()
         const stored = growthState[key] ?? await readGrowthState(cap, region)
-        const state = stored === undefined || stored.day !== localDayKey(nowMs)
-          ? emptyAutoCheckinState(localDayKey(nowMs))
-          : stored
+        const state = stateForToday(stored, nowMs, region)
         const accounts = await poolMemberAccounts(region)
         const all: GrowthTarget[] = accounts.map(account => ({
           accountId: account.id,
@@ -6039,7 +6037,7 @@ export function apply(ctx: Context, config: Config): void {
    *
    * Even when the day is finished the timer re-arms at {@link AUTO_CHECKIN_IDLE_MS}.
    * A timer that stops after its first successful day cannot notice the next
-   * local midnight, so the feature would silently work exactly once — the
+   * Beijing midnight, so the feature would silently work exactly once — the
    * failure mode this whole design exists to avoid. The idle tick costs no
    * request: `isDue` answers "nothing pending" before any I/O.
    *
@@ -6075,14 +6073,8 @@ export function apply(ctx: Context, config: Config): void {
       // stop the next tick, and the settings object is live.
       if (!autoCheckinEnabled(region)) return
       const nowMs = Date.now()
-      const today = localDayKey(nowMs)
       const stored = autoCheckinState[region] ?? await readAutoCheckinState(region)
-      // A new local day resets everything. `day` is the only field that decides
-      // this, so a clock change (a laptop crossing a timezone) simply starts a
-      // fresh day rather than trusting a stale `doneAccountIds`.
-      const state = stored === undefined || stored.day !== today
-        ? emptyAutoCheckinState(today)
-        : stored
+      const state = stateForToday(stored, nowMs, region)
       autoCheckinState[region] = state
       const targets = pendingTargets(await poolTargets(region), state)
       if (!isDue(state, targets.length, nowMs)) {
@@ -6425,7 +6417,7 @@ export function apply(ctx: Context, config: Config): void {
   ): WorkBuddyWebGrowthToday | undefined {
     if (!growthEnabled(cap, region)) return undefined
     const state = growthState[growthKey(cap, region)]
-    return growthTodaySummary(state, localDayKey(Date.now()))
+    return growthTodaySummary(state, localDayKey(Date.now(), region))
   }
 
   /** Both growth capabilities apply to both regions — unlike check-in. */
@@ -6508,11 +6500,8 @@ export function apply(ctx: Context, config: Config): void {
     try {
       if (!growthEnabled(cap, region)) return
       const nowMs = Date.now()
-      const today = localDayKey(nowMs)
       const stored = growthState[key] ?? await readGrowthState(cap, region)
-      const state = stored === undefined || stored.day !== today
-        ? emptyAutoCheckinState(today)
-        : stored
+      const state = stateForToday(stored, nowMs, region)
       growthState[key] = state
       const all: GrowthTarget[] = (await poolMemberAccounts(region))
         .filter(account => isRenewableCredentialOwner(account.credentialOwner ?? 'desktop'))

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   AUTO_CHECKIN_BACKOFF_MS,
   AUTO_CHECKIN_TAIL_MS,
@@ -10,6 +10,7 @@ import {
   localDayKey,
   nextDelayMs,
   pendingTargets,
+  stateForToday,
   summarizeAutoCheckin,
   todaySummary,
 } from '../src/auto-checkin.ts'
@@ -34,22 +35,33 @@ function row(
 const DAY = '2026-11-02'
 
 describe('localDayKey', () => {
-  it('reads the LOCAL calendar day, not the UTC one', () => {
-    // The upstream resets its check-in at the user's local midnight — the card's
-    // own wording is 「今天」. A UTC key would put the boundary in the wrong place
-    // for every user not on UTC, and in this zone it would call 08:00 local a new
-    // day: the runner would try to claim a reward it had already claimed.
+  it('rolls CN over at Beijing midnight while global stays on the host day (#595)', () => {
+    // At 01:00 UTC even the UTC date has changed, but Los Angeles is still on the 29th.
+    vi.stubEnv('TZ', 'America/Los_Angeles')
+    try {
+      const midnight = Date.parse('2026-12-29T16:00:00Z')
+      const morning = Date.parse('2026-12-30T01:00:00Z')
+      expect(localDayKey(midnight - 1_000, 'cn')).toBe('2026-12-29')
+      expect(localDayKey(midnight, 'cn')).toBe('2026-12-30')
+      expect(localDayKey(morning, 'cn')).toBe('2026-12-30')
+      expect(localDayKey(morning, 'global')).toBe('2026-12-29')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('reads the host calendar day for global', () => {
     const lateEvening = new Date(2026, 10, 2, 23, 30, 0)
-    expect(localDayKey(lateEvening.getTime())).toBe(DAY)
+    expect(localDayKey(lateEvening.getTime(), 'global')).toBe(DAY)
     // 00:30 the next morning is a DIFFERENT day, and one minute earlier is not.
-    expect(localDayKey(new Date(2026, 10, 3, 0, 30, 0).getTime())).toBe('2026-11-03')
-    expect(localDayKey(new Date(2026, 10, 2, 0, 0, 0).getTime())).toBe(DAY)
+    expect(localDayKey(new Date(2026, 10, 3, 0, 30, 0).getTime(), 'global')).toBe('2026-11-03')
+    expect(localDayKey(new Date(2026, 10, 2, 0, 0, 0).getTime(), 'global')).toBe(DAY)
   })
 
   it('pads single-digit months and days', () => {
     // A key of `2026-1-5` and `2026-01-05` would be different strings for the same
     // day, and the reset comparison is string equality.
-    expect(localDayKey(new Date(2026, 0, 5, 12, 0, 0).getTime())).toBe('2026-01-05')
+    expect(localDayKey(new Date(2026, 0, 5, 12, 0, 0).getTime(), 'global')).toBe('2026-01-05')
   })
 })
 
@@ -158,8 +170,8 @@ describe('summarizeAutoCheckin', () => {
 })
 
 describe('todaySummary (issue #232)', () => {
-  const yesterday = new Date(2026, 10, 2, 23, 50, 0).getTime()
-  const justAfterMidnight = new Date(2026, 10, 3, 0, 8, 0).getTime()
+  const yesterday = Date.parse('2026-11-02T23:50:00+08:00')
+  const justAfterMidnight = Date.parse('2026-11-03T00:08:00+08:00')
 
   it('reports nothing when the state describes a different day', () => {
     // The reported symptom: at 00:08 the card announced 「今日：4 个全部已签」
@@ -168,45 +180,45 @@ describe('todaySummary (issue #232)', () => {
     // was reporting YESTERDAY as today. `undefined` is what the card renders as
     // "no status line", and it is the honest answer: nothing has run today.
     const state = { day: '2026-11-02', doneAccountIds: ['a', 'b'], scopeSize: 2, failures: 0 }
-    expect(todaySummary(state, justAfterMidnight)).toBeUndefined()
+    expect(todaySummary(state, justAfterMidnight, 'cn')).toBeUndefined()
   })
 
   it('reports the state on its own day, including late at night', () => {
     // The guard must not be so eager that a legitimate 23:50 reading is dropped:
-    // the boundary is the LOCAL day, not a fixed hour.
+    // it still belongs to the same Beijing day.
     const state = { day: '2026-11-02', doneAccountIds: ['a', 'b'], scopeSize: 2, failures: 0 }
-    expect(todaySummary(state, yesterday)).toMatchObject({ done: 2, total: 2, pending: 0 })
+    expect(todaySummary(state, yesterday, 'cn')).toMatchObject({ done: 2, total: 2, pending: 0 })
   })
 
   it('does not invent a denominator for a day no attempt measured', () => {
     // A zeroed summary would print 「今日：已签 0 / 0」, which reads as a finished
     // pool rather than as "today has not been attempted yet".
     const state = { day: '2026-11-02', doneAccountIds: ['a'], scopeSize: 1, failures: 0 }
-    expect(todaySummary(state, justAfterMidnight)).toBeUndefined()
+    expect(todaySummary(state, justAfterMidnight, 'cn')).toBeUndefined()
   })
 })
 
 describe('checkinReadingFresh (issue #232)', () => {
   const TTL = 10 * 60_000
-  const lateNight = new Date(2026, 10, 2, 23, 58, 0).getTime()
-  const justAfterMidnight = new Date(2026, 10, 3, 0, 2, 0).getTime()
+  const lateNight = Date.parse('2026-11-02T23:58:00+08:00')
+  const justAfterMidnight = Date.parse('2026-11-03T00:02:00+08:00')
 
   it('refuses a reading taken on the previous day, even inside the TTL', () => {
     // 4 minutes old and comfortably inside the 10-minute TTL, yet it answers
     // yesterday's question. Serving it is the per-account half of the #232 lie:
     // the column asserts a check-in that has not happened today.
     expect(justAfterMidnight - lateNight).toBeLessThan(TTL)
-    expect(checkinReadingFresh(lateNight, justAfterMidnight, TTL)).toBe(false)
+    expect(checkinReadingFresh(lateNight, justAfterMidnight, TTL, 'cn')).toBe(false)
   })
 
   it('serves a reading taken earlier the same day', () => {
-    expect(checkinReadingFresh(lateNight, lateNight + 60_000, TTL)).toBe(true)
+    expect(checkinReadingFresh(lateNight, lateNight + 60_000, TTL, 'cn')).toBe(true)
   })
 
   it('still expires on the TTL within one day', () => {
-    const morning = new Date(2026, 10, 2, 9, 0, 0).getTime()
-    expect(checkinReadingFresh(morning, morning + TTL, TTL)).toBe(false)
-    expect(checkinReadingFresh(morning, morning + TTL - 1, TTL)).toBe(true)
+    const morning = Date.parse('2026-11-02T09:00:00+08:00')
+    expect(checkinReadingFresh(morning, morning + TTL, TTL, 'cn')).toBe(false)
+    expect(checkinReadingFresh(morning, morning + TTL - 1, TTL, 'cn')).toBe(true)
   })
 })
 
@@ -223,9 +235,15 @@ describe('pendingTargets', () => {
     expect(pendingTargets(targets, state).map(target => target.accountId)).toEqual(['b', 'c', 'd'])
   })
 
-  it('returns everything on a fresh day', () => {
-    expect(pendingTargets(targets, emptyAutoCheckinState(DAY)).map(target => target.accountId))
-      .toEqual(['a', 'b', 'c', 'd'])
+  it('makes a completed CN pool due again at Beijing midnight (#595)', () => {
+    const midnight = Date.parse('2026-11-02T16:00:00Z')
+    const rows = targets.map(target => row(target.accountId, 'claimed'))
+    const stored = foldAttempt(emptyAutoCheckinState(DAY), rows, midnight - 1_000, targets.length)
+    expect(pendingTargets(targets, stateForToday(stored, midnight - 1, 'cn'))).toEqual([])
+    const state = stateForToday(stored, midnight, 'cn')
+    const pending = pendingTargets(targets, state)
+    expect(pending).toEqual(targets)
+    expect(isDue(state, pending.length, midnight)).toBe(true)
   })
 
   it('does not loop on an upstream-confirmed unsupported account', () => {
