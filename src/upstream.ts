@@ -6205,7 +6205,8 @@ export function selectCliModels(
  * disappeared from the picker and #587 / #564 users could not switch to it
  * without hand-editing `enabledModelIds`. Keeping only the CHEAPEST positive
  * tier alongside the free row adds at most one paid fallback per free group,
- * not all the stale variants #528 removed.
+ * not all the stale variants #528 removed. The CN roster carries the same
+ * free/paid pairs (issue #588), so CN uses this fold too.
  *
  * `keepIds` (issue #32 / #564) still wins: every explicitly enabled variant
  * in a name group survives in upstream order. Ties keep the first occurrence.
@@ -7026,7 +7027,17 @@ export class WorkBuddyUpstreamClient {
       const data = typeof envelope.data === 'object' && envelope.data !== null
         ? envelope.data as Record<string, unknown>
         : {}
-      const roster = withPromos(selectCliModels(data['models'], data['agents'], keepModelIds), data)
+      // CN publishes the same free/paid display-name variants as the global
+      // desktop document (issue #588): `hy4.1-flash-free` / `hy4.1-flash-paid`
+      // and similar pairs both appear in `agents[cli].models`, so the picker and
+      // card listed every variant. Fold them exactly like the global desktop
+      // roster does (issue #528): at most the free row plus the cheapest finite
+      // positive paid fallback per name, while `keepIds` preserves every
+      // explicitly enabled variant (issue #564).
+      const roster = dedupeByNameKeepingCheapest(
+        withPromos(selectCliModels(data['models'], data['agents'], keepModelIds), data),
+        keepModelIds,
+      )
       // Enterprise custom models live in a SEPARATE enterprise-scoped read:
       // neither `/v3/config` nor the personal `/v2` document publishes them
       // (issue #578). Merging here covers both CN paths, including the legacy
