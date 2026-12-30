@@ -127,18 +127,20 @@ describe('desktop global catalog mode', () => {
     }
   })
 
-  it('takes strict agents[cli].models, de-duplicates by name and overlays CLI prices', async () => {
+  it('takes strict agents[cli].models, de-duplicates to free + cheapest paid fallback, and overlays CLI prices', async () => {
     desktopThenCli()
     const read = await new WorkBuddyUpstreamClient(undefined, {}, { globalCatalogMode: 'desktop' }).fetchModels(CREDENTIAL)
     expect(read.models.map(m => m.id)).toEqual([
       'hy4.1-flash-free',
+      'hy4.1-flash-paid',
       'kimi-k3.2-flash-free',
+      'kimi-k3.2-flash-paid',
       'deepseek-v4.1-flash',
       'deepseek-v4.1-flash-sg',
     ])
     expect(read.models[0]?.creditMultiplier).toBe(0)
     // Price comes from the CLI document, preserving the settled multiplier.
-    expect(read.models[3]?.creditMultiplier).toBe(0.03)
+    expect(read.models[5]?.creditMultiplier).toBe(0.03)
     // Routers and legacy-only ids stay excluded.
     expect(read.models.map(m => m.id)).not.toContain('auto')
     expect(read.models.map(m => m.id)).not.toContain('fast-model')
@@ -151,14 +153,14 @@ describe('desktop global catalog mode', () => {
     expect(globalDesktopCatalogUA()).toBe('WorkBuddy/9.9.9 custom/9.9.9 CLI/9.9.9')
   })
 
-  it('keeps the paid variant as the sole representative when only it is enabled', async () => {
+  it('keeps only explicitly enabled variants in their group and cheapest paid fallback elsewhere', async () => {
     desktopThenCli()
     const read = await new WorkBuddyUpstreamClient(undefined, {}, { globalCatalogMode: 'desktop' })
       .fetchModels(CREDENTIAL, undefined, ['hy4.1-flash-paid'])
     expect(read.models.map(m => m.id)).toContain('hy4.1-flash-paid')
     expect(read.models.map(m => m.id)).not.toContain('hy4.1-flash-free')
     expect(read.models.map(m => m.id)).toContain('kimi-k3.2-flash-free')
-    expect(read.models.map(m => m.id)).not.toContain('kimi-k3.2-flash-paid')
+    expect(read.models.map(m => m.id)).toContain('kimi-k3.2-flash-paid')
   })
 
   it('keeps every explicitly enabled display-name variant (issue #564)', async () => {
@@ -325,13 +327,13 @@ describe('dedupeByNameKeepingCheapest', () => {
     expect(dedupeByNameKeepingCheapest([a, b, c]).map(m => m.id)).toEqual(['a', 'c'])
   })
 
-  it('keeps all enabled variants but still collapses the rest to the cheapest', () => {
+  it('keeps all enabled variants and the cheapest paid fallback for free groups', () => {
     const free = { id: 'free', name: 'Same', contextWindow: 1, maxTokens: 1, creditMultiplier: 0 }
     const paid = { id: 'paid', name: 'Same', contextWindow: 1, maxTokens: 1, creditMultiplier: 0.03 }
     const at = { id: 'at', name: 'Other', contextWindow: 1, maxTokens: 1, creditMultiplier: 0.1 }
     expect(dedupeByNameKeepingCheapest([free, paid, at], ['free', 'paid']).map(m => m.id))
       .toEqual(['free', 'paid', 'at'])
-    expect(dedupeByNameKeepingCheapest([free, paid, at]).map(m => m.id)).toEqual(['free', 'at'])
+    expect(dedupeByNameKeepingCheapest([free, paid, at]).map(m => m.id)).toEqual(['free', 'paid', 'at'])
     expect(dedupeByNameKeepingCheapest([free, paid, at], ['paid']).map(m => m.id)).toEqual(['paid', 'at'])
   })
 })

@@ -6195,26 +6195,20 @@ export function selectCliModels(
 }
 
 /**
- * De-duplicate a roster by display name, keeping the cheapest variant unless
- * the user explicitly enabled several variants of that name.
+ * De-duplicate a roster by display name, keeping the cheapest variant and its
+ * cheapest paid fallback when the cheapest is free (0x).
  *
- * The WorkBuddy AI 5.13.4 client does exactly this on `agents[cli].models`:
- * variants such as `hy4.1-flash-paid` / `hy4.1-flash-free` or
- * `kimi-k3.2-flash-paid` / `kimi-k3.2-flash` share a display name, and the
- * client shows one row with the lower `credits` multiplier (issue #528).
- * Keeping that default is intentional: it mirrors the desktop client and
- * avoids turning every free/paid pair into two picker rows for users who never
- * asked for both.
+ * The WorkBuddy AI 5.13.4 client itself collapses name variants to one row
+ * (issue #528), but that leaves no credit-backed fallback when the free quota
+ * is exhausted: `deepseek-v4.1-flash` (0.00x) and `deepseek-v4.1-flash-sg`
+ * (0.03x after the CLI price overlay) share a display name, so the paid row
+ * disappeared from the picker and #587 / #564 users could not switch to it
+ * without hand-editing `enabledModelIds`. Keeping only the CHEAPEST positive
+ * tier alongside the free row adds at most one paid fallback per free group,
+ * not all the stale variants #528 removed.
  *
- * `keepIds` (issue #32: never withdraw a model the user is running) is the
- * exception. Every explicitly enabled variant in a name group survives, in
- * upstream order; when none are enabled, the group still collapses to the
- * cheapest. Issue #564 is why this is not a single-winner contest: a user who
- * has both `hy4.1-flash-free` and `hy4.1-flash-paid` enabled loses the paid
- * row to the cheaper free twin, removing the credit-backed fallback exactly
- * when the free quota runs out. When only one variant is kept, it stays the
- * group's sole representative as before. Ties keep the first occurrence, so
- * the upstream's ordering is preserved for equal-price variants.
+ * `keepIds` (issue #32 / #564) still wins: every explicitly enabled variant
+ * in a name group survives in upstream order. Ties keep the first occurrence.
  */
 export function dedupeByNameKeepingCheapest(
   models: readonly WorkBuddyUpstreamModel[],
@@ -6236,13 +6230,23 @@ export function dedupeByNameKeepingCheapest(
     const group = groups.get(name)!
     const enabled = group.filter(model => kept.has(model.id))
     if (enabled.length > 0) return enabled
+    const priceOf = (model: WorkBuddyUpstreamModel): number => model.creditMultiplier ?? Number.POSITIVE_INFINITY
     let cheapest = group[0]!
     for (const model of group.slice(1)) {
-      const price = model.creditMultiplier ?? Number.POSITIVE_INFINITY
-      const cheapestPrice = cheapest.creditMultiplier ?? Number.POSITIVE_INFINITY
-      if (price < cheapestPrice) cheapest = model
+      if (priceOf(model) < priceOf(cheapest)) cheapest = model
     }
-    return [cheapest]
+    // A free (0x) row hides the credit-backed continuation when its quota runs
+    // out. Expose ONLY the cheapest paid variant in that case (e.g.
+    // deepseek-v4.1-flash-sg 0.03x), dropping higher-priced duplicates.
+    const paidFallback = priceOf(cheapest) === 0
+      ? group
+        .filter(model => priceOf(model) > 0)
+        .reduce<WorkBuddyUpstreamModel | undefined>(
+          (best, model) => best === undefined || priceOf(model) < priceOf(best) ? model : best,
+          undefined,
+        )
+      : undefined
+    return paidFallback === undefined ? [cheapest] : [cheapest, paidFallback]
   })
 }
 
