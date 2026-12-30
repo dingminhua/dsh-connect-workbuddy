@@ -752,8 +752,8 @@ export interface WorkBuddyPoolPreferences {
   /**
    * Expiring-soon window (days): one-off credits expiring and personal monthly
    * allowances resetting within this many days count as at-risk and are spent
-   * first in automatic pool ordering. `0`/absent reads as the default 3 (the
-   * former fixed 72 hours); capped at 365.
+   * first in automatic pool ordering. `0` disables it; absent defaults to 3
+   * (the former fixed 72 hours); capped at 365.
    */
   expiringSoonDays?: number
   /**
