@@ -13,6 +13,7 @@ export interface AccountSessionRegistry {
 }
 interface Preference { choice: string; served?: string; revision: string }
 interface Defaults { main: string; child: string; since: number }
+interface SessionHeaderRecord { createdAt: number }
 const REGIONS = ['cn', 'global'] as const
 const legacy: Defaults = { main: 'follow', child: 'follow', since: 0 }
 const follow: Preference = { choice: 'follow', revision: '' }
@@ -35,6 +36,7 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
     const key = session ? createHash('sha256').update(JSON.stringify([session.id, (session.header ?? session.meta)?.createdAt])).digest('hex') : 'defaults'
     return join(directory, `${region}-${key}.json`)
   }
+  const headerPathOf = (id: string) => join(directory, `session-${createHash('sha256').update(id).digest('hex')}.json`)
   async function update<T>(path: string, change: (old: T | undefined) => T | undefined) {
     await mkdir(directory, { recursive: true, mode: 0o700 })
     await withFileLock(path, async () => {
@@ -50,9 +52,42 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
   // The in-memory copy serves the current process immediately; the sidecar below
   // preserves the same fact for child inheritance after a restart.
   const serving = new WeakMap<AccountSession, Partial<Record<WorkBuddyRegion, string>>>()
+  // A headerless correlation cannot recompute the preference sidecar key: the
+  // key includes the Session header's createdAt. Remember that immutable header
+  // whenever the Host gives us a real Session, so a later id-only correlation
+  // can recover the exact same key instead of silently becoming `follow`.
+  const known = new Map<string, AccountSession>()
+  const remembered = new Map<string, number>()
+  async function remember(session: AccountSession): Promise<void> {
+    const header = session.header ?? session.meta
+    if (header === undefined || !Number.isFinite(header.createdAt)) return
+    known.set(session.id, { id: session.id, header: { ...header } })
+    if (remembered.get(session.id) === header.createdAt) return
+    remembered.set(session.id, header.createdAt)
+    try {
+      await update<SessionHeaderRecord>(headerPathOf(session.id), old =>
+        old?.createdAt === header.createdAt ? old : { createdAt: header.createdAt })
+    } catch {
+      // The in-memory copy still routes this live request. A later id-only
+      // correlation after restart cannot prove its header and will fail closed.
+    }
+  }
+  function cachedSession(id: string): AccountSession | undefined {
+    return known.get(id)
+  }
+  async function knownSession(id: string): Promise<AccountSession | undefined> {
+    const cached = cachedSession(id)
+    if (cached !== undefined) return cached
+    const record = await read<SessionHeaderRecord>(headerPathOf(id))
+    if (record === undefined || !Number.isFinite(record.createdAt)) return undefined
+    const session = { id, header: { createdAt: record.createdAt } }
+    known.set(id, session)
+    return session
+  }
   async function served(region: WorkBuddyRegion, id: string, account: string): Promise<void> {
     const session = lookup(id)
     if (!session) return
+    await remember(session)
     serving.set(session, { ...serving.get(session), [region]: account })
     // Explicit/auto preferences are confirmed with their revision guard by
     // `snapshot().confirm`. A following session has no request-owned route, so
@@ -66,9 +101,10 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
         : { ...row, served: account }
     })
   }
-  function created(session: AccountSession) {
+  async function created(session: AccountSession) {
     const header = session.header ?? session.meta
     if (!header) return
+    await remember(session)
     return Promise.all(REGIONS.map(region => {
       const task = (async () => {
         const config = await defaults(region)
@@ -89,6 +125,7 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
     })).then(() => {})
   }
   async function snapshot(region: WorkBuddyRegion, session: AccountSession) {
+    await remember(session)
     await active.get(activeKey(session, region))
     const file = pathOf(region, session)
     const pref = await read<Preference>(file) ?? follow
@@ -101,6 +138,7 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
   async function menu(region: WorkBuddyRegion, body: Record<string, unknown>, accounts: { id: string; label: string; available?: boolean }[], pool: boolean) {
     const session = typeof body.session === 'string' && body.session.length <= 512 ? lookup(body.session) : undefined
     if (body.session !== undefined && !session) return undefined
+    if (session !== undefined) await remember(session)
     const { field, value } = body
     if (field !== undefined) {
       if (typeof value !== 'string' || (value !== 'follow' && !(pool && value === 'auto') &&
@@ -117,7 +155,11 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
     const actual = served ?? (session ? serving.get(session)?.[region] : undefined)
     return { accounts, pool, choice, served: actual, ...await defaults(region) }
   }
-  return { created, snapshot, menu, served }
+  async function headerlessSnapshot(region: WorkBuddyRegion, id: string) {
+    const session = await knownSession(id)
+    return session === undefined ? undefined : await snapshot(region, session)
+  }
+  return { created, snapshot, menu, served, cachedSession, headerlessSnapshot }
 }
 
 /** `null` means a session route was requested but its session is no longer live. */
@@ -229,4 +271,22 @@ export function sessionAccountCandidates(
   if (choice === 'auto') return preferredOrder(eligible.filter(id => available.get(id)?.available === true), choice, served)
   if (available.get(choice)?.available !== true) throw new Error('No eligible WorkBuddy session account')
   return [choice]
+}
+
+/**
+ * Decide what a correlation carrying NO Host `header`/`meta` should do (#592).
+ *
+ * `undefined` means "no session route, use the global account"; `null` means
+ * "fail closed with 403 account_unavailable". A session with no Host context
+ * cannot safely resolve an explicit preference, but a `follow` (or unset)
+ * preference does not need session context at all — the global account is
+ * authoritative. Returning `null` for every headerless session made ordinary
+ * follow-the-global turns fail as "API 密钥无效" in DSH.
+ */
+export async function headerlessSessionRoute(
+  snapshot: () => Promise<{ choice: string } | undefined>,
+): Promise<undefined | null> {
+  const preference = await snapshot()
+  if (preference === undefined) return null
+  return preference.choice === 'follow' ? undefined : null
 }
