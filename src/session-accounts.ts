@@ -230,3 +230,20 @@ export function sessionAccountCandidates(
   if (available.get(choice)?.available !== true) throw new Error('No eligible WorkBuddy session account')
   return [choice]
 }
+
+/**
+ * Decide what a correlation carrying NO Host `header`/`meta` should do (#592).
+ *
+ * `undefined` means "no session route, use the global account"; `null` means
+ * "fail closed with 403 account_unavailable". A session with no Host context
+ * cannot safely resolve an explicit preference, but a `follow` (or unset)
+ * preference does not need session context at all — the global account is
+ * authoritative. Returning `null` for every headerless session made ordinary
+ * follow-the-global turns fail as "API 密钥无效" in DSH.
+ */
+export async function headerlessSessionRoute(
+  snapshot: () => Promise<{ choice: string }>,
+): Promise<undefined | null> {
+  const { choice } = await snapshot()
+  return choice === 'follow' ? undefined : null
+}
