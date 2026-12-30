@@ -20,7 +20,11 @@
  * @module dsh-connect-workbuddy/credit-timing
  */
 
-/** Shared window for one-off expiry notices and automatic pool priority. */
+/**
+ * Default window for one-off expiry notices and automatic pool priority (72
+ * hours). A region's `pool.expiringSoonDays` setting overrides it; pass the
+ * configured window explicitly rather than reading this constant.
+ */
 export const CREDIT_SOON_MS = 72 * 60 * 60 * 1000
 
 /** The package fields the monthly rule reads; both the host and the card carry them. */
@@ -73,6 +77,10 @@ export interface MonthlyAtRisk {
  * lost within 3 days" from a plan the ranking deliberately ignores. Passing the
  * flag in makes the disagreement unrepresentable instead of something every
  * future call site has to remember.
+ *
+ * `windowMs` is how far ahead a reset counts as at-risk. It defaults to the
+ * shared 72 hours; the ranking passes the configured `pool.expiringSoonDays`
+ * value so the ranking and the warning surfaces use the same window.
  */
 export function monthlyAtRiskOf(
   packages: readonly MonthlyResetPackage[] | undefined,
@@ -81,6 +89,7 @@ export function monthlyAtRiskOf(
   // monthly allowance that is lost if unused. The ranking already excludes
   // enterprise members; the warning path must apply the same rule (#346).
   enterprise = false,
+  windowMs = CREDIT_SOON_MS,
 ): MonthlyAtRisk {
   // Stated once, before the loop, so the reason is not implied by a filter
   // buried inside it.
@@ -93,7 +102,7 @@ export function monthlyAtRiskOf(
     const refreshAtMs = pack.refreshAtMs
     if (refreshAtMs === undefined || !Number.isFinite(refreshAtMs)) continue
     const untilReset = refreshAtMs - nowMs
-    if (!(untilReset > 0 && untilReset <= CREDIT_SOON_MS)) continue
+    if (!(untilReset > 0 && untilReset <= windowMs)) continue
     amount += pack.remain
     if (earliestMs === undefined || refreshAtMs < earliestMs) earliestMs = refreshAtMs
   }

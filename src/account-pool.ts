@@ -536,10 +536,11 @@ function recoversAtOf(
  *
  * 1. **Usability.** Only accounts that can be billed right now are candidates;
  *    they always outrank every excluded one.
- * 2. **Credits at risk first.** Points that lapse within 72 hours are worth
- *    exactly zero afterward. In automatic mode this includes personal monthly
- *    allowance left in the current cycle (issue #344): the points lapse at
- *    reset even though the package itself renews.
+ * 2. **Credits at risk first.** Points that lapse within the expiring-soon
+ *    window (72 hours by default; a region's `pool.expiringSoonDays` overrides
+ *    it) are worth exactly zero afterward. In automatic mode this includes
+ *    personal monthly allowance left in the current cycle (issue #344): the
+ *    points lapse at reset even though the package itself renews.
  * 3. **User's manual order.** A matching `orderAccountIds` entry pins the pool
  *    to manual mode. Its existing one-off expiry guard still outranks the
  *    user's order (issue #70); monthly resets do not change manual ranking.
@@ -636,6 +637,8 @@ export function rankPool(
   orderAccountIds?: readonly string[],
   incumbentAccountId?: string,
   creditFloor = 0,
+  /** Days ahead an expiry counts as at risk. 0 disables the preference. */
+  expiringSoonDays = 3,
 ): WorkBuddyPoolRanked[] {
   // The user's manual order, as a position lookup so missing ids (and accounts
   // never listed) map consistently to "sorted last". Position 0 is "first".
@@ -677,6 +680,7 @@ export function rankPool(
         member.credits?.packages,
         nowMs,
         member.account.enterprise === true,
+        expiringSoonDays * 86_400_000,
       )
       atRiskAmount += monthly.amount
       if (monthly.earliestMs !== undefined) {
@@ -856,8 +860,9 @@ export function pickAccount(
   orderAccountIds?: readonly string[],
   incumbentAccountId?: string,
   creditFloor = 0,
+  expiringSoonDays = 3,
 ): WorkBuddyPoolAccount | undefined {
-  return rankPool(members, nowMs, orderAccountIds, incumbentAccountId, creditFloor)
+  return rankPool(members, nowMs, orderAccountIds, incumbentAccountId, creditFloor, expiringSoonDays)
     .find(row => row.excludedBy === undefined)?.account
 }
 

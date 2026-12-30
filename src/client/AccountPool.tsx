@@ -114,6 +114,11 @@ export interface PoolPreferences {
    */
   creditFloor: number
   /**
+   * Expiring-soon window in days (default 3; 0 disables the at-risk preference).
+   * Draft field — takes effect on Save, like every other pool preference.
+   */
+  expiringSoonDays: number
+  /**
    * Manual priority order for member ids.
    *
    * Unlike membership, ORDER matters: the pool spends these in sequence, so a
@@ -694,6 +699,8 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     memberAccountIds: pool?.memberAccountIds ?? [],
     // #376: absent/older profile reads as 0 = safety line disabled.
     creditFloor: pool?.creditFloor ?? 0,
+    // Default 3 is the former fixed 72-hour window; an older host omits the field.
+    expiringSoonDays: pool?.expiringSoonDays ?? 3,
     // Defaults to empty (no manual ordering) when the host has never persisted
     // one: an empty order means "let the credit policy decide" — the same
     // semantics as an older profile that predates manual sorting.
@@ -745,6 +752,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
     // so re-checking the same accounts in a different order is not a change.
     || !sameIds(draft.memberAccountIds, saved.memberAccountIds)
     || draft.creditFloor !== saved.creditFloor
+    || draft.expiringSoonDays !== saved.expiringSoonDays
     // Order IS a change for the manual sort: swapping two priorities is editing
     // even though the set is untouched. `sameOrder` compares positionally; the
     // set-based `sameIds` must NOT be reused here (it would swallow a reorder).
@@ -3463,6 +3471,30 @@ function renderSettings(input: {
               // Negative / non-numeric → 0 (disabled). A floor is never negative.
               const next = Number.isFinite(parsed) && parsed > 0 ? parsed : 0
               onEdit(current => ({ ...current, creditFloor: next }))
+            },
+          }),
+        ),
+      ),
+      // Expiring-soon window in days: the same window decides which one-off
+      // packages count as expiring soon and which monthly resets count as at risk.
+      h('div', { className: 'dsm-workbuddy-pool-set' },
+        h('span', { className: 'dsm-workbuddy-pool-set-copy' },
+          h('b', null, t('row.poolExpiringWindowLabel')),
+          h('span', null, t('row.poolExpiringWindowHint')),
+        ),
+        h('span', { className: 'dsm-workbuddy-pool-set-ctl' },
+          h('input', {
+            className: 'dsm-workbuddy-pool-num',
+            type: 'number',
+            min: '0',
+            max: '365',
+            step: '1',
+            value: String(active.expiringSoonDays ?? 3),
+            disabled: !canEdit,
+            onChange: (event: { currentTarget: { value: string } }) => {
+              const parsed = Number.parseInt(event.currentTarget.value, 10)
+              const next = Number.isFinite(parsed) ? Math.max(0, Math.min(parsed, 365)) : 0
+              onEdit(current => ({ ...current, expiringSoonDays: next }))
             },
           }),
         ),

@@ -750,6 +750,13 @@ export interface WorkBuddyPoolPreferences {
    */
   creditFloor?: number
   /**
+   * Expiring-soon window (days): one-off credits expiring and personal monthly
+   * allowances resetting within this many days count as at-risk and are spent
+   * first in automatic pool ordering. `0`/absent reads as the default 3 (the
+   * former fixed 72 hours); capped at 365.
+   */
+  expiringSoonDays?: number
+  /**
    * The user's hand-ordered pool order, as a list of account ids.
    *
    * SEPARATE FROM MEMBERSHIP: this is purely a display/preference of what the
@@ -1182,6 +1189,12 @@ const poolConfig = z.object({
    * the line) lifts the exclusion on the next snapshot with no local bookkeeping.
    */
   creditFloor: z.number().min(0).default(0).description('Credit safety line: skip accounts whose last-read balance is below this value (0 disables). Applied at selection time only; never writes credential or probe state.'),
+  /**
+   * Expiring-soon window (days). `0` disables the at-risk preference; default
+   * `3` is the former fixed 72 hours. Capped at 365 so a hand-edited profile
+   * cannot widen the window into "everything is always at-risk".
+   */
+  expiringSoonDays: z.number().min(0).max(365).default(3).description('Expiring-soon window in days: one-off credits expiring and personal monthly allowances resetting within this window count as at-risk and are spent first in automatic pool ordering. 0 disables it (default 3 = 72 hours).'),
   /**
    * Whether the plugin claims the daily check-in by itself (opt-IN, default off).
    *
@@ -2138,6 +2151,8 @@ export function apply(ctx: Context, config: Config): void {
         // 每账号覆盖值（设置里齿轮保存的那些）。请求路径按 uid 查，读盘有 5 秒
         // 缓存；保存会立刻失效那次缓存，所以改完下一条请求就生效。
         deviceProfiles,
+        // 临期窗口（天）→ 毫秒：每次读余额现取当前配置，改设置后下一次额度读取即生效。
+        expiringSoonWindowMsOf: region => (poolPreferencesOf(current(), region).expiringSoonDays ?? 3) * 86_400_000,
         // 国际版目录策略（issue #528）：默认 desktop，legacy 供回退。
         globalCatalogMode: unwrapVolatile(config.globalCatalogMode) === 'legacy' ? 'legacy' : 'desktop',
         // 真实值档的 token 源。档位由 `deviceProfiles.mode()` 决定：真实值档只
@@ -2496,7 +2511,7 @@ export function apply(ctx: Context, config: Config): void {
           }
           const { members, retryAt } = await chatCandidates(region, modelId)
           if (retryAt !== undefined) return retryAt
-          const rows = rankPool(members, Date.now(), prefs.orderAccountIds, store.rotatedAccount(), prefs.creditFloor)
+          const rows = rankPool(members, Date.now(), prefs.orderAccountIds, store.rotatedAccount(), prefs.creditFloor, prefs.expiringSoonDays ?? 3)
           candidates = sessionAccountCandidates(choice, rows
             .filter(row => !row.excludedBy)
             .map(row => row.account.id), served, availability)
@@ -5219,7 +5234,7 @@ export function apply(ctx: Context, config: Config): void {
     // `tried` and skipped below. Passing it would protect an account this
     // request has just abandoned.
     const prefs = poolPreferencesOf(current(), region)
-    for (const row of rankPool((await chatCandidates(region, modelId)).members, Date.now(), prefs.orderAccountIds, undefined, prefs.creditFloor)) {
+    for (const row of rankPool((await chatCandidates(region, modelId)).members, Date.now(), prefs.orderAccountIds, undefined, prefs.creditFloor, prefs.expiringSoonDays ?? 3)) {
       // `excludedBy` carries the reason a measurement rules an account out.
       // Skipping on it is what makes "try until none is usable" mean usable
       // rather than merely "not yet tried": re-hitting an account the upstream
@@ -5736,6 +5751,7 @@ export function apply(ctx: Context, config: Config): void {
       prefs.orderAccountIds,
       incumbent,
       prefs.creditFloor,
+      prefs.expiringSoonDays ?? 3,
     ).find(row => row.excludedBy === undefined)
     return {
       ...winner === undefined ? {} : { accountId: winner.account.id },
@@ -5906,6 +5922,8 @@ export function apply(ctx: Context, config: Config): void {
       orderAccountIds: pool?.orderAccountIds ?? [],
       // #376: 0 (or absent on an older profile) disables the safety line.
       creditFloor: pool?.creditFloor ?? 0,
+      // 缺省/非法值回落到旧的固定 3 天；上限 365，防止手改配置把窗口无限放宽。
+      expiringSoonDays: typeof pool?.expiringSoonDays === 'number' && Number.isFinite(pool.expiringSoonDays) && pool.expiringSoonDays >= 0 ? Math.min(pool.expiringSoonDays, 365) : 3,
       // `=== true`, not `?? false`: an older profile has no key at all, and an
       // absent answer must read as OFF — this switch authorises a real WRITE.
       autoCheckin: pool?.autoCheckin === true,
