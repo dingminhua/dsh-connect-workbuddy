@@ -2480,12 +2480,12 @@ export function apply(ctx: Context, config: Config): void {
       onSessionServed: (id, account) => bindings.served(region, id, account),
       sessionRoute: async (session, modelId, signal) => {
         // A correlation created without Host context carries only the id.
-        // If its saved preference is "follow" (or unset), the global account is
-        // authoritative and there is nothing to route — fall back instead of
-        // failing the turn with 403 account_unavailable (#592). An explicit
-        // session preference still fails closed rather than guessing.
+        // Recover the immutable Session header remembered from an earlier Host
+        // observation before reading the preference. Without it the sidecar key
+        // cannot be recomputed, and defaulting to follow could bypass an
+        // explicit binding. Unknown headers therefore still fail closed.
         if (session.header === undefined && session.meta === undefined) {
-          const fallback = await headerlessSessionRoute(() => bindings.snapshot(region, session))
+          const fallback = await headerlessSessionRoute(() => bindings.headerlessSnapshot(region, session.id))
           if (fallback === undefined) {
             ctx.logger.warn(`dsh-connect-workbuddy: session ${session.id} has no header/meta and follows the global account; falling back`)
             return undefined
