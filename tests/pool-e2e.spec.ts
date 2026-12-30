@@ -17,6 +17,7 @@ import { Readable } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as WorkBuddy from '../src/index.ts'
+import { dayKeyFor } from '../src/day-boundary.ts'
 import { WORKBUDDY_POOL_PATH, WORKBUDDY_USAGE_PATH } from '../src/status-paths.ts'
 import { WorkBuddyUpstreamClient } from '../src/upstream.ts'
 import { readPoolProbes, writePoolProbes } from '../src/account-pool-store.ts'
@@ -1511,11 +1512,12 @@ describe('the automatic check-in status line does not survive midnight (#232)', 
       const today = await call(WORKBUDDY_USAGE_PATH, { url: `${WORKBUDDY_USAGE_PATH}?region=cn` })
       expect((today.body['pool'] as { autoCheckinToday?: unknown }).autoCheckinToday).toBeDefined()
 
-      // Now stand at 00:08 the next morning, with the idle timer still pending —
-      // i.e. exactly the reported situation. Only the clock moves.
-      const tomorrow = new Date()
-      tomorrow.setDate(tomorrow.getDate() + 1)
-      tomorrow.setHours(0, 8, 0, 0)
+      // Now stand at 00:08 the next morning in the CN day's zone (Asia/Shanghai),
+      // with the idle timer still pending — i.e. exactly the reported situation.
+      // Only the clock moves. Computing it from the region helper keeps this
+      // true on hosts outside UTC, where a local "tomorrow" can be the same CN day.
+      const [year, month, day] = dayKeyFor('cn', Date.now()).split('-').map(Number) as [number, number, number]
+      const tomorrow = new Date(Date.UTC(year, month - 1, day + 1) - 8 * 60 * 60 * 1000 + 8 * 60 * 1000)
       vi.useFakeTimers({ toFake: ['Date'] })
       vi.setSystemTime(tomorrow)
       try {
