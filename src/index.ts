@@ -219,7 +219,7 @@ import { RequestUsageClaims, addSettledTurnCredit, lookupRequestUsageCredit, req
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
-import { accountSessionForRequest, sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession, type AccountSessionRegistry } from './session-accounts.ts'
+import { accountSessionForRequest, headerlessSessionRoute, sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession, type AccountSessionRegistry } from './session-accounts.ts'
 import { accountSession } from './turn-credit-capture.ts'
 import { sessionAccountAvailability } from './session-account-availability.ts'
 import { assertTrustedAuthority } from './loopback.ts'
@@ -2464,9 +2464,19 @@ export function apply(ctx: Context, config: Config): void {
       cascadeRetryAt: async modelId => (await chatCandidates(region, modelId)).retryAt,
       onSessionServed: (id, account) => bindings.served(region, id, account),
       sessionRoute: async (session, modelId, signal) => {
-        // A correlation created without the Host request context carries only
-        // the id. Fail closed rather than reading a fabricated sidecar key.
-        if (session.header === undefined && session.meta === undefined) return null
+        // A correlation created without Host context carries only the id.
+        // If its saved preference is "follow" (or unset), the global account is
+        // authoritative and there is nothing to route — fall back instead of
+        // failing the turn with 403 account_unavailable (#592). An explicit
+        // session preference still fails closed rather than guessing.
+        if (session.header === undefined && session.meta === undefined) {
+          const fallback = await headerlessSessionRoute(() => bindings.snapshot(region, session))
+          if (fallback === undefined) {
+            ctx.logger.warn(`dsh-connect-workbuddy: session ${session.id} has no header/meta and follows the global account; falling back`)
+            return undefined
+          }
+          return null
+        }
         const { choice, served, confirm } = await bindings.snapshot(region, session)
         if (choice === 'follow') return undefined
         const prefs = poolPreferencesOf(current(), region)
@@ -6985,10 +6995,15 @@ export function apply(ctx: Context, config: Config): void {
             shim: stacks[region].shim,
             store: stacks[region].store,
             catalog: stacks[region].catalog,
-            resolveSession: id => accountSessionForRequest(id, {
-              sessions: hostService<AccountSessionRegistry>('sessions'),
-              agents: hostService<AccountSessionRegistry>('agents'),
-            }),
+            resolveSession: id => {
+              const sessions = hostService<AccountSessionRegistry>('sessions')
+              const agents = hostService<AccountSessionRegistry>('agents')
+              const found = accountSessionForRequest(id, { sessions, agents })
+              if (found === undefined) {
+                ctx.logger.warn(`dsh-connect-workbuddy: session lookup failed for ${id}; sessions=${sessions === undefined ? 'unavailable' : 'available'}, agents=${agents === undefined ? 'unavailable' : 'available'}`)
+              }
+              return found
+            },
             provider: WORKBUDDY_PROVIDERS[region],
             displayName: WORKBUDDY_PROVIDER_DISPLAY_NAMES[region],
             // #387: read live so a saved budget takes effect on the next
