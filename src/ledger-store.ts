@@ -328,6 +328,34 @@ export async function readLedger(region: WorkBuddyRegion, accountId: string): Pr
 }
 
 /**
+ * Read every account's ledger for one region (oldest first per account).
+ *
+ * Only the strict `.workbuddy-ledger.<region>.<24-hex>.json` naming pattern is
+ * read; other regions, the `unknown` bucket, malformed names and unrelated files
+ * are skipped. Pure read, never throws; an account with no readable days is
+ * omitted. This is what the statistics panel's "all accounts" scope aggregates.
+ */
+export async function readRegionLedgers(region: WorkBuddyRegion): Promise<readonly (readonly LedgerDay[])[]> {
+  const prefix = `${LEDGER_PREFIX}.${region}.`
+  const suffix = '.json'
+  let names: string[]
+  try {
+    names = await readdir(resolveDshHome())
+  } catch {
+    return []
+  }
+  const out: (readonly LedgerDay[])[] = []
+  for (const name of names.sort()) {
+    if (!name.startsWith(prefix) || !name.endsWith(suffix)) continue
+    const accountId = name.slice(prefix.length, name.length - suffix.length)
+    if (!isVaultAccountId(accountId)) continue
+    const days = await readLedger(region, accountId)
+    if (days.length > 0) out.push(days)
+  }
+  return out
+}
+
+/**
  * Merge ONE day's snapshot into one account's ledger, replacing the same day if
  * present but ONLY when the incoming sample is newer. Never throws.
  *

@@ -63,7 +63,7 @@ import type { WorkBuddyCreditPosition } from './status-paths.ts'
 import { toWebCatalogDegradation } from './status-paths.ts'
 import type { RosterSeenReadout } from './roster-seen-store.ts'
 import type { WorkBuddyRegion } from './upstream.ts'
-import { buildRows, summarize } from './ledger-stats.ts'
+import { aggregateLedgers, buildRows, summarize } from './ledger-stats.ts'
 import { localDay } from './ledger-store.ts'
 import {
   oauthActionOf,
@@ -91,6 +91,8 @@ import {
   SESSION_ACCOUNT_BALANCE_PATH,
   ACCOUNT_ALIAS_PATH,
   WORKBUDDY_LEDGER_PATH,
+  WORKBUDDY_LEDGER_SCOPE_ALL,
+  WORKBUDDY_LEDGER_SCOPE_PARAM,
   WORKBUDDY_POLL_INTERVALS_MS,
   WORKBUDDY_DEFAULT_POLL_INTERVAL_MS,
 } from './status-paths.ts'
@@ -145,6 +147,17 @@ export type { WorkBuddyWebUsage }
 function ledgerAnswerOf(days: readonly WorkBuddyLedgerDay[]): WorkBuddyLedgerAnswer {
   const rows = buildRows(days)
   return { days, rows, summary: summarize(rows) }
+}
+
+/**
+ * Build the aggregate answer for the statistics tab's "all accounts" scope.
+ * `days` is left empty on purpose: the per-day and expiry data live in `rows`
+ * and `expiries`; there is no synthetic merged snapshot to mistake for one
+ * account's raw day record.
+ */
+function aggregateLedgerAnswerOf(ledgers: readonly (readonly WorkBuddyLedgerDay[])[]): WorkBuddyLedgerAnswer {
+  const { rows, summary, expiries } = aggregateLedgers(ledgers)
+  return { days: [], rows, summary, expiries }
 }
 
 /**
@@ -679,6 +692,12 @@ export interface WorkBuddyStatusRouteOptions {
    * days in a separate file, so switching accounts cannot mix their balances.
    */
   readLedger?(region: WorkBuddyRegion, accountId: string): Promise<readonly WorkBuddyLedgerDay[]>
+  /**
+   * Every local account ledger of one region, for the statistics tab's
+   * aggregate ("all accounts") scope. Optional: a Host without ledger support
+   * answers with an empty aggregate. Pure read, no upstream call.
+   */
+  readRegionLedgers?(region: WorkBuddyRegion): Promise<readonly (readonly WorkBuddyLedgerDay[])[]>
   /** `snapshot` is the day-derived ledger row, built from figures already fetched. */
   recordLedger?(region: WorkBuddyRegion, accountId: string, snapshot: WorkBuddyLedgerDay): Promise<void>
   /**
@@ -2653,13 +2672,26 @@ export function registerWorkBuddyStatusRoute(ctx: Context, deps: WorkBuddyStatus
     endpointRegion({ path: WORKBUDDY_LEDGER_PATH, method: 'GET' }, async (req, res, region) => {
       // Read-only by construction: unlike `currentAccountId()` this route never
       // applies pool selection (which fetches credits and writes pool snapshots)
-      // and never scans or syncs the vault. The usage document carries back the
-      // hashed id of the account whose credits it just filed; the panel sends
-      // that id on this GET. We only FORMAT-CHECK it (which also blocks path
-      // traversal) and read that one account's file. A missing/invalid id or a
-      // Host without ledger support degrades to an empty document — the same
-      // "no snapshots yet" the statistics tab already shows on an older build.
-      const requested = poolAccountIdOf(req.url ?? '')
+      // and never scans or syncs the vault. Two scopes are served from the same
+      // local ledger files:
+      //   - `scope=all` aggregates every account ledger of this region (pure
+      //     readdir + parse; still no upstream request and no write);
+      //   - otherwise the usage document's stamped hashed id selects ONE
+      //     account's ledger. The id is only FORMAT-CHECKED (also blocks path
+      //     traversal).
+      // A missing/invalid id or a Host without ledger support degrades to an
+      // empty document — the same "no snapshots yet" older builds already show.
+      const url = req.url ?? ''
+      const queryAt = url.indexOf('?')
+      const scope = queryAt === -1 ? null : new URLSearchParams(url.slice(queryAt + 1)).get(WORKBUDDY_LEDGER_SCOPE_PARAM)
+      if (scope === WORKBUDDY_LEDGER_SCOPE_ALL) {
+        const ledgers = deps.readRegionLedgers === undefined
+          ? []
+          : await deps.readRegionLedgers(region)
+        json(res, 200, aggregateLedgerAnswerOf(ledgers))
+        return
+      }
+      const requested = poolAccountIdOf(url)
       const accountId = isVaultAccountId(requested) ? requested : undefined
       const days = deps.readLedger === undefined || accountId === undefined
         ? []

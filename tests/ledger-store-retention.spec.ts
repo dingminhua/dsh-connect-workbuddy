@@ -21,6 +21,7 @@ import {
   pruneLedgerDays,
   pruneLedgerFiles,
   readLedger,
+  readRegionLedgers,
   retentionCutoffDay,
   writeLedgerDay,
 } from '../src/ledger-store.ts'
@@ -265,3 +266,17 @@ describe('normalized expiry cap', () => {
 })
 
 const FUTURE_TEST = 4_000_000_000_000
+
+describe('readRegionLedgers', () => {
+  it('reads every account ledger of the region and skips other regions, malformed/unknown ids and unrelated files', async () => {
+    await writeLedgerDay('cn', ACCOUNT, dayOf('2026-12-29'))
+    await writeLedgerDay('cn', OTHER, dayOf('2026-12-30'))
+    await writeLedgerDay('global', ACCOUNT, dayOf('2026-12-29'))
+    await writeFile(join(home, `.workbuddy-ledger.cn.${'c'.repeat(24)}.json`), JSON.stringify({ version: 1, days: [] }), 'utf8')
+    await writeFile(join(home, '.workbuddy-ledger.cn.unknown.json'), JSON.stringify({ version: 1, days: [dayOf('2026-12-29')] }), 'utf8')
+    await writeFile(join(home, 'unrelated.json'), JSON.stringify({ version: 1, days: [dayOf('2026-12-29')] }), 'utf8')
+    const ledgers = await readRegionLedgers('cn')
+    expect(ledgers).toHaveLength(2)
+    expect(ledgers.map(days => days[0]!.day)).toEqual(['2026-12-29', '2026-12-30'])
+  })
+})

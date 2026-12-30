@@ -29,6 +29,8 @@ import type { WorkBuddyRegion } from '../upstream.ts'
 import {
   WORKBUDDY_POOL_ACCOUNT_PARAM,
   WORKBUDDY_LEDGER_PATH,
+  WORKBUDDY_LEDGER_SCOPE_ALL,
+  WORKBUDDY_LEDGER_SCOPE_PARAM,
 } from '../status-paths.ts'
 import type { WorkBuddyLedgerAnswer } from '../status-paths.ts'
 import { withWorkBuddyRegion } from '../status-paths.ts'
@@ -97,6 +99,8 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
   const disabled = props.disabled === true
   /** `undefined` = 还没取回任何数据，和「取回的空账本」严格区分。 */
   const [answer, setAnswer] = useState<WorkBuddyLedgerAnswer | undefined>(undefined)
+  /** `all` aggregates every local account ledger in the region; `current` is the stamped account only. */
+  const [scope, setScope] = useState<'all' | 'current'>('all')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | undefined>(undefined)
   /** 每次发起读取都递增；只有最新一次的结果可以落地。 */
@@ -111,9 +115,11 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
       // Host can answer with a pure `readLedger`. Without it (older Host) the
       // route degrades to an empty document; encoding keeps the query well-formed.
       const base = withWorkBuddyRegion(WORKBUDDY_LEDGER_PATH, region)
-      const url = accountId === undefined
-        ? base
-        : `${base}&${WORKBUDDY_POOL_ACCOUNT_PARAM}=${encodeURIComponent(accountId)}`
+      const url = scope === 'all'
+        ? `${base}&${WORKBUDDY_LEDGER_SCOPE_PARAM}=${WORKBUDDY_LEDGER_SCOPE_ALL}`
+        : accountId === undefined
+          ? base
+          : `${base}&${WORKBUDDY_POOL_ACCOUNT_PARAM}=${encodeURIComponent(accountId)}`
       const response = await fetcher(resolveRequestUrl(url), { signal })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const data: WorkBuddyLedgerAnswer = await response.json() as WorkBuddyLedgerAnswer
@@ -126,7 +132,7 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
     } finally {
       if (mine === generation.current) setLoading(false)
     }
-  }, [fetcher, region, accountId])
+  }, [fetcher, region, accountId, scope])
 
   useEffect(() => {
     if (disabled) {
@@ -164,6 +170,11 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
         .dsm-workbuddy-ledger-refresh:hover:not(:disabled){color:var(--dsw-alias-label-primary,#e6e6e6);border-color:var(--dsw-alias-label-dimmed,#777)}
         .dsm-workbuddy-ledger-refresh:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
         .dsm-workbuddy-ledger-refresh:disabled{cursor:not-allowed;opacity:.6}
+        .dsm-workbuddy-ledger-scopes{display:inline-flex;border:1px solid var(--dsw-alias-border-l2,#3a3d45);border-radius:8px;padding:2px;gap:2px;background:var(--dsw-alias-bg-layer-2,#232529)}
+        .dsm-workbuddy-ledger-scope{appearance:none;cursor:pointer;border:0;border-radius:6px;padding:2px 8px;font:inherit;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0);background:transparent}
+        .dsm-workbuddy-ledger-scope[aria-pressed="true"]{color:var(--dsw-alias-label-primary,#e6e6e6);background:var(--dsw-alias-bg-layer-3,#2a2c33);font-weight:600}
+        .dsm-workbuddy-ledger-scope:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
+        .dsm-workbuddy-ledger-scope:disabled{cursor:not-allowed;opacity:.6}
         .dsm-workbuddy-ledger-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:1px;border:1px solid var(--dsw-alias-border-l2,#36373b);border-radius:10px;overflow:hidden;background:var(--dsw-alias-border-l1,rgba(127,127,127,.24))}
         .dsm-workbuddy-ledger-summary-cell{display:flex;flex-direction:column;gap:2px;padding:10px 12px;background:var(--dsw-alias-bg-layer-2,#232529)}
         .dsm-workbuddy-ledger-summary-label{color:var(--dsw-alias-label-tertiary,#999);font-size:11px;line-height:16px}
@@ -186,6 +197,31 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
       `}</style>
       <div className="dsm-workbuddy-ledger-head">
         <h3 className="dsm-workbuddy-ledger-title">{t('row.ledgerTitle')}</h3>
+        <div
+          className="dsm-workbuddy-ledger-scopes"
+          role="group"
+          aria-label={t('row.ledgerScopeLabel')}
+          title={t('row.ledgerScopeHint')}
+        >
+          <button
+            type="button"
+            className="dsm-workbuddy-ledger-scope"
+            aria-pressed={scope === 'all'}
+            disabled={disabled}
+            onClick={() => { setScope('all') }}
+          >
+            {t('row.ledgerScopeAll')}
+          </button>
+          <button
+            type="button"
+            className="dsm-workbuddy-ledger-scope"
+            aria-pressed={scope === 'current'}
+            disabled={disabled || accountId === undefined}
+            onClick={() => { setScope('current') }}
+          >
+            {t('row.ledgerScopeCurrent')}
+          </button>
+        </div>
         <button
           type="button"
           className="dsm-workbuddy-ledger-refresh"
@@ -213,10 +249,11 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
                 <SummaryCell label={t('row.ledgerDays')} value={formatAmount(answer.summary.days)} />
               </div>
               {(() => {
-                // 临期明细来自最新一天的快照（账本每天只留一条）。上游已按过期时间
-                // 升序给好，这里直接用；没有临期包时给一句明确的话，而不是空白。
+                // 临期明细：当前账号来自最新一天的快照（账本每天只留一条）；全部账号
+                // 的汇总回答把各账号最新快照的到期条目合并进 `answer.expiries`。
+                // 上游按过期时间升序给好，这里直接用；没有临期包时给一句明确的话，而不是空白。
                 const latest = answer.days[answer.days.length - 1]
-                const expiries = latest?.expiries ?? []
+                const expiries = answer.expiries ?? latest?.expiries ?? []
                 return (
                   <div className="dsm-workbuddy-ledger-expiries">
                     <div className="dsm-workbuddy-ledger-expiries-title">{t('row.ledgerExpiryTitle')}</div>

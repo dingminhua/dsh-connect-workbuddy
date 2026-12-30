@@ -8,7 +8,7 @@
  *   - 导入按本地日去重，较旧的行不能覆盖插件自己采的较新样本。
  */
 import { describe, expect, it } from 'vitest'
-import { buildRows, earnedOn, expiredOn, mergeDays, refreshOn, spentOn, summarize } from '../src/ledger-stats.ts'
+import { aggregateLedgers, buildRows, earnedOn, expiredOn, mergeDays, refreshOn, spentOn, summarize } from '../src/ledger-stats.ts'
 import type { LedgerDay } from '../src/ledger-store.ts'
 import { roundCredits, normalized } from '../src/ledger-store.ts'
 
@@ -442,5 +442,46 @@ describe('expiries', () => {
     expect(roundCredits(1436.28000015)).toBe(1436.28)
     expect(roundCredits(100)).toBe(100)
     expect(roundCredits(Number.NaN)).toBe(0)
+  })
+})
+
+describe('aggregateLedgers (all accounts)', () => {
+  it('sums flows per account and carries each balance forward across days without a snapshot', () => {
+    const a = [
+      day({ day: '2026-12-29', total: 100, expiries: [{ remain: 100, expiresAtMs: FUTURE, size: 100 }] }),
+      day({ day: '2026-12-30', total: 90, expiries: [{ remain: 90, expiresAtMs: FUTURE, size: 100 }] }),
+    ]
+    const b = [
+      day({ day: '2026-12-28', total: 200 }),
+      day({ day: '2026-12-30', total: 250 }),
+    ]
+    const agg = aggregateLedgers([a, b])
+    expect(agg.rows.map(row => row.day)).toEqual(['2026-12-28', '2026-12-29', '2026-12-30'])
+    expect(agg.rows[0]).toMatchObject({ day: '2026-12-28', total: 200, delta: 0 })
+    // 12-29: A's first snapshot starts A's history; B's balance is carried forward.
+    expect(agg.rows[1]).toMatchObject({ day: '2026-12-29', total: 300, delta: 0, earned: 0, spent: 0, expired: 0 })
+    // 12-30: A spent 10, B's balance rose 50 (no expiries → earned 0, spent 0, delta +50).
+    expect(agg.rows[2]).toMatchObject({ day: '2026-12-30', total: 340, delta: 40, spent: 10 })
+    expect(agg.summary).toMatchObject({
+      days: 3, earnedTotal: 0, spentTotal: 10, expiredTotal: 0,
+      latestTotal: 340, maxDailySpend: 10, firstDay: '2026-12-28', lastDay: '2026-12-30',
+    })
+  })
+
+  it('merges the expiry list from every account’s latest snapshot, sorted by expiry time', () => {
+    const a = [day({ day: '2026-12-30', total: 50, expiries: [{ remain: 50, expiresAtMs: FUTURE + 2000 }] })]
+    const b = [day({ day: '2026-12-29', total: 70, expiries: [{ remain: 70, expiresAtMs: FUTURE + 1000 }] })]
+    const agg = aggregateLedgers([a, b])
+    expect(agg.expiries.map(e => e.remain)).toEqual([70, 50])
+    expect(agg.expiries.map(e => e.expiresAtMs)).toEqual([FUTURE + 1000, FUTURE + 2000])
+  })
+
+  it('returns zeroed stats when there are no account ledgers', () => {
+    const agg = aggregateLedgers([])
+    expect(agg.rows).toEqual([])
+    expect(agg.expiries).toEqual([])
+    expect(agg.summary).toEqual({
+      days: 0, earnedTotal: 0, spentTotal: 0, expiredTotal: 0, latestTotal: 0, maxDailySpend: 0,
+    })
   })
 })

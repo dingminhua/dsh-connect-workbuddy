@@ -347,6 +347,67 @@ export function summarize(rows: readonly LedgerStatRow[]): LedgerSummary {
   }
 }
 
+/** Combined statistics of every account ledger in one region. */
+export interface AggregatedLedgerStats {
+  rows: LedgerStatRow[]
+  summary: LedgerSummary
+  /** Latest one-off expiry entries merged from every account's latest snapshot. */
+  expiries: LedgerExpiry[]
+}
+
+/**
+ * Aggregate several accounts' ledgers into one statistics view.
+ *
+ * Every account is reduced through {@link buildRows} FIRST, so each flow is
+ * computed against THAT account's own previous snapshot: balances of two
+ * accounts are never put in one equation (an account switch would otherwise
+ * look like consumption). Merged rows then add the per-account daily flows and
+ * carry each account's last known balance forward into days where that account
+ * has no snapshot. A first snapshot contributes its starting balance but not
+ * income — the same rule single-account `buildRows` uses.
+ */
+export function aggregateLedgers(ledgers: readonly (readonly LedgerDay[])[]): AggregatedLedgerStats {
+  const accounts = ledgers
+    .map(days => [...days].sort((a, b) => a.day.localeCompare(b.day)))
+    .filter(days => days.length > 0)
+  if (accounts.length === 0) return { rows: [], summary: summarize([]), expiries: [] }
+
+  const rowsByAccount = accounts.map(days => new Map(buildRows(days).map(row => [row.day, row])))
+  const days = [...new Set(rowsByAccount.flatMap(rows => [...rows.keys()]))].sort((a, b) => a.localeCompare(b))
+  const carried = accounts.map(() => undefined as number | undefined)
+  const rows: LedgerStatRow[] = []
+  for (const day of days) {
+    let earned = 0
+    let spent = 0
+    let expired = 0
+    let delta = 0
+    let refresh = 0
+    rowsByAccount.forEach((accountRows, index) => {
+      const row = accountRows.get(day)
+      if (row === undefined) return
+      earned += row.earned
+      spent += row.spent
+      expired += row.expired
+      delta += row.delta
+      refresh += row.refresh ?? 0
+      carried[index] = row.total
+    })
+    rows.push({
+      day,
+      total: round2(carried.reduce<number>((total, value) => total + (value ?? 0), 0)),
+      earned: round2(earned),
+      spent: round2(spent),
+      expired: round2(expired),
+      delta: round2(delta),
+      ...refresh === 0 ? {} : { refresh: round2(refresh) },
+    })
+  }
+  const expiries = accounts
+    .flatMap(days => [...(days[days.length - 1]!.expiries ?? [])])
+    .sort((a, b) => a.expiresAtMs - b.expiresAtMs || b.remain - a.remain)
+  return { rows, summary: summarize(rows), expiries }
+}
+
 /**
  * Merge an imported CSV row into existing ledger days.
  *

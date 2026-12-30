@@ -51,7 +51,7 @@ describe('statistics panel resolves the ledger route against the page base (#448
       // The panel must hand fetch() the RESOLVED url, not the bare logical path.
       // If it fetched '/plugins/dsh-connect-workbuddy/ledger?region=cn' directly,
       // this would fail: the sub-path prefix would be missing.
-      const logical = '/plugins/dsh-connect-workbuddy/ledger?region=cn'
+      const logical = '/plugins/dsh-connect-workbuddy/ledger?region=cn&scope=all'
       expect(url).toBe(resolveRequestUrl(logical, base))
       expect(url.startsWith('/app/dsh/plugins/')).toBe(true)
     }
@@ -61,7 +61,29 @@ describe('statistics panel resolves the ledger route against the page base (#448
     const urls = await panelFetchUrls('http://127.0.0.1:28000/')
     expect(urls.length).toBeGreaterThan(0)
     for (const url of urls) {
-      expect(url).toBe('/plugins/dsh-connect-workbuddy/ledger?region=cn')
+      expect(url).toBe('/plugins/dsh-connect-workbuddy/ledger?region=cn&scope=all')
     }
+  })
+
+  it('defaults to all accounts and requests the stamped account only after switching to it', async () => {
+    vi.spyOn(document, 'baseURI', 'get').mockReturnValue('http://127.0.0.1:28000/')
+    const urls: string[] = []
+    const fetcher = vi.fn(async (input: string) => {
+      urls.push(String(input))
+      return { ok: true, status: 200, json: async () => answer } as Response
+    })
+    const accountId = 'a'.repeat(24)
+    const m = await mount(WorkBuddyLedgerPanel, { region: 'cn', t, fetcher, accountId })
+    await m.settle()
+    expect(urls[urls.length - 1]).toBe('/plugins/dsh-connect-workbuddy/ledger?region=cn&scope=all')
+
+    await m.click(m.button(t('row.ledgerScopeCurrent')))
+    await m.settle()
+    expect(urls[urls.length - 1]).toBe(`/plugins/dsh-connect-workbuddy/ledger?region=cn&accountId=${accountId}`)
+
+    await m.click(m.button(t('row.ledgerScopeAll')))
+    await m.settle()
+    expect(urls[urls.length - 1]).toBe('/plugins/dsh-connect-workbuddy/ledger?region=cn&scope=all')
+    await m.unmount()
   })
 })

@@ -356,6 +356,18 @@ export const WORKBUDDY_CLI_LIVE_PATH = '/plugins/dsh-connect-workbuddy/cli-live'
 export const WORKBUDDY_LEDGER_PATH = '/plugins/dsh-connect-workbuddy/ledger'
 
 /**
+ * Query parameter selecting which account ledgers the statistics route reads.
+ *
+ * Only `all` is recognized (`WORKBUDDY_LEDGER_SCOPE_ALL`): it aggregates every
+ * local account ledger of the requested region. Any other or absent value keeps
+ * the per-account behavior driven by `WORKBUDDY_POOL_ACCOUNT_PARAM`.
+ */
+export const WORKBUDDY_LEDGER_SCOPE_PARAM = 'scope'
+
+/** The scope value that aggregates every local account ledger of a region. */
+export const WORKBUDDY_LEDGER_SCOPE_ALL = 'all'
+
+/**
  * One day's credit snapshot as the browser half renders it.
  *
  * Mirrors `LedgerDay` from `src/ledger-store.ts` as a structural type, so this
@@ -429,6 +441,14 @@ export interface WorkBuddyLedgerAnswer {
   days: readonly WorkBuddyLedgerDay[]
   rows: readonly WorkBuddyLedgerStatRow[]
   summary: WorkBuddyLedgerSummary
+  /**
+   * Expiring packages merged from EVERY account's latest snapshot.
+   *
+   * Present on the aggregate (`scope=all`) answer, which carries no synthetic
+   * `days` list; single-account answers keep the expiry list inside their last
+   * `days` entry. The panel reads this field first and falls back to that list.
+   */
+  expiries?: readonly WorkBuddyLedgerExpiry[]
 }
 
 /** The transfer endpoint's steps. */
