@@ -6240,7 +6240,13 @@ export function dedupeByNameKeepingCheapest(
     // deepseek-v4.1-flash-sg 0.03x), dropping higher-priced duplicates.
     const paidFallback = priceOf(cheapest) === 0
       ? group
-        .filter(model => priceOf(model) > 0)
+        // Missing/unparsable credits normalize to Infinity; they are unknown,
+        // not a paid tier. Keeping one would resurrect a price-less variant
+        // that the desktop roster intentionally collapsed (#528).
+        .filter(model => {
+          const price = priceOf(model)
+          return Number.isFinite(price) && price > 0
+        })
         .reduce<WorkBuddyUpstreamModel | undefined>(
           (best, model) => best === undefined || priceOf(model) < priceOf(best) ? model : best,
           undefined,

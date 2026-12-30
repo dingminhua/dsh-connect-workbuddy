@@ -104,6 +104,14 @@ describe('issue #587: international deepseek-v4.1-flash 0.03x paid fallback', ()
     expect(dedupeByNameKeepingCheapest(models).map(m => m.id)).toEqual(['a'])
   })
 
+  it('does not treat an unknown credit multiplier as a paid fallback', () => {
+    const free = { id: 'free', name: 'Same', contextWindow: 1, maxTokens: 1, creditMultiplier: 0 }
+    const unknown = { id: 'unknown', name: 'Same', contextWindow: 1, maxTokens: 1 }
+    const paid = { id: 'paid', name: 'Same', contextWindow: 1, maxTokens: 1, creditMultiplier: 0.03 }
+    expect(dedupeByNameKeepingCheapest([free, unknown]).map(m => m.id)).toEqual(['free'])
+    expect(dedupeByNameKeepingCheapest([free, unknown, paid]).map(m => m.id)).toEqual(['free', 'paid'])
+  })
+
   it('still honours explicitly enabled variants (#564)', async () => {
     stubCatalog()
     const read = await new WorkBuddyUpstreamClient(undefined, {}, { globalCatalogMode: 'desktop' })
