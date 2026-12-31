@@ -935,6 +935,44 @@ describe('registerWorkBuddyStatusRoute', () => {
     expect(currentAccountId).not.toHaveBeenCalled()
   })
 
+  it('ledger GET with scope=all aggregates every account ledger and stays a pure read', async () => {
+    const readLedger = vi.fn(async () => [])
+    const currentAccountId = vi.fn(async () => 'a'.repeat(24))
+    const dayA = { day: '2026-12-29', atMs: 1, total: 100, dailyPkgCount: 0, dailyPkgSum: 0 }
+    const dayB = { day: '2026-12-30', atMs: 2, total: 250, dailyPkgCount: 0, dailyPkgSum: 0 }
+    const readRegionLedgers = vi.fn(async () => [[dayA], [dayB]])
+    const captured = await mountRoutes({
+      pool: {
+        preferences: () => ({ enabled: true, targetModelId: '', memberAccountIds: [], orderAccountIds: [] }),
+        members: async () => [],
+        catalog: () => [],
+        currentAccountId,
+      } as never,
+      readLedger: readLedger as never,
+      readRegionLedgers: readRegionLedgers as never,
+    })
+    const ledger = captured.find(entry => entry.path === WORKBUDDY_LEDGER_PATH)
+    if (ledger === undefined) throw new Error('ledger route was not registered')
+    const { res, status, body } = response()
+    await ledger.handler(
+      request('GET', 'http://127.0.0.1', `${WORKBUDDY_LEDGER_PATH}?region=cn&scope=all`),
+      res,
+    )
+    expect(status()).toBe(200)
+    expect(readRegionLedgers).toHaveBeenCalledWith('cn')
+    expect(readLedger).not.toHaveBeenCalled()
+    expect(currentAccountId).not.toHaveBeenCalled()
+    const answer = body() as {
+      days: unknown[]
+      rows: { day: string, total: number }[]
+      summary: { latestTotal: number, days: number }
+    }
+    expect(answer.days).toEqual([])
+    expect(answer.rows.map(row => [row.day, row.total])).toEqual([['2026-12-29', 100], ['2026-12-30', 350]])
+    expect(answer.summary.days).toBe(2)
+    expect(answer.summary.latestTotal).toBe(350)
+  })
+
   it('mounts the usage, account, check-in, benefit, model, probe, speed, pool, save, oauth, and transfer routes', async () => {
     const captured = await mountRoutes()
     expect(captured.map(entry => entry.path)).toEqual([

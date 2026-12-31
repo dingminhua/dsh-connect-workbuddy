@@ -192,7 +192,7 @@ import {
 import type { AutoCheckinState } from './auto-checkin.ts'
 import { dayKeyFor } from './day-boundary.ts'
 import { readAutoCheckinState, writeAutoCheckinState } from './auto-checkin-store.ts'
-import { localDay, pruneLedgerFiles, readLedger, writeLedgerDay } from './ledger-store.ts'
+import { localDay, pruneLedgerFiles, readLedger, readRegionLedgers, writeLedgerDay } from './ledger-store.ts'
 import type { LedgerDay } from './ledger-store.ts'
 import { buildRows, summarize } from './ledger-stats.ts'
 import { doneTodayMap, isDoneToday, markDoneToday } from './daily-done-store.ts'
@@ -4224,6 +4224,7 @@ export function apply(ctx: Context, config: Config): void {
     // PR #448: key by the hashed accountId so switching accounts cannot mix
     // their daily snapshots. The id is a 24-hex hash (never a name/uin/token).
     readLedger: (region, accountId) => readLedger(region, accountId),
+    readRegionLedgers: region => readRegionLedgers(region),
     // Opt-IN: a config predating `creditLedger` must write no file at all. The
     // gate lives HERE (the host assembly) rather than in web-status: the card
     // keeps calling the same dep, and a build without ledger support stays
