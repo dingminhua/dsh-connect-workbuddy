@@ -86,4 +86,37 @@ describe('statistics panel resolves the ledger route against the page base (#448
     expect(urls[urls.length - 1]).toBe('/plugins/dsh-connect-workbuddy/ledger?region=cn&scope=all')
     await m.unmount()
   })
+
+  it('hides the per-account streak column in the aggregate scope', async () => {
+    vi.spyOn(document, 'baseURI', 'get').mockReturnValue('http://127.0.0.1:28000/')
+    const aggregate: WorkBuddyLedgerAnswer = {
+      days: [],
+      rows: [{ day: '2026-12-30', total: 100, earned: 0, spent: 0, expired: 0, delta: 0 }],
+      summary: { days: 1, earnedTotal: 0, spentTotal: 0, expiredTotal: 0, latestTotal: 100, maxDailySpend: 0 },
+      expiries: [],
+    }
+    const current: WorkBuddyLedgerAnswer = {
+      days: [],
+      rows: [{ day: '2026-12-30', total: 100, earned: 0, spent: 0, expired: 0, delta: 0, streakDays: 3 }],
+      summary: aggregate.summary,
+    }
+    const fetcher = vi.fn(async (input: string) => ({
+      ok: true,
+      status: 200,
+      json: async () => String(input).includes('scope=all') ? aggregate : current,
+    }) as Response)
+    const m = await mount(WorkBuddyLedgerPanel, {
+      region: 'cn', t, fetcher, accountId: 'a'.repeat(24),
+    })
+    await m.settle()
+    expect(m.container.querySelectorAll('.dsm-workbuddy-ledger-table thead th')).toHaveLength(6)
+    expect(m.text()).not.toContain(t('row.ledgerStreak'))
+
+    await m.click(m.button(t('row.ledgerScopeCurrent')))
+    await m.settle()
+    expect(m.container.querySelectorAll('.dsm-workbuddy-ledger-table thead th')).toHaveLength(7)
+    expect(m.text()).toContain(t('row.ledgerStreak'))
+    expect(m.text()).toContain('3')
+    await m.unmount()
+  })
 })

@@ -283,7 +283,7 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
                           <th scope="col">{t('row.ledgerExpired')}</th>
                           <th scope="col">{t('row.ledgerTotal')}</th>
                           <th scope="col">{t('row.ledgerDelta')}</th>
-                          <th scope="col">{t('row.ledgerStreak')}</th>
+                          {scope === 'current' ? <th scope="col">{t('row.ledgerStreak')}</th> : null}
                         </tr>
                       </thead>
                       <tbody>
@@ -301,7 +301,9 @@ export function WorkBuddyLedgerPanel(props: WorkBuddyLedgerPanelProps): ReactEle
                               <td>{formatAmount(row.expired)}</td>
                               <td>{formatAmount(row.total)}</td>
                               <td className={deltaClass.trim() === '' ? undefined : deltaClass}>{formatDelta(row.delta)}</td>
-                              <td>{row.streakDays === undefined ? '' : formatAmount(row.streakDays)}</td>
+                              {scope === 'current'
+                                ? <td>{row.streakDays === undefined ? '' : formatAmount(row.streakDays)}</td>
+                                : null}
                             </tr>
                           )
                         })}
