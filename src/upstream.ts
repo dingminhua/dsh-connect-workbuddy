@@ -82,6 +82,8 @@ import {
 import {
   VIDEO_GENERATIONS_PATH,
   VIDEO_TASKS_PATH,
+  VIDEO_TAG_IMAGE_TO_VIDEO,
+  VIDEO_TAG_TEXT_TO_VIDEO,
   WorkBuddyVideoError,
   buildVideoBody,
   parseVideoSubmission,
@@ -6411,6 +6413,30 @@ export function requestEvidenceOf(bodyJson: string): {
   return { hasSystemHead: role === 'system' || role === 'developer', hasConversationHeaders }
 }
 
+const LEGACY_VIDEO_TAGS: readonly string[] = [VIDEO_TAG_TEXT_TO_VIDEO, VIDEO_TAG_IMAGE_TO_VIDEO]
+
+/**
+ * CN 媒体目录合并（issue #605）：miora capabilities 提供生图模型，
+ * legacy `/v3/config` 仍是视频模型的唯一来源。
+ *
+ * miora 条目在前且优先：legacy 里同 id 的旧生图条目（没有 `image` 能力声明）
+ * 不得覆盖它。legacy 只贡献带视频 tag 的条目；miora 已列出的 id 一律跳过。
+ */
+function mergeMioraWithLegacyVideo(
+  miora: readonly WorkBuddyMediaModel[],
+  legacy: readonly WorkBuddyMediaModel[],
+): readonly WorkBuddyMediaModel[] {
+  const merged = [...miora]
+  const known = new Set(miora.map(model => model.id))
+  for (const model of legacy) {
+    if (!model.tags.some(tag => LEGACY_VIDEO_TAGS.includes(tag))) continue
+    if (known.has(model.id)) continue
+    known.add(model.id)
+    merged.push(model)
+  }
+  return merged
+}
+
 /**
  * Upstream HTTP client. One instance serves the whole plugin; requests take
  * the credential explicitly so token refreshes apply on the next call.
@@ -7150,6 +7176,10 @@ export class WorkBuddyUpstreamClient {
    * 这是一次 EXTRA 读取，不是「复用目录那一次」：`fetchModels` 的结果被投影成
    * 聊天目录就丢掉了媒体标签，所以这里必须再读一遍同一份文档。它是只读 GET、
    * 不花积分，且工具侧有 5 分钟缓存，但「零新增请求」的说法不成立，别那么写。
+   * 国内区先读 `/miora/v1/capabilities` 取生图模型（issue #579），再读
+   * `/v3/config` 合并视频模型（issue #605）：同 id 时保留 miora 条目，legacy
+   * 的生图条目不会覆盖也不会并入。miora 读不到或为空时整份退回 legacy；
+   * 合并阶段 legacy 读失败时保留 miora 生图模型并上报降级。
    * 国内区与 {@link fetchModels} 一样走 `/v3` → `/v2` 降级：上游一旦不答
    * `/v3`，聊天目录会降级而这里不能变成一个原始异常。
    */
@@ -7214,6 +7244,10 @@ export class WorkBuddyUpstreamClient {
     // 国内区（issue #579）：官方桌面端已把生图切到 `/miora/v1/capabilities`，
     // `/v3/config` 只下发旧的 alpha；新模型与无水印模型只在 capabilities 里。
     // 读不到或读到空目录都退回旧目录，绝不让一次只读探针的抖动把生图功能整块拿掉。
+    //
+    // issue #605：capabilities 只有 `image.generate`，视频模型仍只在 legacy
+    // `/v3/config` 里。miora 非空时不能提前返回，必须同时读旧目录并合并视频
+    // 模型，否则生视频工具看不到任何视频条目，只会报 NO_VIDEO_MODEL。
     try {
       const response = await fetch(
         `${chatBase(credential, this.cnBaseOf())}${MIORA_API_PREFIX}${MIORA_CAPABILITIES_PATH}`,
@@ -7248,7 +7282,21 @@ export class WorkBuddyUpstreamClient {
         throw describeMioraFailure(response.status, text)
       }
       const models = parseMioraImageModels(payload)
-      if (models.length > 0) return models
+      if (models.length > 0) {
+        // 旧目录失败不能把已经拿到的生图模型一起带走，所以降级成「只有生图」
+        // 并把这次降级报出来。
+        let legacy: readonly WorkBuddyMediaModel[] = []
+        try {
+          legacy = await readLegacyMedia()
+        } catch (error: unknown) {
+          this.onFallback?.(
+            'CN legacy media catalog failed while merging video models; '
+            + 'keeping miora image models only: '
+            + (error instanceof Error ? error.message : String(error)),
+          )
+        }
+        return mergeMioraWithLegacyVideo(models, legacy)
+      }
       this.onFallback?.(
         'CN miora capabilities returned no image.generate models; falling back to legacy media catalog',
       )
