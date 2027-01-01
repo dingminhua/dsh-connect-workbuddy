@@ -78,7 +78,7 @@ import type { WorkBuddyCatalogRead, WorkBuddyRegion } from './upstream.ts'
  * needs a different rule (it must be able to CLEAR a saved value, which this
  * loop cannot express).
  */
-const LIVE_OWNED_FIELDS = ['reasoning', 'creditMultiplier', 'supportsImages'] as const
+const LIVE_OWNED_FIELDS = ['reasoning', 'creditMultiplier', 'supportsImages', 'paidFallbackId'] as const
 
 /**
  * Overlay the live roster's capabilities onto a saved directory entry.
@@ -143,7 +143,14 @@ export function overlayLiveCapabilities(
   // must win, and live-without must clear a saved copy.
   const promosDiffer = livePromos !== savedPromos
     && (livePromos !== undefined || savedPromos !== undefined)
-  if (Object.keys(overlay).length === 0 && !promosDiffer) return saved
+  const paidFallbackRemoved = live.paidFallbackId === undefined && saved.paidFallbackId !== undefined
+  if (Object.keys(overlay).length === 0 && !promosDiffer && !paidFallbackRemoved) return saved
+  if (paidFallbackRemoved) {
+    const { paidFallbackId: _stalePaid, ...withoutPaid } = saved
+    if (livePromos !== undefined) return { ...withoutPaid, ...overlay, promos: livePromos } as WorkBuddyModelInfo
+    const { promos: _stalePromos, ...withoutPromos } = withoutPaid
+    return { ...withoutPromos, ...overlay } as WorkBuddyModelInfo
+  }
   if (livePromos !== undefined) {
     overlay['promos'] = livePromos
     return { ...saved, ...overlay } as WorkBuddyModelInfo
@@ -302,6 +309,7 @@ export function catalogFingerprint(models: readonly WorkBuddyModelInfo[]): strin
     ...model.reasoning === undefined ? {} : { reasoning: model.reasoning },
     ...model.creditMultiplier === undefined ? {} : { creditMultiplier: model.creditMultiplier },
     ...model.supportsImages === undefined ? {} : { supportsImages: model.supportsImages },
+    ...model.paidFallbackId === undefined ? {} : { paidFallbackId: model.paidFallbackId },
   })))
 }
 

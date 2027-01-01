@@ -519,6 +519,11 @@ export interface WorkBuddyRegionState {
    */
   compactComposer?: boolean
   /**
+   * Whether a confirmed free-model 6004 may retry once on the official paid
+   * counterpart. Opt-in: the retry can consume real credits.
+   */
+  autoPaidFallback?: boolean
+  /**
    * Whether the composer pill shows its "· N 新模型" segment (opt-IN).
    *
    * Absent means OFF: "new" means first seen by this machine, so on a fresh
@@ -1154,6 +1159,7 @@ const modelConfig = z.object({
   name: z.string().required(),
   contextWindow: z.number().step(1).min(1),
   maxTokens: z.number().step(1).min(1),
+  paidFallbackId: z.string().required(false),
 })
 
 /**
@@ -1281,6 +1287,7 @@ const regionStateConfig = z.object({
    * provider, the account pool, the sidebar, or the per-reply credit footer.
    */
   compactComposer: z.boolean().default(false).description('Use the original compact composer for this region: hide the WorkBuddy credit pill, the session-account model-menu row, and WorkBuddy model-label badges. Model routing, the account pool, the sidebar, and reply-footer credits are unchanged.'),
+  autoPaidFallback: z.boolean().default(false).description('When a free model returns 6004 before any output, retry once on the official ModelRateLimitCap paid counterpart with the same account. Off by default; the retry can consume credits.'),
   /**
    * Whether this region re-reads the upstream PRICES on a timer (opt-OUT).
    *
@@ -2502,6 +2509,9 @@ export function apply(ctx: Context, config: Config): void {
       cascadeGuard: () => guardFor(region),
       cascadeRetryAt: async modelId => (await chatCandidates(region, modelId)).retryAt,
       onSessionServed: (id, account) => bindings.served(region, id, account),
+      paidFallbackFor: modelId => regionStateOf(current(), region).autoPaidFallback === true
+        ? displayModels(current(), region).find(model => model.id === modelId)?.paidFallbackId
+        : undefined,
       sessionRoute: async (session, modelId, signal) => {
         // A correlation created without Host context carries only the id.
         // Recover the immutable Session header remembered from an earlier Host
@@ -4383,6 +4393,7 @@ export function apply(ctx: Context, config: Config): void {
     showCreditsInMainUi: region => regionStateOf(current(), region).showCreditsInMainUi !== false,
     /** The committed original-composer preference; absent reads as enhanced. */
     compactComposer: region => regionStateOf(current(), region).compactComposer === true,
+    autoPaidFallback: region => regionStateOf(current(), region).autoPaidFallback === true,
     /**
      * The region's committed new-model-segment flag, read from the same config
      * the card writes.

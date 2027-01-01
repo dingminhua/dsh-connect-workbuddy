@@ -36,6 +36,7 @@ import {
   nextRegionCreditLedger,
   nextRegionCreditPosition,
   nextRegionCompactComposer,
+  nextRegionAutoPaidFallback,
   nextRegionCreditsShown,
   nextRegionNewModelsShown,
   nextRegionMultiplierRefresh,
@@ -45,6 +46,7 @@ import {
   nextRegionVideoToolEnabled,
   regionCnBaseOf,
   regionCompactComposerOf,
+  regionAutoPaidFallbackOf,
   regionCreditsShownOf,
   regionNewModelsShownOf,
   regionMultiplierRefreshOf,
@@ -87,7 +89,7 @@ import type {
   WorkBuddyWebSearchPath,
   WorkBuddyWebUsage,
 } from '../status-paths.ts'
-import { channelRejectContinueOf, cliBridgeEffortOf, cliBridgeEnabledOf, cliBridgeModelOf, cliBridgeRegionOrderOf, extraInjectedPrefixesOf, isFileContentionWriteError, sessionTitleOf, sidebarPanelEnabledOf, upstreamSwitchOf, writeAccountSlot, writeCliBridgeEnabled, writeCliBridgeEffort, writeCliBridgeModel, writeCliBridgeRegionOrder, writeRegionCnBase, writeRegionCompactComposer, writeRegionCreditLedger, writeRegionCreditPosition, writeRegionCreditsShown, writeRegionMultiplierRefresh, writeRegionNewModelsShown, writeRegionEnabled, writeRegionImageToolEnabled, writeRegionPreferredImageModel, writeRegionPreferredVideoModels, writeRegionVideoToolEnabled, writeRegionModels, writeSidebarPanelEnabled, webSearchEnabledOf, writeWebSearchEnabled, writePollIntervalMs, pollIntervalMsOf, writeUpstreamSwitch } from './account-selection.ts'
+import { channelRejectContinueOf, cliBridgeEffortOf, cliBridgeEnabledOf, cliBridgeModelOf, cliBridgeRegionOrderOf, extraInjectedPrefixesOf, isFileContentionWriteError, sessionTitleOf, sidebarPanelEnabledOf, upstreamSwitchOf, writeAccountSlot, writeCliBridgeEnabled, writeCliBridgeEffort, writeCliBridgeModel, writeCliBridgeRegionOrder, writeRegionCnBase, writeRegionCompactComposer, writeRegionAutoPaidFallback, writeRegionCreditLedger, writeRegionCreditPosition, writeRegionCreditsShown, writeRegionMultiplierRefresh, writeRegionNewModelsShown, writeRegionEnabled, writeRegionImageToolEnabled, writeRegionPreferredImageModel, writeRegionPreferredVideoModels, writeRegionVideoToolEnabled, writeRegionModels, writeSidebarPanelEnabled, webSearchEnabledOf, writeWebSearchEnabled, writePollIntervalMs, pollIntervalMsOf, writeUpstreamSwitch } from './account-selection.ts'
 import { resolveCnGateway } from '../cn-gateway.ts'
 // The watermark-free model id is shared with the tool on purpose: if the picker
 // and the tool disagreed about which id means "no watermark", the card would
@@ -1008,6 +1010,7 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
   const [togglingNewModels, setTogglingNewModels] = useState<WorkBuddyWebRegion | undefined>(undefined)
   /** Region whose original-composer preference is being written. */
   const [togglingCompactComposer, setTogglingCompactComposer] = useState<WorkBuddyWebRegion | undefined>(undefined)
+  const [togglingAutoPaidFallback, setTogglingAutoPaidFallback] = useState<WorkBuddyWebRegion | undefined>(undefined)
   /**
    * Which video-model pin is being written right now: the tag string, or
    * undefined.
@@ -1648,6 +1651,13 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
     return regionCompactComposerOf(settingsScope?.getSnapshot().value, item)
   }
 
+  /** Host answer first; this opt-in can spend credits, so absent is OFF. */
+  const autoPaidFallbackOn = (item: WorkBuddyWebRegion): boolean => {
+    const usage = statusByRegion[item] as { autoPaidFallback?: unknown } | undefined
+    if (typeof usage?.autoPaidFallback === 'boolean') return usage.autoPaidFallback
+    return regionAutoPaidFallbackOf(settingsScope?.getSnapshot().value, item)
+  }
+
   /**
    * Whether this region's composer pill may show its "· N 新模型" segment.
    *
@@ -1879,6 +1889,26 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
       if (mounted.current) setAccountError(error instanceof Error ? error.message : t('row.requestFailed'))
     } finally {
       if (mounted.current) setTogglingCompactComposer(undefined)
+    }
+  }
+
+  const toggleAutoPaidFallback = async (item: WorkBuddyWebRegion, enabled: boolean): Promise<void> => {
+    if (settingsScope === undefined) return
+    setTogglingAutoPaidFallback(item)
+    try {
+      const regions = nextRegionAutoPaidFallback(settingsScope.getSnapshot().value, item, enabled) as Record<string, unknown>
+      const slot = regions[item]
+      await writeRegionAutoPaidFallback(
+        settingsScope,
+        item,
+        enabled,
+        typeof slot === 'object' && slot !== null ? slot as Record<string, unknown> : {},
+      )
+      await refreshUsage(item)
+    } catch (error: unknown) {
+      if (mounted.current) setAccountError(error instanceof Error ? error.message : t('row.requestFailed'))
+    } finally {
+      if (mounted.current) setTogglingAutoPaidFallback(undefined)
     }
   }
 
@@ -4255,6 +4285,24 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
           under it. */}
       {videoModelPreference}
       {mediaModelsPreference}
+      <label
+        className="dsm-workbuddy-pref"
+        title={t('row.autoPaidFallbackHint')}
+      >
+        <input
+          type="checkbox"
+          className="dsm-workbuddy-auto-paid-fallback-check"
+          checked={activeRegionOn ? autoPaidFallbackOn(activeRegion) : false}
+          disabled={!activeRegionOn || togglingAutoPaidFallback === activeRegion || !canWrite || saving || poolBusy}
+          onChange={(event: { target: { checked: boolean } }) => {
+            void toggleAutoPaidFallback(activeRegion, event.target.checked)
+          }}
+        />
+        <span className="dsm-workbuddy-pref-copy">
+          <span className="dsm-workbuddy-pref-label">{t('row.autoPaidFallback')}</span>
+          <span className="dsm-workbuddy-pref-hint">{t('row.autoPaidFallbackHintInline')}</span>
+        </span>
+      </label>
       <label
         className="dsm-workbuddy-pref"
         title={t('row.compactComposerHint')}
