@@ -1122,6 +1122,19 @@ export async function writeRegionCompactComposer(
   }, { compactComposer: compact })
 }
 
+/** Write one region's opt-in paid-line retry with a landed check. */
+export async function writeRegionAutoPaidFallback(
+  scope: WorkBuddyAccountScope,
+  region: WorkBuddyWebRegion,
+  enabled: boolean,
+  slot: Record<string, unknown>,
+): Promise<void> {
+  await writeField(scope, 'regions', region, slot, readBack => {
+    const stored = readBack as Record<string, unknown> | null | undefined
+    return stored !== null && stored !== undefined && stored['autoPaidFallback'] === enabled
+  }, { autoPaidFallback: enabled })
+}
+
 /**
  * Write one region's new-model-segment opt-in, verifying it landed.
  *

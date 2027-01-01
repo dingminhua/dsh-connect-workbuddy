@@ -79,6 +79,7 @@ import {
   parseMioraUpload,
   type MioraTaskState,
 } from './image-miora.ts'
+import { withPaidFallbacks } from './paid-fallback.ts'
 import {
   VIDEO_GENERATIONS_PATH,
   VIDEO_TASKS_PATH,
@@ -248,6 +249,8 @@ export interface WorkBuddyUpstreamModel {
   name: string
   contextWindow: number
   maxTokens: number
+  /** Official ModelRateLimitCap paid route for this free model, when both exist. */
+  paidFallbackId?: string
   /** Credit multiplier parsed from the upstream `credits` string. */
   creditMultiplier?: number
   /**
@@ -6865,7 +6868,10 @@ export class WorkBuddyUpstreamClient {
         const data = typeof envelope.data === 'object' && envelope.data !== null
           ? envelope.data as Record<string, unknown>
           : {}
-        return withPromos(selectCliModels(data['models'], data['agents'], keepModelIds, strictCliRoster), data)
+        return withPaidFallbacks(
+          withPromos(selectCliModels(data['models'], data['agents'], keepModelIds, strictCliRoster), data),
+          data,
+        )
       }
       if (this.globalCatalogMode === 'desktop') {
         /**
@@ -7076,7 +7082,10 @@ export class WorkBuddyUpstreamClient {
       // positive paid fallback per name, while `keepIds` preserves every
       // explicitly enabled variant (issue #564).
       const roster = dedupeByNameKeepingCheapest(
-        withPromos(selectCliModels(data['models'], data['agents'], keepModelIds), data),
+        withPaidFallbacks(
+          withPromos(selectCliModels(data['models'], data['agents'], keepModelIds), data),
+          data,
+        ),
         keepModelIds,
       )
       // Enterprise custom models live in a SEPARATE enterprise-scoped read:

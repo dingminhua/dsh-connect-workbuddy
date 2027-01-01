@@ -238,6 +238,29 @@ describe('workBuddyWebStatus', () => {
     expect(signedOut.compactComposer).toBe(true)
   })
 
+  it('publishes the opt-in paid-line retry on signed-in and signed-out documents', async () => {
+    const enabled = await workBuddyWebStatus(deps({ autoPaidFallback: () => true }), 'cn', { detail: 'fast' })
+    if (enabled.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    expect(enabled.autoPaidFallback).toBe(true)
+
+    const disabled = await workBuddyWebStatus(deps(), 'cn', { detail: 'fast' })
+    if (disabled.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    expect(disabled.autoPaidFallback).toBe(false)
+
+    const signedOut = await workBuddyWebStatus(deps({
+      autoPaidFallback: () => true,
+      store: () => ({
+        accounts: async () => ACCOUNTS,
+        status: async () => ({ state: 'signed-out' }),
+        resolve: async () => { throw new Error('workbuddy: no signed-in account') },
+        selectionLost: async () => false,
+        hasExplicitSelection: () => false,
+      }) as never,
+    }), 'cn')
+    if (signedOut.status !== 'signed-out') throw new Error('fixture must resolve as signed-out')
+    expect(signedOut.autoPaidFallback).toBe(true)
+  })
+
   it('stamps the signed-in document with the same hashed id the ledger snapshot is filed under (#448 review #1)', async () => {
     // The statistics panel sends this id back on the ledger GET so that route
     // can stay a pure read (no pool scan, no vault sync). It MUST equal the id

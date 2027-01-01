@@ -738,7 +738,7 @@ const REGION_MAP_FOREIGN_KEYS: ReadonlySet<string> = new Set([
   // The section's own fields.
   'authFile', 'accountId', 'accounts', 'regions', 'cliBridge',
   // One region slot's fields.
-  'enabled', 'showCreditsInMainUi', 'compactComposer', 'creditPosition', 'lastCatalog',
+  'enabled', 'showCreditsInMainUi', 'compactComposer', 'autoPaidFallback', 'creditPosition', 'lastCatalog',
   'enabledModelIds', 'imageModelIds', 'imageToolEnabled', 'preferredImageModel', 'offModelIds',
   'contextBudgets', 'defaultThinkingEfforts', 'pool',
 ])
@@ -787,6 +787,7 @@ function slotConfigWeight(slot: Record<string, unknown>): number {
   if (slot['enabled'] === false) weight += 1
   if (slot['showCreditsInMainUi'] === false) weight += 1
   if (slot['compactComposer'] === true) weight += 1
+  if (slot['autoPaidFallback'] === true) weight += 1
   if (slot['imageToolEnabled'] === true) weight += 1
   if (typeof slot['preferredImageModel'] === 'string' && slot['preferredImageModel'] !== '') weight += 1
   return weight
@@ -1123,6 +1124,11 @@ export function regionCompactComposerOf(value: unknown, region: WorkBuddyWebRegi
   return regionSlotOf(value, region)['compactComposer'] === true
 }
 
+/** Whether a free-model 6004 may retry once on its official paid counterpart. */
+export function regionAutoPaidFallbackOf(value: unknown, region: WorkBuddyWebRegion): boolean {
+  return regionSlotOf(value, region)['autoPaidFallback'] === true
+}
+
 /**
  * Whether the model may call the image-generation tool in one region.
  *
@@ -1299,6 +1305,18 @@ export function nextRegionCompactComposer(
   return nextRegionSlots(regionsMapOf(value), region, {
     ...regionSlotOf(value, region),
     compactComposer: compact,
+  })
+}
+
+/** Build the next region map for the optional paid-line retry. */
+export function nextRegionAutoPaidFallback(
+  value: unknown,
+  region: WorkBuddyWebRegion,
+  enabled: boolean,
+): Record<string, unknown> {
+  return nextRegionSlots(regionsMapOf(value), region, {
+    ...regionSlotOf(value, region),
+    autoPaidFallback: enabled,
   })
 }
 
@@ -1616,6 +1634,8 @@ export interface WorkBuddyWebModel {
    * read back from there, which is why it must stay JSON-shaped.
    */
   promos?: readonly WorkBuddyPromo[]
+  /** Official paid counterpart from ModelRateLimitCap, when both routes exist. */
+  paidFallbackId?: string
 }
 
 /**
@@ -1855,6 +1875,8 @@ export type WorkBuddyWebUsage =
     showCreditsInMainUi?: boolean
     /** Original compact composer for this region; absent keeps the enhanced UI. */
     compactComposer?: boolean
+    /** Opt-in paid-line retry after a free-model 6004. */
+    autoPaidFallback?: boolean
     showNewModelsInMainUi?: boolean
     /**
      * Whether the model may call the image-generation tool here (opt-in).
@@ -2077,6 +2099,8 @@ export type WorkBuddyWebUsage =
     showCreditsInMainUi?: boolean
     /** Original compact composer for this region; absent keeps the enhanced UI. */
     compactComposer?: boolean
+    /** Opt-in paid-line retry after a free-model 6004. */
+    autoPaidFallback?: boolean
     /**
      * Whether this region's composer pill shows its "· N 新模型" segment
      * (opt-IN; absent means off). See the signed-out variant above for why

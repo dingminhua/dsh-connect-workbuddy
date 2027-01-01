@@ -410,6 +410,8 @@ export interface WorkBuddyStatusRouteOptions {
    * Optional, and absent reads as enhanced — the compatibility default.
    */
   compactComposer?(region: WorkBuddyRegion): boolean
+  /** Opt-in paid-line retry after a free-model 6004; absent reads as OFF. */
+  autoPaidFallback?(region: WorkBuddyRegion): boolean
   /**
    * Whether the composer pill shows its "· N 新模型" segment (opt-IN).
    *
@@ -1391,6 +1393,7 @@ function toWebModel(
     // the card picks the one that holds at the moment it draws, because a
     // badge is a function of the clock (see `src/promo.ts`).
     ...model.promos === undefined ? {} : { promos: model.promos },
+    ...model.paidFallbackId === undefined ? {} : { paidFallbackId: model.paidFallbackId },
   }
 }
 
@@ -1755,6 +1758,7 @@ export async function workBuddyWebStatus(
   // Opt-in like the new-model segment: an older Host that cannot answer must
   // keep the enhanced composer rather than silently hiding its decorations.
   const compactComposer = deps.compactComposer?.(region) === true
+  const autoPaidFallback = deps.autoPaidFallback?.(region) === true
   // `?? false`, unlike the line above: showing "N new models" is a claim the
   // user has to opt into, so an older Host that cannot answer is not consent.
   const showNewModelsInMainUi = deps.showNewModelsInMainUi?.(region) ?? false
@@ -1845,6 +1849,7 @@ export async function workBuddyWebStatus(
       enabled,
       showCreditsInMainUi,
       compactComposer,
+      autoPaidFallback,
       showNewModelsInMainUi,
       imageToolEnabled,
       videoToolEnabled,
@@ -1923,6 +1928,7 @@ export async function workBuddyWebStatus(
       enabled,
       showCreditsInMainUi,
       compactComposer,
+      autoPaidFallback,
       showNewModelsInMainUi,
       creditPosition,
       imageToolEnabled,
@@ -1975,6 +1981,7 @@ export async function workBuddyWebStatus(
     enabled,
     showCreditsInMainUi,
     compactComposer,
+    autoPaidFallback,
     creditPosition,
     imageToolEnabled,
     videoToolEnabled,
