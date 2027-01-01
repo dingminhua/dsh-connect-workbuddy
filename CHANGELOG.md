@@ -1,5 +1,23 @@
 # Changelog
 
+## 5.43.14 (2027-01-01)
+
+### Features
+
+- 新增每区域 `autoPaidFallback`（默认关闭）：免费模型在尚未输出内容时返回 6004，使用同一账号在官方 `ModelRateLimitCap.lines` 配对的付费线路上重试一次；付费也 6004 不再重试或换号，成功流显示付费线路提示（PR #619）。
+
+### Fixes
+
+- 修复仅启用免费变体时付费兜底仍被同名折叠的问题；显式启用变体全部保留，已启用集合没有有限正倍率付费档时追加最便宜兜底（PR #614）。
+- CN 媒体目录在 miora 生图模型非空时仍读取 legacy 并合并视频模型，修复 `workbuddy_draw_video` 的 `NO_VIDEO_MODEL`；miora 生图优先，global 行为不变（PR #616）。
+- DSH 0.4.0-rc.2 历史会话的 scoped get / initiator 丢失时，从 `sessions.list` / `agents.list` 精确恢复 Session 头并补齐 createdAt 索引；follow/auto/显式绑定恢复后走原路由，未知头仍 fail-closed（PR #617）。
+- 别名编辑弹层按可见 anchor 空间与实际高度钳制到视口内，resize/scroll 重新定位，保存锁与焦点行为不变（PR #615）。
+- 账号测试日志不再把所有 `skipped` 都翻译成桌面/导入只读，而是追加 Host 的具体原因；未放宽只读凭据权限（PR #618）。
+
+### Notes
+
+- #611 仍需报告者用新日志确认实际跳过原因；#477 的桌面凭据普通 chat 会话吊销仍未修复。
+
 ## 5.43.13 (2026-12-31)
 
 ### Features
