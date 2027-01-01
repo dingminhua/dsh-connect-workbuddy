@@ -46,7 +46,7 @@ import type {
 } from '../status-paths.ts'
 import type { TravelRow as WorkBuddyWebPoolTravelRow } from '../growth-travel.ts'
 import { exclusionText } from './exclusion-text.ts'
-import { availabilityLine, formatShortClock, outcomeOk, outcomeText, stateColor } from './account-state.ts'
+import { availabilityLine, formatShortClock, outcomeOk, probeReasonText, stateColor } from './account-state.ts'
 import { formatCredits } from './credit-format.ts'
 import { lapsingOf } from './credit-lapse.ts'
 import { credentialOwnerText, credentialValidity, credentialValidityText } from './credential-validity.ts'
@@ -1141,7 +1141,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       }
       appendLog(t('row.poolLogTestRow', {
         accountName: labelForRow(row.accountId, row.accountName),
-        outcome: outcomeText(t, outcome),
+        outcome: probeReasonText(t, row.result),
       }), outcomeOk(outcome) ? 'ok' : 'warn')
     }
     try {
@@ -1393,7 +1393,7 @@ export function AccountPool(props: AccountPoolProps): ReturnType<typeof h> | nul
       } else {
         appendLog(t('row.poolLogTestRow', {
           accountName: labelForRow(accountId, row.accountName),
-          outcome: outcomeText(t, outcome),
+          outcome: probeReasonText(t, row.result),
         }), outcomeOk(outcome) ? 'ok' : 'warn')
       }
       onRefresh?.()

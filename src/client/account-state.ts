@@ -111,6 +111,24 @@ export function outcomeText(t: Translate, outcome: WorkBuddyWebProbeOutcome): st
 }
 
 /**
+ * The test-log label for one result. `skipped` covers several unrelated Host
+ * reasons (read-only credential, pool cooldown, cancelled batch); collapsing it
+ * to the read-only copy made a plugin-owned account look unprobeable (#611).
+ * Keep the localized outcome and append the Host's concrete reason when it has
+ * one, matching the model-row probe display.
+ */
+export function probeReasonText(
+  t: Translate,
+  result: Pick<WorkBuddyWebProbeResult, 'outcome' | 'message'>,
+): string {
+  const label = outcomeText(t, result.outcome)
+  const message = result.message?.trim()
+  return result.outcome === 'skipped' && message !== undefined && message !== ''
+    ? `${label} · ${message}`
+    : label
+}
+
+/**
  * `MM/DD, HH:mm` on a 24-hour clock.
  *
  * `hourCycle: 'h23'` is REQUIRED, not decorative: without it `Intl` follows the

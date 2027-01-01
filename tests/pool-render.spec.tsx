@@ -1077,6 +1077,33 @@ describe('a streamed test batch reports each account as it lands', () => {
     await m.unmount()
   })
 
+  it('logs the Host skip reason instead of calling every skip read-only (#611)', async () => {
+    const reason = '国内池冷却或等待对话恢复，已跳过本次测试。'
+    stubFetch(url => url.includes('/pool')
+      ? { body: frame({ row: { accountId: GENUINE_ID, accountName: 'Real One', result: { modelId: 'free-1', outcome: 'skipped', message: reason } } }), contentType: 'application/x-ndjson' }
+      : { body: {} })
+    const m = await mount(AccountPool, baseProps())
+    await clearLog(m)
+    await m.click(m.button('row.poolTestAll'))
+    await m.settle()
+    expect(m.text()).toContain(`row.poolLogTestRow|accountName=Real One|outcome=row.probeSkipped · ${reason}`)
+    await m.unmount()
+  })
+
+  it('keeps the read-only Host reason visible for a per-row test (#611)', async () => {
+    const reason = 'desktop/import credential is read-only; chat probe skipped so the WorkBuddy app is not signed out'
+    const calls = stubFetch(url => url.includes('/pool')
+      ? { body: { rows: [{ accountId: GENUINE_ID, accountName: 'Real One', result: { modelId: 'free-1', outcome: 'skipped', message: reason } }] } }
+      : { body: {} })
+    const m = await mount(AccountPool, baseProps())
+    await clearLog(m)
+    await m.click(m.button('row.poolRowTest'))
+    await m.settle()
+    expect(calls.filter(call => call.url.includes('action=test'))).toHaveLength(1)
+    expect(m.text()).toContain(`row.poolLogTestRow|accountName=Real One|outcome=row.probeSkipped · ${reason}`)
+    await m.unmount()
+  })
+
   it('puts the measurement age and writer on their OWN line, not the outcome line', async () => {
     // The two facts that make an unexpected value explainable. They answer a
     // different question from the outcome line, and appending them to it made one
