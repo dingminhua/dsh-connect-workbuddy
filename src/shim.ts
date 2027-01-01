@@ -3150,7 +3150,9 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
           return
         }
         recordAttempt(retryCredential, attempt, activeModelId)
-        if (pause || !isFailoverWorthy(attempt.kind) || failoverAccount === undefined) break
+        // The paid-line fallback is a same-account, one-retry contract. Its
+        // markup-only recovery must not turn into an account failover either.
+        if (paidFallback !== undefined || pause || !isFailoverWorthy(attempt.kind) || failoverAccount === undefined) break
         if (controller.signal.aborted) break
         const next = await failoverAccount(retryTried, activeModelId).catch(() => undefined)
         if (next === undefined) break
