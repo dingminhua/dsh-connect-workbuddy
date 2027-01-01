@@ -87,6 +87,29 @@ describe('issue #588: CN roster folds same-name variants like the global desktop
     ])
   })
 
+  it('keeps the cheapest paid fallback when only the free CN variant is enabled (#609)', async () => {
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(cnDocument()), { status: 200 }))
+    const read = await new WorkBuddyUpstreamClient().fetchModels(CREDENTIAL, undefined, ['hy4.1-flash-free'])
+    expect(read.models.map(entry => entry.id)).toEqual([
+      'hy4.1-flash-free',
+      'hy4.1-flash-paid',
+      'hy4flash-free',
+      'hy4flash',
+      'hy4std-low',
+    ])
+  })
+
+  it('does not add the free CN variant when only a paid variant is enabled (#609)', async () => {
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(cnDocument()), { status: 200 }))
+    const read = await new WorkBuddyUpstreamClient().fetchModels(CREDENTIAL, undefined, ['hy4.1-flash-paid'])
+    expect(read.models.map(entry => entry.id)).toEqual([
+      'hy4.1-flash-paid',
+      'hy4flash-free',
+      'hy4flash',
+      'hy4std-low',
+    ])
+  })
+
   it('applies the same fold on the legacy CN /v2 fallback', async () => {
     let calls = 0
     vi.stubGlobal('fetch', async () => {

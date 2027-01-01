@@ -6209,7 +6209,10 @@ export function selectCliModels(
  * free/paid pairs (issue #588), so CN uses this fold too.
  *
  * `keepIds` (issue #32 / #564) still wins: every explicitly enabled variant
- * in a name group survives in upstream order. Ties keep the first occurrence.
+ * in a name group survives in upstream order. When that selection contains no
+ * finite positive paid variant, the cheapest such fallback is appended so a
+ * free-only selection does not hide the credit-backed continuation (#609);
+ * unknown multipliers never qualify. Ties keep the first occurrence.
  */
 export function dedupeByNameKeepingCheapest(
   models: readonly WorkBuddyUpstreamModel[],
@@ -6229,9 +6232,34 @@ export function dedupeByNameKeepingCheapest(
   }
   return order.flatMap(name => {
     const group = groups.get(name)!
-    const enabled = group.filter(model => kept.has(model.id))
-    if (enabled.length > 0) return enabled
     const priceOf = (model: WorkBuddyUpstreamModel): number => model.creditMultiplier ?? Number.POSITIVE_INFINITY
+    // Missing/unparsable credits normalize to Infinity; they are unknown, not
+    // a paid tier. Keeping one would resurrect a price-less variant that the
+    // desktop roster intentionally collapsed (#528).
+    const isPaid = (model: WorkBuddyUpstreamModel): boolean => {
+      const price = priceOf(model)
+      return Number.isFinite(price) && price > 0
+    }
+    const cheapestPaid = (): WorkBuddyUpstreamModel | undefined =>
+      group
+        .filter(isPaid)
+        .reduce<WorkBuddyUpstreamModel | undefined>(
+          (best, model) => best === undefined || priceOf(model) < priceOf(best) ? model : best,
+          undefined,
+        )
+    const enabled = group.filter(model => kept.has(model.id))
+    if (enabled.length > 0) {
+      // An explicitly enabled paid variant is already the user's chosen
+      // continuation, so never inject the free row or another paid tier. But a
+      // selection that only holds free/unknown rows (#609) still needs the
+      // cheapest finite paid fallback: enabling only `deepseek-v4.1-flash`
+      // (0x) must not fold away `deepseek-v4.1-flash-sg` (0.03x).
+      if (enabled.some(isPaid)) return enabled
+      const paidFallback = cheapestPaid()
+      return paidFallback === undefined || enabled.includes(paidFallback)
+        ? enabled
+        : [...enabled, paidFallback]
+    }
     let cheapest = group[0]!
     for (const model of group.slice(1)) {
       if (priceOf(model) < priceOf(cheapest)) cheapest = model
@@ -6239,20 +6267,7 @@ export function dedupeByNameKeepingCheapest(
     // A free (0x) row hides the credit-backed continuation when its quota runs
     // out. Expose ONLY the cheapest paid variant in that case (e.g.
     // deepseek-v4.1-flash-sg 0.03x), dropping higher-priced duplicates.
-    const paidFallback = priceOf(cheapest) === 0
-      ? group
-        // Missing/unparsable credits normalize to Infinity; they are unknown,
-        // not a paid tier. Keeping one would resurrect a price-less variant
-        // that the desktop roster intentionally collapsed (#528).
-        .filter(model => {
-          const price = priceOf(model)
-          return Number.isFinite(price) && price > 0
-        })
-        .reduce<WorkBuddyUpstreamModel | undefined>(
-          (best, model) => best === undefined || priceOf(model) < priceOf(best) ? model : best,
-          undefined,
-        )
-      : undefined
+    const paidFallback = priceOf(cheapest) === 0 ? cheapestPaid() : undefined
     return paidFallback === undefined ? [cheapest] : [cheapest, paidFallback]
   })
 }

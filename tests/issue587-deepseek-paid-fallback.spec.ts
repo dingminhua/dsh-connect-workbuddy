@@ -120,4 +120,37 @@ describe('issue #587: international deepseek-v4.1-flash 0.03x paid fallback', ()
     expect(read.models.map(m => m.id)).not.toContain('deepseek-v4.1-flash')
     expect(read.models.map(m => m.id)).not.toContain('deepseek-v4.1-flash-sg')
   })
+
+  it('keeps the cheapest paid fallback when only the free variant is enabled (#609)', async () => {
+    stubCatalog()
+    const read = await new WorkBuddyUpstreamClient(undefined, {}, { globalCatalogMode: 'desktop' })
+      .fetchModels(CREDENTIAL, undefined, ['deepseek-v4.1-flash'])
+    const deepseek = read.models.filter(m => m.name === DESKTOP_NAME)
+    expect(deepseek.map(m => [m.id, m.creditMultiplier])).toEqual([
+      ['deepseek-v4.1-flash', 0],
+      ['deepseek-v4.1-flash-sg', 0.03],
+    ])
+    expect(read.models.map(m => m.id)).not.toContain('deepseek-v4.1-flash-expensive')
+  })
+
+  it('does not force the free variant when only a paid variant is enabled (#609)', async () => {
+    stubCatalog()
+    const read = await new WorkBuddyUpstreamClient(undefined, {}, { globalCatalogMode: 'desktop' })
+      .fetchModels(CREDENTIAL, undefined, ['deepseek-v4.1-flash-sg'])
+    expect(read.models.map(m => m.id)).toContain('deepseek-v4.1-flash-sg')
+    expect(read.models.map(m => m.id)).not.toContain('deepseek-v4.1-flash')
+    expect(read.models.map(m => m.id)).not.toContain('deepseek-v4.1-flash-expensive')
+  })
+
+  it('keeps enabled free/unknown variants and appends only the cheapest finite paid fallback (#609)', () => {
+    const free = { id: 'free', name: 'Same', contextWindow: 1, maxTokens: 1, creditMultiplier: 0 }
+    const unknown = { id: 'unknown', name: 'Same', contextWindow: 1, maxTokens: 1 }
+    const paid = { id: 'paid', name: 'Same', contextWindow: 1, maxTokens: 1, creditMultiplier: 0.03 }
+    const expensive = { id: 'expensive', name: 'Same', contextWindow: 1, maxTokens: 1, creditMultiplier: 0.5 }
+    const group = [free, unknown, paid, expensive]
+    expect(dedupeByNameKeepingCheapest(group, ['free']).map(m => m.id)).toEqual(['free', 'paid'])
+    expect(dedupeByNameKeepingCheapest(group, ['unknown']).map(m => m.id)).toEqual(['unknown', 'paid'])
+    expect(dedupeByNameKeepingCheapest([free, unknown], ['unknown']).map(m => m.id)).toEqual(['unknown'])
+    expect(dedupeByNameKeepingCheapest(group, ['expensive']).map(m => m.id)).toEqual(['expensive'])
+  })
 })
