@@ -10,6 +10,8 @@ export interface AccountSession { id: string; header?: Header; meta?: Header }
 export interface AccountSessionRegistry {
   get?: (id: string) => unknown
   currentInitiator?: () => unknown
+  /** Live registries expose their current entries; used when a scoped `get` misses. */
+  list?: () => readonly unknown[]
 }
 interface Preference { choice: string; served?: string; revision: string }
 interface Defaults { main: string; child: string; since: number }
@@ -75,7 +77,7 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
   function cachedSession(id: string): AccountSession | undefined {
     return known.get(id)
   }
-  async function knownSession(id: string): Promise<AccountSession | undefined> {
+  async function recoverSession(id: string): Promise<AccountSession | undefined> {
     const cached = cachedSession(id)
     if (cached !== undefined) return cached
     const record = await read<SessionHeaderRecord>(headerPathOf(id))
@@ -156,10 +158,13 @@ export function sessionAccounts(lookup: (id: string) => AccountSession | undefin
     return { accounts, pool, choice, served: actual, ...await defaults(region) }
   }
   async function headerlessSnapshot(region: WorkBuddyRegion, id: string) {
-    const session = await knownSession(id)
+    const session = await recoverSession(id)
     return session === undefined ? undefined : await snapshot(region, session)
   }
-  return { created, snapshot, menu, served, cachedSession, headerlessSnapshot }
+  async function seed(sessions: Iterable<AccountSession>): Promise<void> {
+    for (const session of sessions) await remember(session)
+  }
+  return { created, snapshot, menu, served, cachedSession, headerlessSnapshot, remember, recoverSession, seed }
 }
 
 /** `null` means a session route was requested but its session is no longer live. */
@@ -171,7 +176,7 @@ export function sessionForAccountRoute(
 }
 
 /** Agent wrappers expose their Session at `.session`; never return the Agent itself. */
-function accountSessionOf(value: unknown): AccountSession | undefined {
+export function accountSessionOf(value: unknown): AccountSession | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const candidate = value as { id?: unknown, header?: unknown, meta?: unknown, session?: unknown }
   if (candidate.session !== undefined) {
@@ -209,10 +214,28 @@ export function accountSessionForRequest(
     // A missing or scoped-out store must not poison the Agent fallback.
   }
   try {
-    return accountSessionOf(services.agents?.get?.(id))
+    const agent = accountSessionOf(services.agents?.get?.(id))
+    if (agent !== undefined) return agent
   } catch {
-    return undefined
+    // Fall through to the live registries below.
   }
+  // Some Desktop compositions expose a scoped `get` that cannot see sessions
+  // created before the plugin mounted, while `list` still returns the live
+  // entries. Recover the exact Session from those lists instead of degrading an
+  // existing conversation to an id-only correlation (#607).
+  for (const registry of [services.sessions, services.agents]) {
+    try {
+      const listed = registry?.list?.()
+      if (!Array.isArray(listed)) continue
+      for (const value of listed) {
+        const session = accountSessionOf(value)
+        if (session?.id === id) return session
+      }
+    } catch {
+      // A missing or scoped-out list must not poison the next registry.
+    }
+  }
+  return undefined
 }
 
 /** An explicit preference changes ordering only after all normal exclusions. */

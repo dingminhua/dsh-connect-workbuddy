@@ -219,7 +219,7 @@ import { RequestUsageClaims, addSettledTurnCredit, lookupRequestUsageCredit, req
 import { attachBusyLevels } from './busy.ts'
 import type { WorkBuddyBusyLevel } from './busy.ts'
 import { registerWorkBuddyStatusRoute } from './web-status.ts'
-import { accountSessionForRequest, headerlessSessionRoute, sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession, type AccountSessionRegistry } from './session-accounts.ts'
+import { accountSessionForRequest, accountSessionOf, sessionAccountCandidates, sessionAccounts, sessionBalanceTarget, sessionForAccountRoute, type AccountSession, type AccountSessionRegistry } from './session-accounts.ts'
 import { accountSession } from './turn-credit-capture.ts'
 import { sessionAccountAvailability } from './session-account-availability.ts'
 import { assertTrustedAuthority } from './loopback.ts'
@@ -2230,6 +2230,30 @@ export function apply(ctx: Context, config: Config): void {
     agents: hostService<AccountSessionRegistry>('agents'),
   })
   const bindings = sessionAccounts(lookupSession)
+  // Desktop may restore Sessions before this plugin mounts. Their
+  // `session/created` event has already fired, so seed the immutable-header
+  // index from the live registries; otherwise an id-only correlation on those
+  // historical conversations cannot recompute its preference sidecar key
+  // (#607). Best-effort: a host without either list keeps the old behavior.
+  const seedKnownSessions = (): void => {
+    const seen = new Set<string>()
+    for (const registry of [
+      hostService<AccountSessionRegistry>('sessions'),
+      hostService<AccountSessionRegistry>('agents'),
+    ]) {
+      try {
+        for (const value of registry?.list?.() ?? []) {
+          const session = accountSessionOf(value)
+          if (session === undefined || seen.has(session.id)) continue
+          seen.add(session.id)
+          void bindings.remember(session).catch(() => undefined)
+        }
+      } catch {
+        // Older hosts do not expose a live list.
+      }
+    }
+  }
+  seedKnownSessions()
   // Private local account aliases (#541): state under DSH_HOME, never settings,
   // credentials or an upstream payload. One store instance shares its writer
   // queue across every region/route in this plugin instance.
@@ -2481,16 +2505,17 @@ export function apply(ctx: Context, config: Config): void {
       sessionRoute: async (session, modelId, signal) => {
         // A correlation created without Host context carries only the id.
         // Recover the immutable Session header remembered from an earlier Host
-        // observation before reading the preference. Without it the sidecar key
-        // cannot be recomputed, and defaulting to follow could bypass an
-        // explicit binding. Unknown headers therefore still fail closed.
+        // observation (or the startup live-registry seed) before reading the
+        // preference. Once recovered, follow / auto / explicit choices all use
+        // the normal routing path below; an unknown header still fails closed
+        // rather than guessing and bypassing an explicit binding (#607).
         if (session.header === undefined && session.meta === undefined) {
-          const fallback = await headerlessSessionRoute(() => bindings.headerlessSnapshot(region, session.id))
-          if (fallback === undefined) {
-            ctx.logger.warn(`dsh-connect-workbuddy: session ${session.id} has no header/meta and follows the global account; falling back`)
-            return undefined
+          const recovered = await bindings.recoverSession(session.id)
+          if (recovered === undefined) {
+            ctx.logger.warn(`dsh-connect-workbuddy: session ${session.id} has no recoverable header; refusing to guess its account route`)
+            return null
           }
-          return null
+          session = recovered
         }
         const { choice, served, confirm } = await bindings.snapshot(region, session)
         if (choice === 'follow') return undefined
@@ -7020,7 +7045,15 @@ export function apply(ctx: Context, config: Config): void {
               const agents = hostService<AccountSessionRegistry>('agents')
               const found = accountSessionForRequest(id, { sessions, agents })
               if (found === undefined) {
-                ctx.logger.warn(`dsh-connect-workbuddy: session lookup failed for ${id}; sessions=${sessions === undefined ? 'unavailable' : 'available'}, agents=${agents === undefined ? 'unavailable' : 'available'}`)
+                const present = (registry: AccountSessionRegistry | undefined): boolean => {
+                  try { return accountSessionOf(registry?.get?.(id)) !== undefined } catch { return false }
+                }
+                ctx.logger.warn(
+                  `dsh-connect-workbuddy: session lookup failed for ${id}; `
+                  + `sessions=${sessions === undefined ? 'unavailable' : 'available'}, `
+                  + `agents=${agents === undefined ? 'unavailable' : 'available'}, `
+                  + `sessionFound=${present(sessions)}, agentFound=${present(agents)}`,
+                )
               }
               return found
             },
