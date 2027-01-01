@@ -8,12 +8,16 @@
  * @module dsh-connect-workbuddy/client/AccountAliasEditor
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createElement as h } from 'react'
 import { ACCOUNT_ALIAS_PATH, withWorkBuddyRegion, type WorkBuddyWebRegion } from '../status-paths.ts'
 import { normalizeAccountAlias, type AccountAliasError } from '../account-alias.ts'
 import { resolveRequestUrl } from './request-url.ts'
 import type { Translate } from './account-labels.ts'
+
+const VIEWPORT_MARGIN = 8
+const ANCHOR_GAP = 6
+const ESTIMATED_POPOVER_HEIGHT = 178
 
 export interface AliasEditorAccount {
   accountId: string
@@ -48,13 +52,59 @@ function validationMessage(reason: AccountAliasError, t: Translate): string {
   }
 }
 
+interface AliasPopoverGeometry {
+  top: number
+  left: number
+  width: number
+  placement: 'top' | 'bottom'
+}
+
+/**
+ * Place the fixed popover inside the viewport even when the trigger has
+ * scrolled (or been laid out) outside it. The estimated height is only a
+ * first-paint fallback: the rendered height wins as soon as it is measured.
+ */
+function aliasPopoverGeometry(
+  anchor: { top: number; left: number; bottom: number; right: number },
+  viewportWidth: number,
+  viewportHeight: number,
+  measuredHeight: number,
+): AliasPopoverGeometry {
+  const height = measuredHeight > 0 ? measuredHeight : ESTIMATED_POPOVER_HEIGHT
+  const width = Math.min(320, Math.max(0, viewportWidth - VIEWPORT_MARGIN * 2))
+  const maxLeft = Math.max(VIEWPORT_MARGIN, viewportWidth - width - VIEWPORT_MARGIN)
+  const left = Math.max(VIEWPORT_MARGIN, Math.min(anchor.left, maxLeft))
+  // Measure the free space from the visible part of the trigger: once the
+  // trigger sits below or above the viewport, its raw coordinates would
+  // otherwise look like an enormous amount of room on the wrong side.
+  const visibleTop = Math.max(0, Math.min(anchor.top, viewportHeight))
+  const visibleBottom = Math.max(0, Math.min(anchor.bottom, viewportHeight))
+  const spaceBelow = viewportHeight - VIEWPORT_MARGIN - (visibleBottom + ANCHOR_GAP)
+  const spaceAbove = visibleTop - ANCHOR_GAP - VIEWPORT_MARGIN
+  const placement: 'top' | 'bottom' = spaceBelow >= height
+    ? 'bottom'
+    : spaceAbove >= height
+      ? 'top'
+      : spaceBelow >= spaceAbove ? 'bottom' : 'top'
+  const rawTop = placement === 'bottom' ? anchor.bottom + ANCHOR_GAP : anchor.top - ANCHOR_GAP - height
+  const maxTop = Math.max(VIEWPORT_MARGIN, viewportHeight - height - VIEWPORT_MARGIN)
+  const top = Math.min(Math.max(VIEWPORT_MARGIN, rawTop), maxTop)
+  return { top, left, width, placement }
+}
+
 export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<typeof h> | null {
   const { t, region, account, anchor, onChanged, onRefresh, onBusyChange, onClose } = props
   const saved = account.alias ?? ''
   const [draft, setDraft] = useState(saved)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const [measuredHeight, setMeasuredHeight] = useState(0)
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window === 'undefined' ? 1024 : window.innerWidth,
+    height: typeof window === 'undefined' ? 768 : window.innerHeight,
+  }))
   const mounted = useRef(true)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     mounted.current = true
@@ -63,6 +113,34 @@ export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<t
       onBusyChange?.(false)
     }
   }, [onBusyChange])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const syncViewport = (): void => {
+      const width = window.innerWidth
+      const height = window.innerHeight
+      setViewport(previous => (
+        previous.width === width && previous.height === height ? previous : { width, height }
+      ))
+    }
+    // A write in flight keeps the popover open through scroll and resize, so
+    // its fixed coordinates must follow the viewport and be clamped again.
+    syncViewport()
+    window.addEventListener('resize', syncViewport)
+    window.addEventListener('scroll', syncViewport, true)
+    return () => {
+      window.removeEventListener('resize', syncViewport)
+      window.removeEventListener('scroll', syncViewport, true)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const node = popoverRef.current
+    if (node === null) return
+    const measured = node.getBoundingClientRect().height
+    const next = Number.isFinite(measured) && measured > 0 ? Math.ceil(measured) : 0
+    setMeasuredHeight(previous => (previous === next ? previous : next))
+  })
 
   const updateBusy = (next: boolean): void => {
     setBusy(next)
@@ -74,17 +152,12 @@ export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<t
     ? account.accountName
     : t('row.accountDefaultLabel', { index: ordinal })
 
-  const viewportWidth = typeof window === 'undefined' ? 1024 : window.innerWidth
-  const viewportHeight = typeof window === 'undefined' ? 768 : window.innerHeight
-  const width = Math.min(320, Math.max(240, viewportWidth - 16))
-  const left = Math.max(8, Math.min(anchor.left, viewportWidth - width - 8))
-  const gap = 6
-  const estimatedHeight = 178
-  const placement = anchor.bottom + gap + estimatedHeight <= viewportHeight
-    || anchor.top - gap - estimatedHeight < 8
-    ? 'bottom'
-    : 'top'
-  const top = placement === 'bottom' ? anchor.bottom + gap : anchor.top - gap - estimatedHeight
+  const { top, left, width, placement } = aliasPopoverGeometry(
+    anchor,
+    viewport.width,
+    viewport.height,
+    measuredHeight,
+  )
 
   async function submit(clear: boolean): Promise<void> {
     const raw = clear ? '' : draft
@@ -142,6 +215,7 @@ export function AccountAliasEditor(props: AccountAliasEditorProps): ReturnType<t
   }
 
   return h('div', {
+    ref: popoverRef,
     className: 'dsm-workbuddy-pool-alias-popover',
     role: 'dialog',
     'aria-label': t('row.accountAliasEditTitle'),
