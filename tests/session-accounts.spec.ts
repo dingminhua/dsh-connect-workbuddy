@@ -160,6 +160,27 @@ it('resolves the request session from the initiating Agent before the live store
   expect(accountSessionForRequest('agent-only', services)).toBeUndefined()
 })
 
+it('recovers a scoped-out session from the live registry list (#607)', () => {
+  const stored = { id: 'stored', header: { createdAt: 2 } }
+  const services = {
+    agents: {
+      currentInitiator: () => undefined,
+      get: () => undefined,
+      list: () => [{ id: 'agent-only' }, { id: stored.id, session: stored }],
+    },
+    sessions: {
+      get: () => { throw new Error('scoped out') },
+      list: () => [stored],
+    },
+  }
+  expect(accountSessionForRequest(stored.id, services)).toBe(stored)
+  expect(accountSessionForRequest(stored.id, {
+    sessions: { list: () => [] },
+    agents: { get: () => undefined, list: () => [{ id: stored.id, session: stored }] },
+  })).toBe(stored)
+  expect(accountSessionForRequest('missing', services)).toBeUndefined()
+})
+
 it('does not let one region initialization failure poison another region snapshot', async () => {
   const root = await mkdtemp(join(tmpdir(), 'wb-routing-region-'))
   try {
