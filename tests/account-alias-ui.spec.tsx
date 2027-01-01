@@ -369,6 +369,154 @@ describe('#541 account page aliases', () => {
   })
 })
 
+describe('#613 alias popover viewport geometry', () => {
+  const originalWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+  const originalHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    if (originalWidth !== undefined) Object.defineProperty(window, 'innerWidth', originalWidth)
+    if (originalHeight !== undefined) Object.defineProperty(window, 'innerHeight', originalHeight)
+  })
+
+  function setViewport(width: number, height: number): void {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: height })
+  }
+
+  function rect(overrides: Partial<DOMRect>): DOMRect {
+    const left = overrides.left ?? 0
+    const top = overrides.top ?? 0
+    const width = overrides.width ?? 0
+    const height = overrides.height ?? 0
+    const right = overrides.right ?? left + width
+    const bottom = overrides.bottom ?? top + height
+    return {
+      x: left,
+      y: top,
+      left,
+      top,
+      right,
+      bottom,
+      width,
+      height,
+      toJSON: () => ({}),
+    } as DOMRect
+  }
+
+  /** jsdom has no layout engine, so give the rendered popover a height. */
+  function stubPopoverHeight(getHeight: () => number): void {
+    const original = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('dsm-workbuddy-pool-alias-popover')) {
+        return rect({ width: 320, height: getHeight() })
+      }
+      return original.call(this)
+    })
+  }
+
+  async function openAt(
+    m: Awaited<ReturnType<typeof mount>>,
+    name: string,
+    anchor: { top: number; bottom: number; left?: number; right?: number },
+  ): Promise<HTMLElement> {
+    const trigger = accountRow(m.container, name).querySelector<HTMLButtonElement>('.dsm-workbuddy-pool-alias-edit')
+    if (trigger === null) throw new Error(`alias trigger missing: ${name}`)
+    const left = anchor.left ?? 100
+    const right = anchor.right ?? 120
+    trigger.getBoundingClientRect = () => rect({
+      top: anchor.top,
+      bottom: anchor.bottom,
+      left,
+      right,
+      width: right - left,
+      height: anchor.bottom - anchor.top,
+    })
+    await m.click(trigger)
+    await m.settle()
+    const popover = aliasRows(m.container)[0]
+    if (popover === undefined) throw new Error(`alias popover missing: ${name}`)
+    return popover
+  }
+
+  function topOf(popover: HTMLElement): number {
+    return Number.parseFloat(popover.style.top)
+  }
+
+  it('clamps a top placement into the viewport when the anchor is below it', async () => {
+    stubFetch(() => ({ body: {} }))
+    setViewport(1024, 600)
+    const m = await mount(AccountPool, poolProps())
+    try {
+      const popover = await openAt(m, '账号A', { top: 900, bottom: 920, left: 100, right: 120 })
+      expect(popover.getAttribute('data-placement')).toBe('top')
+      expect(topOf(popover)).toBe(600 - 178 - 8)
+      expect(topOf(popover) + 178).toBeLessThanOrEqual(600 - 8)
+    } finally { await m.unmount() }
+  })
+
+  it('clamps a bottom placement into the viewport when the anchor is above it', async () => {
+    stubFetch(() => ({ body: {} }))
+    setViewport(1024, 600)
+    const m = await mount(AccountPool, poolProps())
+    try {
+      const popover = await openAt(m, '账号A', { top: -300, bottom: -280, left: 100, right: 120 })
+      expect(popover.getAttribute('data-placement')).toBe('bottom')
+      expect(topOf(popover)).toBe(8)
+    } finally { await m.unmount() }
+  })
+
+  it('uses the measured height, re-measures after the alert appears and clamps again', async () => {
+    let popoverHeight = 178
+    stubPopoverHeight(() => popoverHeight)
+    stubFetch(() => ({ body: {} }))
+    setViewport(1024, 400)
+    const m = await mount(AccountPool, poolProps())
+    try {
+      const popover = await openAt(m, '账号A', { top: 80, bottom: 100, left: 20, right: 40 })
+      expect(popover.getAttribute('data-placement')).toBe('bottom')
+      expect(topOf(popover)).toBe(106)
+      const input = popover.querySelector<HTMLInputElement>('.dsm-workbuddy-pool-alias-input')
+      if (input === null) throw new Error('alias input missing')
+      await m.typeInto(input, 'x'.repeat(33))
+      popoverHeight = 300
+      await m.click(popover.querySelector('.dsm-workbuddy-pool-alias-save') as Element)
+      expect(popover.querySelector('[role="alert"]')).not.toBeNull()
+      expect(popover.getAttribute('data-placement')).toBe('bottom')
+      expect(topOf(popover)).toBe(92)
+      expect(topOf(popover) + 300).toBeLessThanOrEqual(400 - 8)
+    } finally { await m.unmount() }
+  })
+
+  it('re-clamps on resize while a save is in flight and keeps the save lock intact', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    setViewport(1024, 600)
+    const m = await mount(AccountPool, poolProps())
+    try {
+      const popover = await openAt(m, '账号A', { top: 500, bottom: 520, left: 100, right: 120 })
+      expect(popover.getAttribute('data-placement')).toBe('top')
+      expect(topOf(popover)).toBe(316)
+      const input = popover.querySelector<HTMLInputElement>('.dsm-workbuddy-pool-alias-input')
+      if (input === null) throw new Error('alias input missing')
+      await m.typeInto(input, '工作')
+      await m.click(popover.querySelector('.dsm-workbuddy-pool-alias-save') as Element)
+      expect(input.disabled).toBe(true)
+      expect((popover.querySelector('.dsm-workbuddy-pool-alias-save') as HTMLButtonElement).disabled).toBe(true)
+
+      setViewport(1024, 400)
+      await act(async () => {
+        window.dispatchEvent(new Event('resize'))
+        window.dispatchEvent(new Event('scroll'))
+      })
+      expect(aliasRows(m.container)).toHaveLength(1)
+      expect(topOf(popover)).toBe(400 - 178 - 8)
+      expect(topOf(popover) + 178).toBeLessThanOrEqual(400 - 8)
+      expect(input.disabled).toBe(true)
+      expect((popover.querySelector('.dsm-workbuddy-pool-alias-save') as HTMLButtonElement).disabled).toBe(true)
+    } finally { await m.unmount() }
+  })
+})
+
 describe('account stylesheet bundle and final cascade', () => {
   it('includes the account-layout stylesheet in the real exported bundle', () => {
     expect(WORKBUDDY_CARD_CSS).toContain(WORKBUDDY_ACCOUNT_CSS)
