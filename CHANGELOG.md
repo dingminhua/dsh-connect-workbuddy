@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- 回复尾部积分在同一轮混用不同 provider（模型切换/路由回退导致同轮多个 step 走不同渠道）时，稳定汇总并单独渲染 WorkBuddy 自己的 `workbuddyCredits`：补齐扁平/包裹两种 `assistant` 节点与 `assistant-step` 的 `turn`/`usage`/`messageId` 读取回退，不再漏掉嵌套 `data` 的 `assistant` 节点；运行中 `assistant` 节点不计入；`assistant`/`assistant-step` 中断且未返回积分键时也如实标为「本轮已报」而非完整总量。样式补 `flex:none`，与其它渠道积分读数并排时互不挤压。
+- 回复尾部积分槽位（`conversation.chat.assistant-actions`）注册补上独立 `try/catch` 容错：此前它位于 `registerAllSlots` 数组首位却未捕获异常，一旦宿主拒绝该槽位注册，会让排在后面的设置页、模型菜单、输入框积分读数全部不再注册。保持单一注册条目与原有 `id`、优先级不变，不引入任何跨插件联动。
+
 ## 5.43.15 (2027-01-02)
 
 ### Features
