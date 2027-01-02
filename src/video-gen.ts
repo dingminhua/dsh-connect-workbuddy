@@ -30,11 +30,11 @@
  *   会拒。这里把"该模型支持哪些值"的读取与校验收进来，工具层只把用户给的值
  *   递进来、拿校验结果。
  *
- * 两个区的视频目录（2026-10-25 实测，`src/upstream.ts` 的 `fetchMediaModels`
- * 注释）：
- *   - 国内区（61 条模型）：`kling-video-v3` 与 `minimax-video-h3` 各带
- *     `text-to-video` + `image-to-video`。
- *   - 国际区（29 条）：`kling-video-v3` 带两种 video tag。
+ * 两个区的视频目录（`src/upstream.ts` 的 `fetchMediaModels` 注释）：
+ *   - 国内区：issue #621 起以 `/miora/v1/capabilities` 的 `video.generate` 为准
+ *     （模型带 `video.api === 'miora'`）；只有该能力缺失时才降级到 legacy
+ *     `/v3/config` 的 `kling-video-v3` / `minimax-video-h3`。
+ *   - 国际区：仍读 legacy `/v3/config`，`kling-video-v3` 带两种 video tag。
  * 两边目录完全不重叠，所以"以哪个区为准"由工具的 `videoToolRegionOf` 决定
  * （默认国内区优先，与 image 工具一致）。
  *
@@ -79,6 +79,8 @@ export interface WorkBuddyVideoModelConfig {
   readonly defaultSeconds?: number
   readonly minSeconds?: number
   readonly maxSeconds?: number
+  /** 文生视频没显式给 aspect_ratio 时的模型默认比例（issue #621）。 */
+  readonly defaultAspectRatio?: string
   /**
    * 以下是参考素材 / 首尾帧的能力声明（WorkBuddy 桌面端内置 CLI 的 `VideoService`
    * 按这几项做本地校验，字段名与上游目录一致）。例如国内区 `minimax-video-h3`
@@ -113,6 +115,25 @@ export interface WorkBuddyMediaModel {
   readonly name: string
   readonly tags: readonly string[]
   readonly videoGeneration?: WorkBuddyVideoModelConfig
+  /**
+   * 视频模型的能力声明（issue #621）。国内区 `video.generate` 目录条目带它；
+   * legacy 条目缺席，仍走 `/v2/videos`。形状与 `image-gen.ts` 的同名接口一致。
+   */
+  readonly video?: WorkBuddyVideoModelInfo
+}
+
+/** 生视频模型实际走的接口族（issue #621）。 */
+export type WorkBuddyVideoApi = 'miora' | 'legacy'
+
+/** `/miora/v1/capabilities` 里 `video.generate` 的模型级能力。 */
+export interface WorkBuddyVideoModelInfo {
+  readonly api: WorkBuddyVideoApi
+  readonly supportsText?: boolean
+  readonly supportsFrames?: boolean
+  readonly supportsReference?: boolean
+  readonly supportsAudioControl?: boolean
+  readonly supportsNegativePrompt?: boolean
+  readonly isDefault?: boolean
 }
 
 /** 一次生视频请求的可变部分。 */
@@ -234,6 +255,7 @@ export function readVideoGeneration(raw: unknown): WorkBuddyVideoModelConfig | u
   const minSeconds = asFiniteNumber(record['minSeconds'])
   const maxSeconds = asFiniteNumber(record['maxSeconds'])
   const aspectRatios = stringList(record['aspectRatios'])
+  const defaultAspectRatio = asString(record['defaultAspectRatio'])
   const capabilities: Record<string, boolean | number> = {}
   for (const key of VIDEO_CAPABILITY_BOOLEANS) {
     const value = asBoolean(record[key])
@@ -250,6 +272,7 @@ export function readVideoGeneration(raw: unknown): WorkBuddyVideoModelConfig | u
     ...(minSeconds === undefined ? {} : { minSeconds }),
     ...(maxSeconds === undefined ? {} : { maxSeconds }),
     ...(aspectRatios.length === 0 ? {} : { aspectRatios }),
+    ...(defaultAspectRatio === undefined ? {} : { defaultAspectRatio }),
     ...capabilities,
   }
   return Object.keys(config).length === 0 ? undefined : config
@@ -338,12 +361,14 @@ export function pickVideoModel(
     }
     return found
   }
-  const first = group[0]
+  const first = group.find(model => model.video?.isDefault === true) ?? group[0]
   if (first === undefined) {
     throw new WorkBuddyVideoError(
       `workbuddy video: 该区账号的产品配置里没有任何带 ${tag} 标签的模型（${tagLabel(tag)}）。`
-      + '国内区文生视频/图生视频是 kling-video-v3、minimax-video-h3；'
-      + '国际区 kling-video-v3 同时带这两个标签；一个都没有说明该区目录暂时没有这类模型。',
+      + '国内区应来自 capabilities 的 video.generate（视频模型由上游按账号下发，'
+      + '旧目录降级时才有 kling-video-v3、minimax-video-h3）；'
+      + '国际区 legacy 目录里 kling-video-v3 同时带这两个标签；'
+      + '一个都没有说明该区目录暂时没有这类模型。',
       'NO_VIDEO_MODEL',
     )
   }
@@ -580,10 +605,11 @@ export function resolveVideoParams(
       aspectRatio = request.aspectRatio
     }
   } else if (!isImageToVideo) {
-    const ar = request.aspectRatio ?? DEFAULT_VIDEO_ASPECT_RATIO
-    if (!VIDEO_ASPECT_RATIOS.includes(ar)) {
+    const allowed = config?.aspectRatios ?? VIDEO_ASPECT_RATIOS
+    const ar = request.aspectRatio ?? config?.defaultAspectRatio ?? DEFAULT_VIDEO_ASPECT_RATIO
+    if (!allowed.includes(ar)) {
       throw new WorkBuddyVideoError(
-        `workbuddy video: aspect_ratio 只能是 ${VIDEO_ASPECT_RATIOS.join('、')} 之一（给定 ${ar}）。`,
+        `workbuddy video: aspect_ratio 只能是 ${allowed.join('、')} 之一（给定 ${ar}）。`,
         'INVALID_ARGS',
       )
     }

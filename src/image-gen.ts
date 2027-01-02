@@ -208,10 +208,36 @@ export interface WorkBuddyMediaModel {
    * 接口）从这里带给工具层——工具不该再靠模型 id 前缀猜能力。
    */
   readonly image?: WorkBuddyImageModelInfo
+  /**
+   * 视频模型的能力声明（issue #621）。国内区 `video.generate` 目录条目带它，
+   * 工具据此选择走 miora 任务链路还是 legacy `/v2/videos`。
+   */
+  readonly video?: WorkBuddyVideoModelInfo
 }
 
 /** 生图模型实际走的接口族。国内区优先 `miora`，旧目录与回退路径是 `legacy`。 */
 export type WorkBuddyImageApi = 'miora' | 'legacy'
+
+/** 生视频模型实际走的接口族（issue #621）。 */
+export type WorkBuddyVideoApi = 'miora' | 'legacy'
+
+/**
+ * `/miora/v1/capabilities` 里 `video.generate.models[]` 的模型级能力。
+ *
+ * 时长 / 分辨率 / 比例 / 首尾帧 / 参考素材上限映射到 `videoGeneration`（与
+ * legacy 目录同一套校验）；这里只放模式与开关。字段缺席就是上游没给。
+ */
+export interface WorkBuddyVideoModelInfo {
+  readonly api: WorkBuddyVideoApi
+  readonly supportsText?: boolean
+  readonly supportsFrames?: boolean
+  readonly supportsReference?: boolean
+  /** 只有为 true 时 `enable_audio` 才允许透传；缺席表示不支持。 */
+  readonly supportsAudioControl?: boolean
+  /** 只有为 true 时 `negative_prompt` 才允许透传；缺席表示不支持。 */
+  readonly supportsNegativePrompt?: boolean
+  readonly isDefault?: boolean
+}
 
 /** 模型自己声明的像素约束（`capabilities.sizeConstraint`）。 */
 export interface WorkBuddyImageSizeConstraint {
@@ -254,6 +280,7 @@ export interface WorkBuddyMediaVideoGeneration {
   readonly minSeconds?: number
   readonly maxSeconds?: number
   readonly aspectRatios?: readonly string[]
+  readonly defaultAspectRatio?: string
   readonly supportsFirstFrame?: boolean
   readonly supportsFirstLastFrame?: boolean
   readonly lastFrameRequiresFirstFrame?: boolean
@@ -348,6 +375,7 @@ export function readVideoGeneration(raw: unknown): WorkBuddyMediaVideoGeneration
   const minSeconds = asFiniteNumber(record['minSeconds'])
   const maxSeconds = asFiniteNumber(record['maxSeconds'])
   const aspectRatios = stringList(record['aspectRatios'])
+  const defaultAspectRatio = asString(record['defaultAspectRatio'])
   // 参考素材 / 首尾帧的能力声明：字段表与 `video-gen.ts` 的 `readVideoGeneration` 同一份。
   const capabilities: Record<string, boolean | number> = {}
   for (const key of [
@@ -371,6 +399,7 @@ export function readVideoGeneration(raw: unknown): WorkBuddyMediaVideoGeneration
     ...(minSeconds === undefined ? {} : { minSeconds }),
     ...(maxSeconds === undefined ? {} : { maxSeconds }),
     ...(aspectRatios.length === 0 ? {} : { aspectRatios }),
+    ...(defaultAspectRatio === undefined ? {} : { defaultAspectRatio }),
     ...capabilities,
   }
   return Object.keys(config).length === 0 ? undefined : config

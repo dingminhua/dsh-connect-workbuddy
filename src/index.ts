@@ -3632,7 +3632,7 @@ export function apply(ctx: Context, config: Config): void {
     resolveNextCredential: mediaFailover('videoToolEnabled'),
     listMediaModels: (credential, signal) => client.fetchMediaModels(credential, signal),
     submitVideo: (credential, request, signal) => client.submitVideo(credential, request, signal),
-    pollVideoTask: (credential, taskId, signal) => client.pollVideoTask(credential, taskId, signal),
+    pollVideoTask: (credential, taskId, signal, api) => client.pollVideoTask(credential, taskId, signal, api),
     preferredVideoModel: (credential, tag) =>
       regionStateOf(current(), regionOf(credential.domain)).preferredVideoModels?.[tag],
     downloadVideo: (credential, url, signal) => client.downloadVideo(credential, url, signal),
