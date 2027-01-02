@@ -412,6 +412,8 @@ export interface WorkBuddyStatusRouteOptions {
   compactComposer?(region: WorkBuddyRegion): boolean
   /** Opt-in paid-line retry after a free-model 6004; absent reads as OFF. */
   autoPaidFallback?(region: WorkBuddyRegion): boolean
+  /** Dedicated account for DSH auto-review; absent/empty follows normal routing. */
+  autoReviewAccountId?(region: WorkBuddyRegion): string | undefined
   /**
    * Whether the composer pill shows its "· N 新模型" segment (opt-IN).
    *
@@ -1759,6 +1761,7 @@ export async function workBuddyWebStatus(
   // keep the enhanced composer rather than silently hiding its decorations.
   const compactComposer = deps.compactComposer?.(region) === true
   const autoPaidFallback = deps.autoPaidFallback?.(region) === true
+  const autoReviewAccountId = deps.autoReviewAccountId?.(region) ?? ''
   // `?? false`, unlike the line above: showing "N new models" is a claim the
   // user has to opt into, so an older Host that cannot answer is not consent.
   const showNewModelsInMainUi = deps.showNewModelsInMainUi?.(region) ?? false
@@ -1850,6 +1853,7 @@ export async function workBuddyWebStatus(
       showCreditsInMainUi,
       compactComposer,
       autoPaidFallback,
+      autoReviewAccountId,
       showNewModelsInMainUi,
       imageToolEnabled,
       videoToolEnabled,
@@ -1929,6 +1933,7 @@ export async function workBuddyWebStatus(
       showCreditsInMainUi,
       compactComposer,
       autoPaidFallback,
+      autoReviewAccountId,
       showNewModelsInMainUi,
       creditPosition,
       imageToolEnabled,
@@ -1982,6 +1987,7 @@ export async function workBuddyWebStatus(
     showCreditsInMainUi,
     compactComposer,
     autoPaidFallback,
+    autoReviewAccountId,
     creditPosition,
     imageToolEnabled,
     videoToolEnabled,

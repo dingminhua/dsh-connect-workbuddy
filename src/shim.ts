@@ -26,7 +26,7 @@ import { preferredAccountName, workbuddyAccountId } from './auth.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyRefusalReport } from './off-thinking.ts'
 import { usageOfChunk } from './body-report.ts'
-import { accountSession, accountSessionId, attachWorkBuddyCreditSettlement, recordWorkBuddyCooldown, recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
+import { accountPurpose, accountSession, accountSessionId, attachWorkBuddyCreditSettlement, recordWorkBuddyCooldown, recordWorkBuddyCredit, WORKBUDDY_CREDIT_HEADER } from './turn-credit-capture.ts'
 import type { AccountSession } from './session-accounts.ts'
 import type { WorkBuddyStreamSummary, WorkBuddyUsageCounts } from './body-report.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
@@ -228,8 +228,8 @@ export interface WorkBuddyShimOptions {
   prepareAccount?: (signal?: AbortSignal, modelId?: string) => Promise<void | number>
   onSessionServed?: (session: string, account: string) => void | Promise<void>
   /** Explicit session routes return a request-owned credential, never a store override. */
-  sessionRoute?: (session: AccountSession, model: string | undefined, signal: AbortSignal) => Promise<
-    { credential: WorkBuddyCredential; confirm(id: string): Promise<void> } | number | null | undefined>
+  sessionRoute?: (session: AccountSession, model: string | undefined, signal: AbortSignal, purpose?: string) => Promise<
+    { credential: WorkBuddyCredential; confirm(id: string): Promise<void>; accountLocked?: boolean } | number | null | undefined>
   /** Official free → paid route for one model, or undefined when disabled/unpaired. */
   paidFallbackFor?: (modelId: string) => string | undefined
   /** CN only. Absent for legacy pools; a blocked request never enters the failover loop. */
@@ -2163,8 +2163,9 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     const sessionId = accountSessionId(req.headers[WORKBUDDY_CREDIT_HEADER])
     const session = accountSession(req.headers[WORKBUDDY_CREDIT_HEADER])
       ?? (sessionId === undefined ? undefined : { id: sessionId })
+    const purpose = accountPurpose(req.headers[WORKBUDDY_CREDIT_HEADER])
     const route = session && options.sessionRoute
-      ? await options.sessionRoute(session, requestModelId, controller.signal).catch(() => null)
+      ? await options.sessionRoute(session, requestModelId, controller.signal, purpose).catch(() => null)
       : undefined
     if (controller.signal.aborted) return
     if (route === null) {
@@ -2562,7 +2563,8 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       }
     }
 
-    while (!pause && !result.ok && isFailoverWorthy(result.kind) && failoverAccount !== undefined && paidFallback === undefined) {
+    while (!pause && !result.ok && isFailoverWorthy(result.kind) && failoverAccount !== undefined
+      && paidFallback === undefined && route?.accountLocked !== true) {
       // A client that hung up is not waiting for a better account.
       if (controller.signal.aborted) break
       recordAttempt(credential, result)
@@ -3128,7 +3130,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       if (controller.signal.aborted) return
       const actual = workbuddyAccountId(target)
       try {
-        if (session) await options.onSessionServed?.(session.id, actual)
+        if (session && route?.accountLocked !== true) await options.onSessionServed?.(session.id, actual)
         await route?.confirm(actual)
       } catch {
         logger?.warn('dsh-connect-workbuddy: could not persist session affinity')
@@ -3166,7 +3168,8 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         recordAttempt(retryCredential, attempt, activeModelId)
         // The paid-line fallback is a same-account, one-retry contract. Its
         // markup-only recovery must not turn into an account failover either.
-        if (paidFallback !== undefined || pause || !isFailoverWorthy(attempt.kind) || failoverAccount === undefined) break
+        if (paidFallback !== undefined || route?.accountLocked === true
+          || pause || !isFailoverWorthy(attempt.kind) || failoverAccount === undefined) break
         if (controller.signal.aborted) break
         const next = await failoverAccount(retryTried, activeModelId).catch(() => undefined)
         if (next === undefined) break

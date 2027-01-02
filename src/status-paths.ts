@@ -738,7 +738,7 @@ const REGION_MAP_FOREIGN_KEYS: ReadonlySet<string> = new Set([
   // The section's own fields.
   'authFile', 'accountId', 'accounts', 'regions', 'cliBridge',
   // One region slot's fields.
-  'enabled', 'showCreditsInMainUi', 'compactComposer', 'autoPaidFallback', 'creditPosition', 'lastCatalog',
+  'enabled', 'showCreditsInMainUi', 'compactComposer', 'autoPaidFallback', 'autoReviewAccountId', 'creditPosition', 'lastCatalog',
   'enabledModelIds', 'imageModelIds', 'imageToolEnabled', 'preferredImageModel', 'offModelIds',
   'contextBudgets', 'defaultThinkingEfforts', 'pool',
 ])
@@ -788,6 +788,7 @@ function slotConfigWeight(slot: Record<string, unknown>): number {
   if (slot['showCreditsInMainUi'] === false) weight += 1
   if (slot['compactComposer'] === true) weight += 1
   if (slot['autoPaidFallback'] === true) weight += 1
+  if (typeof slot['autoReviewAccountId'] === 'string' && slot['autoReviewAccountId'] !== '') weight += 1
   if (slot['imageToolEnabled'] === true) weight += 1
   if (typeof slot['preferredImageModel'] === 'string' && slot['preferredImageModel'] !== '') weight += 1
   return weight
@@ -1129,6 +1130,12 @@ export function regionAutoPaidFallbackOf(value: unknown, region: WorkBuddyWebReg
   return regionSlotOf(value, region)['autoPaidFallback'] === true
 }
 
+/** Dedicated WorkBuddy account for DSH auto-review requests; empty follows normal routing. */
+export function regionAutoReviewAccountIdOf(value: unknown, region: WorkBuddyWebRegion): string {
+  const accountId = regionSlotOf(value, region)['autoReviewAccountId']
+  return typeof accountId === 'string' ? accountId : ''
+}
+
 /**
  * Whether the model may call the image-generation tool in one region.
  *
@@ -1317,6 +1324,18 @@ export function nextRegionAutoPaidFallback(
   return nextRegionSlots(regionsMapOf(value), region, {
     ...regionSlotOf(value, region),
     autoPaidFallback: enabled,
+  })
+}
+
+/** Build the next region map for the dedicated auto-review account. */
+export function nextRegionAutoReviewAccountId(
+  value: unknown,
+  region: WorkBuddyWebRegion,
+  accountId: string,
+): Record<string, unknown> {
+  return nextRegionSlots(regionsMapOf(value), region, {
+    ...regionSlotOf(value, region),
+    autoReviewAccountId: accountId,
   })
 }
 
@@ -1877,6 +1896,8 @@ export type WorkBuddyWebUsage =
     compactComposer?: boolean
     /** Opt-in paid-line retry after a free-model 6004. */
     autoPaidFallback?: boolean
+    /** Dedicated account for DSH auto-review; absent/empty follows normal routing. */
+    autoReviewAccountId?: string
     showNewModelsInMainUi?: boolean
     /**
      * Whether the model may call the image-generation tool here (opt-in).
@@ -2101,6 +2122,8 @@ export type WorkBuddyWebUsage =
     compactComposer?: boolean
     /** Opt-in paid-line retry after a free-model 6004. */
     autoPaidFallback?: boolean
+    /** Dedicated account for DSH auto-review; absent/empty follows normal routing. */
+    autoReviewAccountId?: string
     /**
      * Whether this region's composer pill shows its "· N 新模型" segment
      * (opt-IN; absent means off). See the signed-out variant above for why

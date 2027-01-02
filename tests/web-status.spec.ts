@@ -261,6 +261,16 @@ describe('workBuddyWebStatus', () => {
     expect(signedOut.autoPaidFallback).toBe(true)
   })
 
+  it('publishes the dedicated auto-review account on signed-in and signed-out documents', async () => {
+    const selected = await workBuddyWebStatus(deps({ autoReviewAccountId: () => 'account-a' }), 'cn', { detail: 'fast' })
+    if (selected.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    expect(selected.autoReviewAccountId).toBe('account-a')
+
+    const follow = await workBuddyWebStatus(deps(), 'cn', { detail: 'fast' })
+    if (follow.status !== 'signed-in') throw new Error('fixture must resolve as signed-in')
+    expect(follow.autoReviewAccountId).toBe('')
+  })
+
   it('stamps the signed-in document with the same hashed id the ledger snapshot is filed under (#448 review #1)', async () => {
     // The statistics panel sends this id back on the ledger GET so that route
     // can stay a pure read (no pool scan, no vault sync). It MUST equal the id

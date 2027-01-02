@@ -29,6 +29,7 @@ import { lapsingOf } from './credit-lapse.ts'
 import { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createElement as h } from 'react'
 import { AccountChoices } from './SessionAccount.tsx'
+import { AutoReviewAccountPicker } from './AutoReviewAccountPicker.tsx'
 import { accountDisplayLabel, accountDisplayLabels } from './account-labels.ts'
 import type { ErrorInfo, ReactElement, ReactNode } from 'react'
 import {
@@ -4739,7 +4740,17 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                   cached shell stays mounted after the final row disappears. */}
               {managementPool === undefined
                 ? signedIn
-                  ? <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
+                  ? <>
+                      <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
+                      <AutoReviewAccountPicker
+                        region={activeRegion}
+                        t={t}
+                        accounts={status.accounts}
+                        hostValue={status.autoReviewAccountId}
+                        {...settingsScope === undefined ? {} : { settingsScope }}
+                        onChanged={() => { void refreshUsage(activeRegion) }}
+                      />
+                    </>
                   : null
                 : (
                     <AccountPool
@@ -4747,7 +4758,17 @@ function WorkBuddyCardBody({ t, settingsScope, view, surface, backToConversation
                       region={activeRegion}
                       pool={managementPool}
                       {...signedIn
-                        ? { sessionAccount: <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} /> }
+                        ? { sessionAccount: <>
+                            <AccountChoices key={`${activeRegion}|${accountAliasKey}`} region={activeRegion} t={t} />
+                            <AutoReviewAccountPicker
+                              region={activeRegion}
+                              t={t}
+                              accounts={status.accounts}
+                              hostValue={status.autoReviewAccountId}
+                              {...managementSettingsScope === undefined ? {} : { settingsScope: managementSettingsScope }}
+                              onChanged={() => { void refreshUsage(activeRegion) }}
+                            />
+                          </> }
                         : {}}
                       {...managementOnly ? { managementOnly: true } : {}}
                       {...managementSettingsScope === undefined ? {} : { settingsScope: managementSettingsScope }}

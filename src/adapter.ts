@@ -1766,7 +1766,7 @@ class EffortNormalizingAdapter extends PiAiAdapter {
     const accountUsage = options.sessionId !== undefined && options.purpose === undefined
     if (!options.sessionId && options.provider !== WORKBUDDY_PROVIDER) return stream(pinned)
     const session = options.sessionId === undefined ? undefined : this.resolveSession(options.sessionId)
-    return captureWorkBuddyCredits(() => stream(pinned), accountUsage, options.sessionId, session)
+    return captureWorkBuddyCredits(() => stream(pinned), accountUsage, options.sessionId, session, options.purpose)
   }
 
   /**
