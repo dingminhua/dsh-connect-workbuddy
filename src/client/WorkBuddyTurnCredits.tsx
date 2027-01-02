@@ -16,21 +16,57 @@ interface AssistantMessage {
   interrupted?: unknown
 }
 
+/**
+ * Normalize one chat node into the fields this readout sums.
+ *
+ * TWO `assistant` PAYLOAD LAYOUTS EXIST ACROSS HOST LINES. The flat
+ * `AssistantMessageNode` record puts `messageId` / `turn` / `usage` on the node
+ * itself with no `data` member at all, while wrapped projections nest them under
+ * `data` (`{ kind: 'assistant', data: { status, turn, usage } }`). Reading only
+ * the root dropped every wrapped node — and when a Turn mixed requests from two
+ * providers, dropping one provider's steps made the footer miss its own earlier
+ * calls in that Turn. Reading `node` first with `data` as fallback accepts both.
+ *
+ * `assistant-step` nodes also keep `usage` and `turn` on `data` and a mirror on
+ * `finalNode`; preferring `final.usage` (the settled message's charge) and
+ * falling back `data.usage` / `final.turn` keeps collapsed steps counted once.
+ */
 function assistantMessage(value: unknown): AssistantMessage | undefined {
   if (typeof value !== 'object' || value === null || !('kind' in value)) return undefined
-  if (value.kind === 'assistant') return value as AssistantMessage
-  if (value.kind !== 'assistant-step' || !('data' in value)) return undefined
-  const data = value.data as {
+  const node = value as {
+    kind?: unknown
+    messageId?: unknown
+    turn?: unknown
+    usage?: AssistantMessage['usage']
+    status?: unknown
+    interrupted?: unknown
+    data?: unknown
+  }
+  const data = (typeof node.data === 'object' && node.data !== null ? node.data : undefined) as {
     status?: unknown
     turn?: unknown
     usage?: AssistantMessage['usage']
-    finalNode?: AssistantMessage
+    messageId?: unknown
+    interrupted?: unknown
+    finalNode?: { messageId?: unknown, turn?: unknown, usage?: AssistantMessage['usage'], interrupted?: unknown }
   } | undefined
+
+  if (node.kind === 'assistant') {
+    if (data?.status === 'running' || node.status === 'running') return undefined
+    return {
+      messageId: node.messageId ?? data?.messageId,
+      turn: node.turn ?? data?.turn,
+      usage: node.usage ?? data?.usage,
+      interrupted: node.interrupted === true || data?.interrupted === true
+        || node.status === 'interrupted' || data?.status === 'interrupted',
+    }
+  }
+  if (value.kind !== 'assistant-step' || !('data' in value)) return undefined
   const final = data?.finalNode
   if (!final || data.status === 'running') return undefined
   return {
-    messageId: final.messageId,
-    turn: data.turn,
+    messageId: final.messageId ?? data.messageId,
+    turn: data.turn ?? final.turn,
     usage: final.usage ?? data.usage,
     interrupted: data.status === 'interrupted' || final.interrupted === true,
   }
@@ -76,6 +112,11 @@ export function turnCreditsForMessage(nodes: readonly unknown[], messageId: stri
         if (index.has(messageId)) continue
         index.set(messageId, credits)
       }
+      // An interrupted request often never received a settlement frame, so its
+      // `workbuddyCredits` key can be absent rather than null. That missing frame
+      // is still a hole in the sum: mark the total partial before the early
+      // return, not only when a numeric or null charge happens to be present.
+      if (interrupted === true) credits.incomplete = true
       const amount = usage?.workbuddyCredits
       if (amount === undefined) continue
       if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0) {
@@ -85,7 +126,6 @@ export function turnCreditsForMessage(nodes: readonly unknown[], messageId: stri
       } else {
         credits.incomplete = true
       }
-      if (interrupted === true) credits.incomplete = true
     }
     indexes.set(nodes, index)
   }

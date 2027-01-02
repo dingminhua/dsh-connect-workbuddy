@@ -941,19 +941,29 @@ export function apply(ctx: WorkBuddyClientContext): void {
       }
     }
 
-    const registerTurnCredits = (): (() => void) =>
-      ctx.slots.inject('conversation.chat.assistant-actions' as never, () => (ctx.slots as unknown as {
-        register(
-          options: { name: string; id: string; order: number; locale: string; inject: () => { t: typeof t } },
-          component: typeof WorkBuddyTurnCredits,
-        ): () => void
-      }).register({
-        name: 'conversation.chat.assistant-actions',
-        id: 'dsh-connect-workbuddy-turn-credits',
-        order: 35,
-        locale: namespace,
-        inject: () => ({ t }),
-      }, WorkBuddyTurnCredits))
+    // Isolated by its own try/catch like every other entry in `registerAllSlots`:
+    // this call is FIRST in that list, and an uncaught throw here previously
+    // aborted the whole array literal — skipping the settings section, model
+    // menu and composer readouts — whenever a host rejected this one seat.
+    const registerTurnCredits = (): (() => void) | undefined => {
+      try {
+        return ctx.slots.inject('conversation.chat.assistant-actions' as never, () => (ctx.slots as unknown as {
+          register(
+            options: { name: string; id: string; order: number; locale: string; inject: () => { t: typeof t } },
+            component: typeof WorkBuddyTurnCredits,
+          ): () => void
+        }).register({
+          name: 'conversation.chat.assistant-actions',
+          id: 'dsh-connect-workbuddy-turn-credits',
+          order: 35,
+          locale: namespace,
+          inject: () => ({ t }),
+        }, WorkBuddyTurnCredits))
+      } catch (error: unknown) {
+        console.error('[dsh-connect-workbuddy] turn credits slot failed to register (host provider unaffected):', error)
+        return undefined
+      }
+    }
 
     /**
      * Every slot this plugin contributes, and how to (re)create them.
