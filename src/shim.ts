@@ -2167,7 +2167,21 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       ? await options.sessionRoute(session, requestModelId, controller.signal).catch(() => null)
       : undefined
     if (controller.signal.aborted) return
-    if (route === null) return writeOpenAIError(res, 403, 'account_unavailable', 'WorkBuddy session account unavailable; check the account or pool.')
+    if (route === null) {
+      // A missing session route is a temporary account/pool availability
+      // failure, not a credential rejection. The host maps 401/403 to AUTH and
+      // renders "API key is invalid"; 503 keeps the honest message visible.
+      // Suppress in-place retries because a cooling pool does not recover on
+      // the host's 0.5–10s backoff schedule.
+      return writeOpenAIError(
+        res,
+        503,
+        'account_unavailable',
+        'WorkBuddy session account unavailable; check the account or pool.',
+        undefined,
+        { 'x-should-retry': 'false' },
+      )
+    }
     if (typeof route === 'number') return writeCascadePause(req, res, { until: route })
     const until = route ? undefined : await prepareAccount?.(controller.signal, requestModelId).catch(error => {
       logger?.warn('dsh-connect-workbuddy: pool account selection failed', error)

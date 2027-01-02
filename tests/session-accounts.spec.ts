@@ -98,6 +98,8 @@ it('does not bypass a shared cooldown or fall back when a session lookup fails',
   try {
     await shim.ready
     const statuses: number[] = []
+    let failureBody = ''
+    let failureRetry: string | null = null
     async function* stream() {
       const res = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
         method: 'POST', headers: { authorization: `Bearer ${shim.token()}`, 'content-type': 'application/json',
@@ -105,13 +107,18 @@ it('does not bypass a shared cooldown or fall back when a session lookup fails',
         body: JSON.stringify({ model: 'hy4flash-free', stream: true, messages: [{ role: 'user', content: 'test' }] }),
       })
       statuses.push(res.status)
-      await res.text()
+      failureBody = await res.text()
+      failureRetry = res.headers.get('x-should-retry')
     }
     for await (const _ of captureWorkBuddyCredits(stream, true, 'fixture')) { /* consume */ }
     expect(routed).toBe(0)
     held = false
     for await (const _ of captureWorkBuddyCredits(stream, true, 'fixture')) { /* consume */ }
-    expect(statuses).toEqual([429, 403])
+    expect(statuses).toEqual([429, 503])
+    expect(JSON.parse(failureBody)).toMatchObject({
+      error: { type: 'account_unavailable', code: 'account_unavailable' },
+    })
+    expect(failureRetry).toBe('false')
     expect([routed, resolved, sent]).toEqual([1, 0, 0])
   } finally { await shim.close() }
 })
@@ -130,6 +137,8 @@ it('fails closed when a requested session route has no live session', async () =
   try {
     await shim.ready
     let status = 0
+    let body = ''
+    let retry: string | null = null
     async function* stream() {
       const res = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
         method: 'POST', headers: { authorization: `Bearer ${shim.token()}`, 'content-type': 'application/json',
@@ -137,10 +146,15 @@ it('fails closed when a requested session route has no live session', async () =
         body: JSON.stringify({ model: 'hy4flash-free', stream: true, messages: [{ role: 'user', content: 'test' }] }),
       })
       status = res.status
-      await res.text()
+      body = await res.text()
+      retry = res.headers.get('x-should-retry')
     }
     for await (const _ of captureWorkBuddyCredits(stream, true, 'missing-session')) { /* consume */ }
-    expect({ status, resolved, sent }).toEqual({ status: 403, resolved: 0, sent: 0 })
+    expect({ status, resolved, sent }).toEqual({ status: 503, resolved: 0, sent: 0 })
+    expect(JSON.parse(body)).toMatchObject({
+      error: { type: 'account_unavailable', code: 'account_unavailable' },
+    })
+    expect(retry).toBe('false')
   } finally { await shim.close() }
 })
 
