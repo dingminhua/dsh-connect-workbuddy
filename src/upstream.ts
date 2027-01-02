@@ -7937,7 +7937,14 @@ export class WorkBuddyUpstreamClient {
         try {
           return await this.mioraUploadMedia(credential, media.bytes, media.mimeType, combined)
         } catch (error: unknown) {
-          if (error instanceof WorkBuddyImageError && error.code === 'INVALID_ARGS') throw error
+          if (error instanceof WorkBuddyImageError) {
+            // Upload happens before task creation, but AUTH / RATE_LIMIT /
+            // OUT_OF_CREDIT still need their real classification: the video
+            // tool's submit failover keys off those codes. Flattening every
+            // upload failure to REJECTED would both mislead the user and
+            // prevent a healthy account from taking over (#621 review).
+            throw this.mioraVideoError(error, 'submit')
+          }
           // 上传发生在 POST /tasks 之前：任务没建、没扣积分，换号重试是安全的。
           throw new WorkBuddyVideoError(
             `workbuddy video: 上传${kind} 素材失败：`

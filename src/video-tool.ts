@@ -880,16 +880,35 @@ export function createVideoTool(deps: VideoToolDeps, options: VideoToolOptions =
         const hasVisualInput = imageInput !== undefined || lastImageInput !== undefined
           || referenceImageInputs !== undefined || referenceVideoInputs !== undefined
         const tag = hasVisualInput ? VIDEO_TAG_IMAGE_TO_VIDEO : VIDEO_TAG_TEXT_TO_VIDEO
+        const hasFramesInput = imageInput !== undefined || lastImageInput !== undefined
+        const hasReferenceInput = (referenceImageInputs?.length ?? 0) > 0
+          || (referenceVideoInputs?.length ?? 0) > 0
+          || (referenceAudioInputs?.length ?? 0) > 0
+        const mioraMode = hasFramesInput ? 'frames' : hasReferenceInput ? 'reference' : 'text'
+        const supportsMioraMode = (candidate: WorkBuddyMediaModel): boolean => {
+          const info = candidate.video
+          if (info?.api !== 'miora') return true
+          return mioraMode === 'frames'
+            ? info.supportsFrames === true
+            : mioraMode === 'reference'
+              ? info.supportsReference === true
+              : info.supportsText === true
+        }
         // 谁写的名字决定写错了谁负责：显式 `model` 是这次调用者写的，不在组里
         // 就报错；钉住的偏好是用户上次在卡片上点的，目录变了就可能失效，那种
         // 情况按「没填」处理、回落组内第一个，不拿一个过期偏好卡住整次生成。
         const pinned = requestedModel === undefined ? deps.preferredVideoModel?.(credential, tag) : undefined
+        // An explicitly named model must still reach the capability check below
+        // so the caller gets the precise "this model does not support frames"
+        // error. Only automatic/pinned selection filters out models that cannot
+        // serve the requested miora mode.
+        const selectionModels = requestedModel === undefined ? models.filter(supportsMioraMode) : models
         let model: WorkBuddyMediaModel
         try {
-          model = pickVideoModel(models, requestedModel ?? pinned, tag)
+          model = pickVideoModel(selectionModels, requestedModel ?? pinned, tag)
         } catch (error: unknown) {
           if (requestedModel !== undefined || pinned === undefined) throw error
-          model = pickVideoModel(models, undefined, tag)
+          model = pickVideoModel(selectionModels, undefined, tag)
         }
         chosen = model
 
@@ -897,10 +916,6 @@ export function createVideoTool(deps: VideoToolDeps, options: VideoToolOptions =
         // reference），能力声明里没开的模式、audio 与 negative_prompt 都在这里
         // 本地拒绝——一条请求都不发，避免上游静默忽略后照常扣积分。
         const mioraVideo = model.video?.api === 'miora' ? model.video : undefined
-        const hasFramesInput = imageInput !== undefined || lastImageInput !== undefined
-        const hasReferenceInput = (referenceImageInputs?.length ?? 0) > 0
-          || (referenceVideoInputs?.length ?? 0) > 0
-          || (referenceAudioInputs?.length ?? 0) > 0
         if (mioraVideo !== undefined) {
           if (hasFramesInput && hasReferenceInput) {
             throw new WorkBuddyVideoError(

@@ -684,6 +684,34 @@ describe('issue #621: upstream miora video execution (mock fetch)', () => {
       'https://copilot.tencent.com/v2/videos/tasks',
     ])
   })
+
+  it.each([
+    [401, 'AUTH'],
+    [429, 'RATE_LIMIT'],
+    [402, 'OUT_OF_CREDIT'],
+  ] as const)('preserves upload HTTP %i as %s instead of flattening it to REJECTED', async (status, code) => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(url)
+      if (url.endsWith('/miora/v1/uploads')) {
+        return jsonResponse({
+          code: status === 402 ? 14018 : status,
+          msg: status === 402 ? 'credits exhausted' : 'upload rejected',
+        }, status)
+      }
+      throw new Error(`unexpected request: ${url}`)
+    })
+    const error = await new WorkBuddyUpstreamClient().submitVideo(credential(), {
+      model: 'minimax-video-h3-lite',
+      prompt: 'a cat surfing',
+      seconds: 6,
+      image: PNG_DATA_URL,
+      api: 'miora',
+    }).catch((thrown: unknown) => thrown as WorkBuddyVideoError) as WorkBuddyVideoError
+    expect(error).toBeInstanceOf(WorkBuddyVideoError)
+    expect(error.code).toBe(code)
+    expect(urls).toEqual(['https://copilot.tencent.com/miora/v1/uploads'])
+  })
 })
 
 function mioraModels(): readonly WorkBuddyMediaModel[] {
@@ -749,6 +777,29 @@ describe('issue #621: video tool miora routing and local validation', () => {
       seconds: 10,
       resolution: '1080p',
     })
+  })
+
+  it('selects a reference-capable model when the default model only supports frames', async () => {
+    const submitVideo = vi.fn(async (..._args: unknown[]) => ({ taskId: 'task-1', warnings: [] }))
+    const tool = createVideoTool(videoDeps(mioraModels(), { submitVideo }))
+    await tool.execute({
+      prompt: 'same character, new scene',
+      reference_images: [PNG_DATA_URL],
+    }, {})
+    const request = submitVideo.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(request['model']).toBe('reference-video-model')
+    expect(request['api']).toBe('miora')
+  })
+
+  it('honors the capability default even when it is not the first roster row', async () => {
+    const submitVideo = vi.fn(async (..._args: unknown[]) => ({ taskId: 'task-1', warnings: [] }))
+    const models = mioraModels()
+    const pixverse = models.find(model => model.id === 'pixverse-video-v7')!
+    const minimax = models.find(model => model.id === 'minimax-video-h3-lite')!
+    const tool = createVideoTool(videoDeps([pixverse, minimax], { submitVideo }))
+    await tool.execute({ prompt: 'a cat surfing' }, {})
+    const request = submitVideo.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(request['model']).toBe('minimax-video-h3-lite')
   })
 
   it('rejects negative_prompt and enable_audio when the miora model does not declare support', async () => {

@@ -361,7 +361,7 @@ export function pickVideoModel(
     }
     return found
   }
-  const first = group[0]
+  const first = group.find(model => model.video?.isDefault === true) ?? group[0]
   if (first === undefined) {
     throw new WorkBuddyVideoError(
       `workbuddy video: 该区账号的产品配置里没有任何带 ${tag} 标签的模型（${tagLabel(tag)}）。`
