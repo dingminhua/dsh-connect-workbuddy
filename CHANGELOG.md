@@ -1,5 +1,22 @@
 # Changelog
 
+## 5.43.15 (2027-01-02)
+
+### Features
+
+- CN 媒体目录接入 `/miora/v1/capabilities` 的 `video.generate`，miora 视频存在时作为主目录，缺失时才按类降级 legacy；视频执行支持 uploads → tasks → batch-get、视频 artifact、实际积分、取消与下载（PR #629）。
+- 启动后的非紧急后台任务默认延迟 20 秒，并按任务/区域槽位错峰与抖动；`startupDelaySec=0` 可恢复即时启动，手动操作与会话请求不受影响（PR #627）。
+- DSH auto-review 请求支持每区域专用账号 `autoReviewAccountId`，独立可用性检查、禁止 failover/DSML 换号，不污染主会话 serving/affinity（PR #628）。
+
+### Fixes
+
+- 会话账号/池临时不可用改为 HTTP 503 + `account_unavailable`，避免宿主统一显示为 API key is invalid；真正凭据失效仍保持 401/403（PR #626）。
+- miora 视频上传错误保留 AUTH/限流/额度分类，自动选模型按 text/frames/reference 能力预过滤并尊重目录默认模型（PR #629）。
+
+### Notes
+
+- miora 视频 direct task body 尚缺真实抓包证实，已在代码与文档标明证据边界；#611 等待新日志复测，#477 共享桌面会话吊销仍未修复。
+
 ## 5.43.14 (2027-01-01)
 
 ### Features
