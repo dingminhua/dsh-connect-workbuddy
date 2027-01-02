@@ -191,6 +191,12 @@ import {
 } from './auto-checkin.ts'
 import type { AutoCheckinState } from './auto-checkin.ts'
 import { dayKeyFor } from './day-boundary.ts'
+import {
+  createStartupGate,
+  STARTUP_DELAY_DEFAULT_SEC,
+  STARTUP_DELAY_MAX_SEC,
+  startupTaskKey,
+} from './startup-stagger.ts'
 import { readAutoCheckinState, writeAutoCheckinState } from './auto-checkin-store.ts'
 import { localDay, pruneLedgerFiles, readLedger, readRegionLedgers, writeLedgerDay } from './ledger-store.ts'
 import type { LedgerDay } from './ledger-store.ts'
@@ -981,6 +987,21 @@ export interface Config {
    */
   pollIntervalMs?: number
   /**
+   * Delay before the FIRST run of the non-urgent background jobs (issue #623).
+   *
+   * One global value because the startup burst spans both regions and every task
+   * family: auto check-in, growth redeem/activity, Buddy travel, credential
+   * renewal and the scheduled price refresh. Each task/region also gets a
+   * deterministic three-second slot and additive random jitter in
+   * `src/startup-stagger.ts`, so the first arms do not all land together.
+   *
+   * Only the first arm is gated. A manual button, a request path and a switch the
+   * user flips later are untouched; `0` restores the old immediate start. The day
+   * key is still computed when the tick EXECUTES, never when it is armed, so a
+   * delayed check-in cannot claim yesterday's reward.
+   */
+  startupDelaySec?: number
+  /**
    * SDK 功能的**总开关**（默认开）。
    *
    * 关掉之后：不发现 SDK 目录、不起取 token 的子进程、不后台预热——真实值档因此
@@ -1305,7 +1326,7 @@ const regionStateConfig = z.object({
    * It refreshes ONLY prices and promotions — never availability. See
    * `withLiveMultipliers` for why that separation is load-bearing.
    */
-  autoRefreshMultipliers: z.boolean().default(true).description("Re-read this region's model credit multipliers and promotion badges every few hours (opt-out). Read-only and free — it sends no chat request — and it never adds or removes a model, so the model list and your selection stay exactly as saved."),
+  autoRefreshMultipliers: z.boolean().default(true).description("Re-read this region's model credit multipliers and promotion badges every few hours (opt-out). Read-only and free — it sends no chat request — and it never adds or removes a model, so the model list and your selection stay exactly as saved. Its first pass also runs shortly after startup, staggered by startupDelaySec."),
   /**
    * How often that refresh runs, in HOURS, from a closed set.
    *
@@ -1322,7 +1343,7 @@ const regionStateConfig = z.object({
     z.const(24),
   ])
     .default(6)
-    .description('How often the automatic price refresh runs: 1, 3, 6 (default), 12 or 24 hours. It also runs once right after the harness starts. Ignored while autoRefreshMultipliers is off.'),
+    .description('How often the automatic price refresh runs: 1, 3, 6 (default), 12 or 24 hours. It also runs once shortly after the harness starts, delayed and staggered by startupDelaySec. Ignored while autoRefreshMultipliers is off.'),
   /**
    * Whether the composer pill carries its "· N 新模型" segment (opt-IN, default
    * off).
@@ -1720,6 +1741,14 @@ export const Config: z<Config> = z.object({
     ])
       .default(5 * 60_000)
       .description('How often the card refreshes its account table: 60000 (1 min), 300000 (5 min, default), 600000 (10 min), 1800000 (30 min) or 3600000 (60 min), in milliseconds. One refresh costs a credits read plus a check-in read per pooled account, so this is the setting that decides the plugin\'s upstream request volume. The composer account panel follows this value so the two surfaces cannot disagree about one account.'),
+  ) as unknown as z<number>,
+  startupDelaySec: asVolatile(
+    z.number()
+      .step(1)
+      .min(0)
+      .max(STARTUP_DELAY_MAX_SEC)
+      .default(STARTUP_DELAY_DEFAULT_SEC)
+      .description(`Delay in seconds before the first automatic check-in, growth, travel, credential-renewal and price-refresh pass after startup (default ${STARTUP_DELAY_DEFAULT_SEC}). Each task/region is additionally staggered by 3 seconds and jittered by 0-3 seconds; 0 disables the startup delay and restores immediate start. Manual actions, chat requests, and the check-in day boundary are unaffected.`),
   ) as unknown as z<number>,
   deviceSdkEnabled: asVolatile(
     z.boolean()
@@ -6085,6 +6114,16 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   /**
+   * One-shot startup gate shared by every background timer family (issue #623).
+   *
+   * `readBaseDelaySec` is live rather than a captured number: a saved
+   * `startupDelaySec` must reach the first arm without a reload. The gate's
+   * `delayFor` returns 0 for every later arm, so turning a switch on after launch
+   * still starts immediately; see `src/startup-stagger.ts`.
+   */
+  const startupGate = createStartupGate(() => unwrapVolatile(current().startupDelaySec))
+
+  /**
    * The automatic daily check-in (issue #191).
    *
    * A single timer per region, armed only when the user ticks the switch. The
@@ -6210,7 +6249,9 @@ export function apply(ctx: Context, config: Config): void {
   function syncAutoCheckin(): void {
     for (const region of autoCheckinRegions()) {
       if (autoCheckinEnabled(region)) {
-        if (autoCheckinTimers[region] === undefined) scheduleAutoCheckin(region, 0)
+        if (autoCheckinTimers[region] === undefined) {
+          scheduleAutoCheckin(region, startupGate.delayFor(startupTaskKey('auto-checkin', region)))
+        }
         continue
       }
       const timer = autoCheckinTimers[region]
@@ -6242,13 +6283,15 @@ export function apply(ctx: Context, config: Config): void {
    * rows already saved. Nothing spends credits, nothing adds or withdraws a
    * model, and nothing writes the user's selection.
    *
-   * WHY IT RUNS IMMEDIATELY AT STARTUP. `lastAttemptAtMs` starts absent, and
+   * WHY IT RUNS AT STARTUP. `lastAttemptAtMs` starts absent, and
    * `isMultiplierRefreshDue` answers "due" for that state — so the first tick
-   * fires at once. That is not redundant with the startup catalog read: the
-   * startup read is a FULL directory refresh whose result is the runtime
-   * catalog, while this is the narrow "reprice what is saved" answer whose
-   * outcome the card reports. The user asked for the prices to be current the
-   * moment the harness is, not six hours later.
+   * is owed as soon as the harness starts. That is not redundant with the
+   * startup catalog read: the startup read is a FULL directory refresh whose
+   * result is the runtime catalog, while this is the narrow "reprice what is
+   * saved" answer whose outcome the card reports. Issue #623 moved this first
+   * tick behind `startupDelaySec` plus the task/region slot and jitter, so it
+   * still runs in the startup window without joining the burst; `0` restores
+   * the immediate start.
    *
    * The state is IN MEMORY ONLY (`MultiplierRefreshState`): a restart
    * necessarily re-reads anyway, so a persisted timestamp would only let a new
@@ -6437,7 +6480,7 @@ export function apply(ctx: Context, config: Config): void {
       if (multiplierRefreshEnabled(region)) {
         const hours = multiplierRefreshHours(region)
         if (multiplierTimers[region] === undefined) {
-          armMultiplierTimer(region, 0)
+          armMultiplierTimer(region, startupGate.delayFor(startupTaskKey('multiplier-refresh', region)))
           continue
         }
         if (multiplierArmedHours[region] !== hours) {
@@ -6627,7 +6670,9 @@ export function apply(ctx: Context, config: Config): void {
       for (const region of GROWTH_REGIONS) {
         const key = growthKey(cap, region)
         if (growthEnabled(cap, region)) {
-          if (growthTimers[key] === undefined) scheduleGrowth(cap, region, 0)
+          if (growthTimers[key] === undefined) {
+            scheduleGrowth(cap, region, startupGate.delayFor(startupTaskKey(cap, region)))
+          }
           continue
         }
         const timer = growthTimers[key]
@@ -6742,7 +6787,9 @@ export function apply(ctx: Context, config: Config): void {
     if (travelSignal.aborted) return
     for (const region of TRAVEL_REGIONS) {
       if (travelEnabled(region)) {
-        if (travelTimers[region] === undefined) scheduleTravel(region, 0)
+        if (travelTimers[region] === undefined) {
+          scheduleTravel(region, startupGate.delayFor(startupTaskKey('travel', region)))
+        }
         continue
       }
       const timer = travelTimers[region]
@@ -6865,7 +6912,9 @@ export function apply(ctx: Context, config: Config): void {
   function syncCredentialRefresh(): void {
     for (const region of CREDENTIAL_REGIONS) {
       if (credentialRefreshEnabled(region)) {
-        if (credentialTimers[region] === undefined) scheduleCredentialRefresh(region, 0)
+        if (credentialTimers[region] === undefined) {
+          scheduleCredentialRefresh(region, startupGate.delayFor(startupTaskKey('credential-refresh', region)))
+        }
         continue
       }
       const timer = credentialTimers[region]

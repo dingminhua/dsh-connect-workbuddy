@@ -143,7 +143,10 @@ async function mount(
   options: { readonly emptyHome?: boolean } = {},
 ): Promise<number[]> {
   routes = []
-  liveConfig = config
+  // Issue #623: this file waits on the first multiplier tick with real timers
+  // and asserts the backoff/interval delays. Pin the old immediate start so the
+  // startup gate (covered by `issue623-startup-stagger.spec.ts`) is out of its way.
+  liveConfig = { startupDelaySec: 0, ...config }
   if (options.emptyHome === true) {
     // See `emptyAuthFile`: without this the real vault decides the outcome.
     const home = await mkdtemp(join(tmpdir(), 'wb-robust-home-'))
@@ -166,7 +169,7 @@ async function mount(
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(WebServer)
   await ctx.plugin(MemorySettings)
-  WorkBuddy.apply(ctx, config as WorkBuddy.Config)
+  WorkBuddy.apply(ctx, liveConfig as WorkBuddy.Config)
   return delays
 }
 

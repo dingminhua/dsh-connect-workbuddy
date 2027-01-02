@@ -197,7 +197,10 @@ async function discoverAccountId(authFile: string): Promise<string> {
 /** Mount the plugin with a real `apply()` and the given config. */
 async function mount(config: Record<string, unknown> = {}): Promise<Context> {
   routes = []
-  liveConfig = { ...stagingConfig, ...config }
+  // Issue #623: pool-e2e waits on automatic ticks with real timers. Pin the
+  // old immediate start here so this suite keeps testing the check-in/growth
+  // behaviour it owns rather than waiting out the default startup delay.
+  liveConfig = { startupDelaySec: 0, ...stagingConfig, ...config }
   stagingConfig = {}
   const ctx = new Context()
   await ctx.plugin(FakeWebServer)
