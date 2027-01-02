@@ -6,6 +6,8 @@
 > `completed` 时（见「上游协议 / 计费」）；时长越长、分辨率越高，实扣越多。
 >
 > 2026-12-17 更新：完整说明书（原 929 字符的工具 description 与十二个参数的完整说明）可由运行时 skill `workbuddy-draw-video` 按需承载。顶层配置 `runtimeSkillGuides` 默认关闭；只有显式开启且 skills 注册成功时，工具 schema 才留精简入口与短参数说明。运行时 skill 正文在保留全部行为规则的前提下去重压缩到 1860 字符（原 2323，降约 20%）；能力开关关闭、skills 服务缺席、注册失败或被卸载时保留旧版完整 description；下文提到「工具描述里写明」的规则均指这份说明书。启用前请确认没有同名高优先级 skill 覆盖 `workbuddy-draw-video`：宿主对同名 runtime skill 采用 first-wins，项目 skill 的优先级也高于 runtime skill。
+>
+> 2027-01-02 更新（issue #621）：国内区视频目录改以 `/miora/v1/capabilities` 的 `video.generate` 为准；模型带 `video.api === 'miora'` 时执行链走 `/miora/v1/uploads` → `POST /miora/v1/tasks`（`capability: video.generate`，`params.type` 为 `text` / `frames` / `reference`）→ `POST /miora/v1/tasks/batch-get`，产物取视频 artifact、扣费取 `billing.actual_credit`，取消与下载复用既有逻辑。legacy `/v2/videos/*` 仅在 miora 没有视频模型（目录降级）或国际区时使用。目录字段映射与请求体形状以 issue #621 与现有 miora 生图约定为准；其中 frames/reference 的素材键名（`first_frame` / `last_frame` / `reference_*`，每项 `{file_key}`）尚缺真实抓包证实，详见 `src/video-miora.ts` 头部「证据边界」。
 
 ## 结论
 

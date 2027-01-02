@@ -90,9 +90,12 @@ import {
   parseVideoSubmission,
   parseVideoTask,
   describeVideoFailure,
+  type WorkBuddyVideoApi,
+  type WorkBuddyVideoErrorCode,
   type WorkBuddyVideoOutcome,
   type WorkBuddyVideoSubmission,
 } from './video-gen.ts'
+import { buildMioraVideoTaskBody, parseMioraVideoModels } from './video-miora.ts'
 import { offRefused } from './off-thinking.ts'
 import { attachPromos, parseWorkBuddyPromos } from './promo.ts'
 import type { WorkBuddyPromo } from './promo.ts'
@@ -1029,6 +1032,29 @@ function sleepForMiora(ms: number, signal: AbortSignal, taskId: string): Promise
     const onAbort = (): void => {
       clearTimeout(timer)
       reject(new WorkBuddyImageError(`workbuddy image: 生图任务已取消（task ${taskId}）。`, 'CANCELLED'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** miora 视频任务轮询的等待；abort 时抛 POLL_TIMEOUT，由调用方先取消任务再上抛。 */
+function sleepForMioraVideo(ms: number, signal: AbortSignal, taskId: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timeout = (): WorkBuddyVideoError => new WorkBuddyVideoError(
+      `workbuddy video: 轮询被取消或超时（task ${taskId}）。`,
+      'POLL_TIMEOUT',
+    )
+    if (signal.aborted) {
+      reject(timeout())
+      return
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(timeout())
     }
     signal.addEventListener('abort', onAbort, { once: true })
   })
@@ -6419,21 +6445,33 @@ export function requestEvidenceOf(bodyJson: string): {
 const LEGACY_VIDEO_TAGS: readonly string[] = [VIDEO_TAG_TEXT_TO_VIDEO, VIDEO_TAG_IMAGE_TO_VIDEO]
 
 /**
- * CN 媒体目录合并（issue #605）：miora capabilities 提供生图模型，
- * legacy `/v3/config` 仍是视频模型的唯一来源。
+ * CN 媒体目录合并（issue #605 / #621）。
  *
- * miora 条目在前且优先：legacy 里同 id 的旧生图条目（没有 `image` 能力声明）
- * 不得覆盖它。legacy 只贡献带视频 tag 的条目；miora 已列出的 id 一律跳过。
+ * - miora `image.generate` 提供生图模型；miora `video.generate` 存在时它就是
+ *   CN 的视频目录（不再并入 legacy 视频）。
+ * - 只有某一类在 miora 里为空时，才用 legacy 补这一类：legacy 视频仅在 miora
+ *   没有任何视频模型时降级进来；legacy 生图仅在 miora 没有任何生图模型时补位。
+ * - miora 条目在前且优先，任何同 id 的 legacy 条目都不覆盖也不重复追加。
  */
-function mergeMioraWithLegacyVideo(
-  miora: readonly WorkBuddyMediaModel[],
+function mergeMioraWithLegacyMedia(
+  mioraImages: readonly WorkBuddyMediaModel[],
+  mioraVideos: readonly WorkBuddyMediaModel[],
   legacy: readonly WorkBuddyMediaModel[],
 ): readonly WorkBuddyMediaModel[] {
-  const merged = [...miora]
-  const known = new Set(miora.map(model => model.id))
-  for (const model of legacy) {
-    if (!model.tags.some(tag => LEGACY_VIDEO_TAGS.includes(tag))) continue
+  const merged = [...mioraImages]
+  const known = new Set(merged.map(model => model.id))
+  for (const model of mioraVideos) {
     if (known.has(model.id)) continue
+    known.add(model.id)
+    merged.push(model)
+  }
+  const hasMioraImages = mioraImages.length > 0
+  const hasMioraVideos = mioraVideos.length > 0
+  for (const model of legacy) {
+    if (known.has(model.id)) continue
+    const isVideo = model.tags.some(tag => LEGACY_VIDEO_TAGS.includes(tag))
+    // legacy 条目已被 selectMediaModels(MEDIA_TAGS) 过滤过，只剩生图 / 视频两类。
+    if (isVideo ? hasMioraVideos : hasMioraImages) continue
     known.add(model.id)
     merged.push(model)
   }
@@ -7185,10 +7223,11 @@ export class WorkBuddyUpstreamClient {
    * 这是一次 EXTRA 读取，不是「复用目录那一次」：`fetchModels` 的结果被投影成
    * 聊天目录就丢掉了媒体标签，所以这里必须再读一遍同一份文档。它是只读 GET、
    * 不花积分，且工具侧有 5 分钟缓存，但「零新增请求」的说法不成立，别那么写。
-   * 国内区先读 `/miora/v1/capabilities` 取生图模型（issue #579），再读
-   * `/v3/config` 合并视频模型（issue #605）：同 id 时保留 miora 条目，legacy
-   * 的生图条目不会覆盖也不会并入。miora 读不到或为空时整份退回 legacy；
-   * 合并阶段 legacy 读失败时保留 miora 生图模型并上报降级。
+   * 国内区先读 `/miora/v1/capabilities` 取生图与视频模型（issue #579 / #621），
+   * 再按需读 `/v3/config`：miora 已有视频时它就是 CN 视频目录，legacy 视频只在
+   * miora 视频为空时降级补位（issue #605 的旧行为）；同 id 时保留 miora 条目，
+   * legacy 生图只在 miora 生图为空时补位。miora 读不到或两类都为空时整份退回
+   * legacy；合并阶段 legacy 读失败时保留已拿到的 miora 模型并上报降级。
    * 国内区与 {@link fetchModels} 一样走 `/v3` → `/v2` 降级：上游一旦不答
    * `/v3`，聊天目录会降级而这里不能变成一个原始异常。
    */
@@ -7254,9 +7293,12 @@ export class WorkBuddyUpstreamClient {
     // `/v3/config` 只下发旧的 alpha；新模型与无水印模型只在 capabilities 里。
     // 读不到或读到空目录都退回旧目录，绝不让一次只读探针的抖动把生图功能整块拿掉。
     //
-    // issue #605：capabilities 只有 `image.generate`，视频模型仍只在 legacy
-    // `/v3/config` 里。miora 非空时不能提前返回，必须同时读旧目录并合并视频
-    // 模型，否则生视频工具看不到任何视频条目，只会报 NO_VIDEO_MODEL。
+    // issue #605：capabilities 只有 `image.generate` 时，视频模型仍只在 legacy
+    // `/v3/config` 里，miora 生图非空不能提前返回，必须读旧目录并合并视频模型。
+    //
+    // issue #621：capabilities 也下发 `video.generate`。miora 视频存在时它就是
+    // CN 视频目录（与 App 一致），legacy 视频只在 miora 没有任何视频模型时降级
+    // 补位；两类都齐时不再读 legacy，省掉一次只读请求。
     try {
       const response = await fetch(
         `${chatBase(credential, this.cnBaseOf())}${MIORA_API_PREFIX}${MIORA_CAPABILITIES_PATH}`,
@@ -7290,10 +7332,14 @@ export class WorkBuddyUpstreamClient {
       if (typeof envelope?.['code'] === 'number' && envelope['code'] !== 0) {
         throw describeMioraFailure(response.status, text)
       }
-      const models = parseMioraImageModels(payload)
-      if (models.length > 0) {
-        // 旧目录失败不能把已经拿到的生图模型一起带走，所以降级成「只有生图」
-        // 并把这次降级报出来。
+      const imageModels = parseMioraImageModels(payload)
+      const videoModels = parseMioraVideoModels(payload)
+      if (imageModels.length > 0 || videoModels.length > 0) {
+        if (imageModels.length > 0 && videoModels.length > 0) {
+          return mergeMioraWithLegacyMedia(imageModels, videoModels, [])
+        }
+        // 生图或视频缺一类时才读旧目录补位；旧目录失败不能把已经拿到的 miora
+        // 模型一起带走，所以降级成「只有 miora」并把这次降级报出来。
         let legacy: readonly WorkBuddyMediaModel[] = []
         try {
           legacy = await readLegacyMedia()
@@ -7304,10 +7350,10 @@ export class WorkBuddyUpstreamClient {
             + (error instanceof Error ? error.message : String(error)),
           )
         }
-        return mergeMioraWithLegacyVideo(models, legacy)
+        return mergeMioraWithLegacyMedia(imageModels, videoModels, legacy)
       }
       this.onFallback?.(
-        'CN miora capabilities returned no image.generate models; falling back to legacy media catalog',
+        'CN miora capabilities returned no image.generate or video.generate models; falling back to legacy media catalog',
       )
     } catch (error: unknown) {
       this.onFallback?.(
@@ -7676,13 +7722,30 @@ export class WorkBuddyUpstreamClient {
         'INVALID_ARGS',
       )
     }
-    const bytes = Buffer.from(parsed.base64, 'base64')
+    return await this.mioraUploadMedia(
+      credential,
+      Buffer.from(parsed.base64, 'base64'),
+      parsed.mime,
+      signal,
+    )
+  }
+
+  /**
+   * 上传一份原始素材（图片 / 视频 / 音频）拿 `file_key`：先 POST 元数据，再按
+   * 响应里的 upload.url PUT 原字节（与生图参考图同一个 `/uploads` 接口）。
+   */
+  private async mioraUploadMedia(
+    credential: WorkBuddyCredential,
+    bytes: Uint8Array,
+    mimeType: string,
+    signal: AbortSignal,
+  ): Promise<string> {
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     const payload = await this.mioraCall(
       credential,
       'POST',
       MIORA_UPLOADS_PATH,
-      { mime_type: parsed.mime, bytes: bytes.length, sha256 },
+      { mime_type: mimeType, bytes: bytes.byteLength, sha256 },
       signal,
     )
     const upload = parseMioraUpload(payload)
@@ -7702,7 +7765,7 @@ export class WorkBuddyUpstreamClient {
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined)
         throw new WorkBuddyImageError(
-          `workbuddy image: 上传参考图失败（HTTP ${response.status}）。`,
+          `workbuddy image: 上传素材失败（HTTP ${response.status}）。`,
           'UPSTREAM',
         )
       }
@@ -7725,6 +7788,311 @@ export class WorkBuddyUpstreamClient {
       this.onFallback?.(
         `CN miora cancel ${taskId} failed: ${error instanceof Error ? error.message : String(error)}`,
       )
+    }
+  }
+
+  /** 把 miora 的图片域错误翻成视频域错误，保留 AUTH / 限流 / 额度等可决策分类。 */
+  private mioraVideoError(
+    error: unknown,
+    phase: 'submit' | 'poll',
+    taskId?: string,
+  ): WorkBuddyVideoError {
+    if (error instanceof WorkBuddyVideoError) return error
+    if (error instanceof WorkBuddyImageError) {
+      const codeMap: Record<string, WorkBuddyVideoErrorCode> = phase === 'submit'
+        ? {
+          AUTH: 'AUTH',
+          RATE_LIMIT: 'RATE_LIMIT',
+          OUT_OF_CREDIT: 'OUT_OF_CREDIT',
+          NO_ROUTE: 'NO_ROUTE',
+          INVALID_ARGS: 'REJECTED',
+          EMPTY_RESULT: 'EMPTY_RESULT',
+          CANCELLED: 'POLL_TIMEOUT',
+        }
+        : {
+          AUTH: 'AUTH',
+          RATE_LIMIT: 'RATE_LIMIT',
+          OUT_OF_CREDIT: 'OUT_OF_CREDIT',
+          NO_ROUTE: 'NO_ROUTE',
+          EMPTY_RESULT: 'EMPTY_RESULT',
+          CANCELLED: 'POLL_TIMEOUT',
+        }
+      const base = error.message.replace(/^workbuddy image:/, 'workbuddy video:')
+      const message = taskId === undefined || base.includes(taskId)
+        ? base
+        : `${base}（task ${taskId}）`
+      return new WorkBuddyVideoError(message, codeMap[error.code] ?? 'UPSTREAM')
+    }
+    return new WorkBuddyVideoError(
+      `workbuddy video: ${phase === 'submit' ? '提交' : '轮询'}生视频任务失败：`
+      + (error instanceof Error ? error.message : String(error))
+      + (taskId === undefined ? '' : `（task ${taskId}）`),
+      'UPSTREAM',
+    )
+  }
+
+  /**
+   * 读取一份待上传的素材（data URL 或 http(s) URL），返回 MIME 与原始字节。
+   *
+   * miora 视频的 `params` 只收 uploads 返回的 file_key，不能像 legacy 那样直接
+   * 传外链或 data URL；所以参考视频 / 音频的 http(s) 也要先下载成字节再上传。
+   */
+  private async readMioraVideoMediaInput(
+    value: string,
+    kind: 'image' | 'video' | 'audio',
+    signal: AbortSignal,
+  ): Promise<{ readonly mimeType: string; readonly bytes: Uint8Array }> {
+    const text = value.trim()
+    let mimeType: string | undefined
+    let bytes: Uint8Array
+    if (text.startsWith('data:')) {
+      const match = /^data:([^;,]+);base64,(.*)$/s.exec(text)
+      if (match === null) {
+        throw new WorkBuddyVideoError(
+          `workbuddy video: ${kind} 素材的 data URL 格式不对（需要 data:${kind}/*;base64,...）。`,
+          'INVALID_ARGS',
+        )
+      }
+      mimeType = match[1]?.trim().toLowerCase()
+      bytes = Buffer.from(match[2] ?? '', 'base64')
+    } else if (/^https?:\/\//i.test(text)) {
+      let response: Response
+      try {
+        response = await fetch(text, { signal })
+      } catch (error: unknown) {
+        throw new WorkBuddyVideoError(
+          `workbuddy video: 下载${kind} 素材失败（${text}）：`
+          + (error instanceof Error ? error.message : String(error)),
+          'REJECTED',
+        )
+      }
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined)
+        throw new WorkBuddyVideoError(
+          `workbuddy video: 下载${kind} 素材失败（HTTP ${response.status}）：${text}`,
+          'REJECTED',
+        )
+      }
+      mimeType = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase()
+      bytes = new Uint8Array(await response.arrayBuffer())
+    } else {
+      throw new WorkBuddyVideoError(
+        `workbuddy video: ${kind} 素材必须是 data URL 或 http(s) URL，收到无法上传的来源。`,
+        'INVALID_ARGS',
+      )
+    }
+    if (mimeType === undefined || !(kind === 'image'
+      ? ['image/png', 'image/jpeg', 'image/webp'].includes(mimeType)
+      : mimeType.startsWith(`${kind}/`))) {
+      throw new WorkBuddyVideoError(
+        `workbuddy video: miora 不接受这个${kind} 素材类型（${mimeType ?? '未知'}）。`,
+        'INVALID_ARGS',
+      )
+    }
+    if (bytes.byteLength === 0) {
+      throw new WorkBuddyVideoError(`workbuddy video: ${kind} 素材是空文件。`, 'INVALID_ARGS')
+    }
+    return { mimeType, bytes }
+  }
+
+  /**
+   * 国内区 miora 视频提交（issue #621）：素材逐个 `/uploads` → `POST /tasks`
+   * （`capability: 'video.generate'`，`params.type` 为 text / frames / reference）。
+   *
+   * 提交前失败（读素材、上传、参数）都没有创建任务，归为不会进冷却的错误；
+   * 提交成功后由 {@link pollMioraVideoTask} 轮询 batch-get。
+   */
+  private async submitMioraVideo(
+    credential: WorkBuddyCredential,
+    request: {
+      readonly model: string
+      readonly prompt: string
+      readonly seconds: number
+      readonly negativePrompt?: string | undefined
+      readonly image?: string | undefined
+      readonly lastImage?: string | undefined
+      readonly referenceImages?: readonly string[] | undefined
+      readonly referenceVideos?: readonly string[] | undefined
+      readonly referenceAudios?: readonly string[] | undefined
+      readonly resolution?: string | undefined
+      readonly aspectRatio?: string | undefined
+      readonly enableAudio?: boolean | undefined
+    },
+    signal?: AbortSignal,
+  ): Promise<WorkBuddyVideoSubmission> {
+    const combined = signal ?? AbortSignal.timeout(VIDEO_TIMEOUT_MS)
+    try {
+      const hasFrames = request.image !== undefined || request.lastImage !== undefined
+      const hasReferences = (request.referenceImages?.length ?? 0) > 0
+        || (request.referenceVideos?.length ?? 0) > 0
+        || (request.referenceAudios?.length ?? 0) > 0
+      if (hasFrames && hasReferences) {
+        throw new WorkBuddyVideoError(
+          'workbuddy video: miora 视频任务只能选一种模式：首尾帧（image / last_image）与参考素材不能同时给。',
+          'INVALID_ARGS',
+        )
+      }
+      const upload = async (value: string, kind: 'image' | 'video' | 'audio'): Promise<string> => {
+        const media = await this.readMioraVideoMediaInput(value, kind, combined)
+        try {
+          return await this.mioraUploadMedia(credential, media.bytes, media.mimeType, combined)
+        } catch (error: unknown) {
+          if (error instanceof WorkBuddyImageError && error.code === 'INVALID_ARGS') throw error
+          // 上传发生在 POST /tasks 之前：任务没建、没扣积分，换号重试是安全的。
+          throw new WorkBuddyVideoError(
+            `workbuddy video: 上传${kind} 素材失败：`
+            + (error instanceof Error ? error.message : String(error)),
+            'REJECTED',
+          )
+        }
+      }
+      const firstFrameKey = request.image === undefined ? undefined : await upload(request.image, 'image')
+      const lastFrameKey = request.lastImage === undefined ? undefined : await upload(request.lastImage, 'image')
+      const referenceImageKeys: string[] = []
+      for (const image of request.referenceImages ?? []) referenceImageKeys.push(await upload(image, 'image'))
+      const referenceVideoKeys: string[] = []
+      for (const video of request.referenceVideos ?? []) referenceVideoKeys.push(await upload(video, 'video'))
+      const referenceAudioKeys: string[] = []
+      for (const audio of request.referenceAudios ?? []) referenceAudioKeys.push(await upload(audio, 'audio'))
+
+      const type: 'text' | 'frames' | 'reference' = hasFrames ? 'frames' : hasReferences ? 'reference' : 'text'
+      const body = buildMioraVideoTaskBody({
+        model: request.model,
+        prompt: request.prompt,
+        type,
+        seconds: request.seconds,
+        ...(request.resolution === undefined ? {} : { resolution: request.resolution }),
+        ...(request.aspectRatio === undefined ? {} : { aspectRatio: request.aspectRatio }),
+        ...(request.enableAudio === undefined ? {} : { enableAudio: request.enableAudio }),
+        ...(request.negativePrompt === undefined ? {} : { negativePrompt: request.negativePrompt }),
+        ...(firstFrameKey === undefined ? {} : { firstFrameKey }),
+        ...(lastFrameKey === undefined ? {} : { lastFrameKey }),
+        ...(referenceImageKeys.length === 0 ? {} : { referenceImageKeys }),
+        ...(referenceVideoKeys.length === 0 ? {} : { referenceVideoKeys }),
+        ...(referenceAudioKeys.length === 0 ? {} : { referenceAudioKeys }),
+      })
+      const idempotencyKey = `video-${createHash('sha256')
+        .update(`${randomUUID()}:${Date.now()}`)
+        .digest('hex')
+        .slice(0, 40)}`
+      const payload = await this.mioraCall(
+        credential,
+        'POST',
+        MIORA_TASKS_PATH,
+        body,
+        combined,
+        { 'Idempotency-Key': idempotencyKey },
+      )
+      const state = parseMioraSubmittedTask(payload)
+      return { taskId: state.taskId, warnings: [] }
+    } catch (error: unknown) {
+      if (combined.aborted && !(error instanceof WorkBuddyVideoError)) {
+        throw new WorkBuddyVideoError('workbuddy video: 提交生视频任务被取消或超时。', 'POLL_TIMEOUT')
+      }
+      throw this.mioraVideoError(error, 'submit')
+    }
+  }
+
+  /**
+   * 轮询一个 miora 视频任务：`POST /tasks/batch-get` 到终态，成功时取全部视频
+   * artifact 与 `billing.actual_credit`。取消 / 超时 / 轮询路由缺失时复用
+   * {@link cancelMioraTask} 尽力取消任务；下载仍由 {@link downloadVideo} 负责。
+   */
+  private async pollMioraVideoTask(
+    credential: WorkBuddyCredential,
+    taskId: string,
+    signal?: AbortSignal,
+  ): Promise<WorkBuddyVideoOutcome> {
+    const startedAt = Date.now()
+    const combined = signal === undefined
+      ? AbortSignal.timeout(VIDEO_POLL_TIMEOUT_MS)
+      : AbortSignal.any([signal, AbortSignal.timeout(VIDEO_POLL_TIMEOUT_MS)])
+    const timeoutError = (): WorkBuddyVideoError => new WorkBuddyVideoError(
+      `workbuddy video: 轮询被取消或超时（task ${taskId}）。`,
+      'POLL_TIMEOUT',
+    )
+    let state: MioraTaskState = { taskId, status: 'pending' }
+    let transientFailures = 0
+    for (;;) {
+      if (combined.aborted) {
+        await this.cancelMioraTask(credential, taskId)
+        throw timeoutError()
+      }
+      if (Date.now() - startedAt > VIDEO_POLL_TIMEOUT_MS) {
+        await this.cancelMioraTask(credential, taskId)
+        throw timeoutError()
+      }
+      let listPayload: unknown
+      try {
+        listPayload = await this.mioraCall(
+          credential,
+          'POST',
+          MIORA_TASK_BATCH_GET_PATH,
+          { task_ids: [taskId] },
+          combined,
+        )
+      } catch (error: unknown) {
+        if (combined.aborted) {
+          await this.cancelMioraTask(credential, taskId)
+          throw timeoutError()
+        }
+        const wrapped = this.mioraVideoError(error, 'poll', taskId)
+        if (wrapped.code === 'NO_ROUTE') await this.cancelMioraTask(credential, taskId)
+        const backoff = VIDEO_POLL_TRANSIENT_BACKOFF_MS[transientFailures]
+        if (wrapped.code === 'UPSTREAM' && backoff !== undefined
+          && Date.now() - startedAt + backoff <= VIDEO_POLL_TIMEOUT_MS) {
+          transientFailures += 1
+          try {
+            await sleepForMioraVideo(backoff, combined, taskId)
+          } catch {
+            await this.cancelMioraTask(credential, taskId)
+            throw timeoutError()
+          }
+          continue
+        }
+        throw wrapped
+      }
+      let tasks: MioraTaskState[]
+      try {
+        tasks = parseMioraTaskList(listPayload)
+      } catch (error: unknown) {
+        throw this.mioraVideoError(error, 'poll', taskId)
+      }
+      const next = tasks.find(task => task.taskId === taskId)
+      if (next !== undefined) state = next
+      if (isMioraTerminalStatus(state.status)) break
+      const delay = Math.min(10_000, Math.max(50, state.nextPollAfterMs ?? 2_000))
+      try {
+        await sleepForMioraVideo(delay, combined, taskId)
+      } catch {
+        await this.cancelMioraTask(credential, taskId)
+        throw timeoutError()
+      }
+    }
+    if (state.status !== 'succeeded') {
+      const errorCode = state.error?.code
+      const message = state.error?.message ?? `任务状态 ${state.status}`
+      if (state.status === 'cancelled' || state.status === 'canceled') {
+        throw new WorkBuddyVideoError(`workbuddy video: 生视频任务已取消（task ${taskId}）。`, 'TASK_FAILED')
+      }
+      throw new WorkBuddyVideoError(
+        `workbuddy video: 生视频任务失败（task ${taskId}`
+        + `${errorCode === undefined ? '' : `, error_code ${errorCode}`}）: ${message}`,
+        'TASK_FAILED',
+      )
+    }
+    const videos = state.videos ?? []
+    if (videos.length === 0) {
+      throw new WorkBuddyVideoError(
+        state.videoArtifactExpired === true
+          ? `workbuddy video: 生视频任务已完成但结果已过期（task ${taskId}）；重新生成会再次扣积分。`
+          : `workbuddy video: 生视频任务已完成但没有返回视频 URL（task ${taskId}）。`,
+        'EMPTY_RESULT',
+      )
+    }
+    return {
+      videos,
+      ...(state.credit === undefined ? {} : { credit: state.credit }),
     }
   }
 
@@ -7756,9 +8124,14 @@ export class WorkBuddyUpstreamClient {
       readonly resolution?: string | undefined
       readonly aspectRatio?: string | undefined
       readonly enableAudio?: boolean | undefined
+      /** `'miora'` 时走国内区 miora 任务链路（issue #621）；缺省仍是 legacy。 */
+      readonly api?: WorkBuddyVideoApi | undefined
     },
     signal?: AbortSignal,
   ): Promise<WorkBuddyVideoSubmission> {
+    if (regionOf(credential.domain) === 'cn' && request.api === 'miora') {
+      return await this.submitMioraVideo(credential, request, signal)
+    }
     // 与桌面端内置 CLI 同一判据：任何视觉输入（首尾帧、参考图、参考视频）都算图生视频。
     const isImageToVideo = request.image !== undefined || request.lastImage !== undefined
       || (request.referenceImages?.length ?? 0) > 0 || (request.referenceVideos?.length ?? 0) > 0
@@ -7814,7 +8187,11 @@ export class WorkBuddyUpstreamClient {
     credential: WorkBuddyCredential,
     taskId: string,
     signal?: AbortSignal,
+    api?: WorkBuddyVideoApi,
   ): Promise<WorkBuddyVideoOutcome> {
+    if (regionOf(credential.domain) === 'cn' && api === 'miora') {
+      return await this.pollMioraVideoTask(credential, taskId, signal)
+    }
     const startedAt = Date.now()
     const ownSignal = signal ?? AbortSignal.timeout(VIDEO_TIMEOUT_MS)
     // 用 AbortSignal.any 让调用方的 signal 也能中断轮询。

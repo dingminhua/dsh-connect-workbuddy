@@ -250,7 +250,7 @@ describe('miora 请求体与错误映射', () => {
 })
 
 describe('upstream miora 链路（mock fetch）', () => {
-  it('CN fetchMediaModels 从 capabilities 发现生图模型，再读 legacy 补视频模型', async () => {
+  it('CN fetchMediaModels 同时从 capabilities 发现生图与视频模型（issue #621 起不再读 legacy）', async () => {
     const urls: string[] = []
     const headers: Record<string, string>[] = []
     vi.stubGlobal('fetch', async (url: string, init: { headers: Record<string, string> }) => {
@@ -270,7 +270,6 @@ describe('upstream miora 链路（mock fetch）', () => {
       .fetchMediaModels(credential({ domain: 'www.codebuddy.cn' }))
     expect(urls).toEqual([
       'https://copilot.tencent.com/miora/v1/capabilities',
-      'https://copilot.tencent.com/v3/config',
     ])
     expect(models.map(model => model.id)).toEqual([
       'hy-image-3.5', 'hy-image-3.5-preview', 'minimax-image-h3', 'kling-image-v4', 'kling-video-v3',
@@ -278,6 +277,8 @@ describe('upstream miora 链路（mock fetch）', () => {
     const hy = models.find(model => model.id === 'hy-image-3.5')
     expect(hy?.name).toBe('Hunyuan Image 3.5')
     expect(hy?.image?.api).toBe('miora')
+    const kling = models.find(model => model.id === 'kling-video-v3')
+    expect(kling?.video?.api).toBe('miora')
     expect(headers[0]?.['Authorization']).toBe('Bearer token')
   })
 

@@ -100,12 +100,12 @@ export function mioraDataOf(payload: unknown): unknown {
 }
 
 /**
- * 在 capabilities 响应里定位 `key === "image.generate"` 那条。
+ * 在 capabilities 响应里定位 `key === key` 那条（`image.generate` / `video.generate`）。
  *
  * 支持 `{data:{capabilities:[...]}}`、`{capabilities:[...]}`、数组本身，以及
  * 把 capability 对象直接放在顶层的形状；解析不到返回 undefined。
  */
-function extractImageCapability(payload: unknown): JsonRecord | undefined {
+export function findMioraCapability(payload: unknown, key: string): JsonRecord | undefined {
   const visit = (value: unknown, depth: number): JsonRecord | undefined => {
     if (depth > 4) return undefined
     if (Array.isArray(value)) {
@@ -117,20 +117,24 @@ function extractImageCapability(payload: unknown): JsonRecord | undefined {
     }
     const record = asRecord(value)
     if (record === undefined) return undefined
-    if (record['key'] === MIORA_IMAGE_CAPABILITY) return record
+    if (record['key'] === key) return record
     if (Array.isArray(record['capabilities'])) return visit(record['capabilities'], depth + 1)
     const capabilitiesRecord = asRecord(record['capabilities'])
     if (capabilitiesRecord !== undefined) {
-      const byKey = asRecord(capabilitiesRecord[MIORA_IMAGE_CAPABILITY])
-      if (byKey !== undefined) return { key: MIORA_IMAGE_CAPABILITY, ...byKey }
+      const byKey = asRecord(capabilitiesRecord[key])
+      if (byKey !== undefined) return { key, ...byKey }
       return visit(capabilitiesRecord, depth + 1)
     }
     if ('data' in record) return visit(record['data'], depth + 1)
-    const byKey = asRecord(record[MIORA_IMAGE_CAPABILITY])
+    const byKey = asRecord(record[key])
     if (byKey !== undefined) return byKey
     return undefined
   }
   return visit(payload, 0)
+}
+
+function extractImageCapability(payload: unknown): JsonRecord | undefined {
+  return findMioraCapability(payload, MIORA_IMAGE_CAPABILITY)
 }
 
 /** 把 `{ratio: {resolution: "WxH"}}`（或数组形态）归一成对象。 */
@@ -381,6 +385,10 @@ export interface MioraTaskState {
   readonly status: string
   readonly url?: string
   readonly artifactExpired?: boolean
+  /** 视频产物的 URL 列表（issue #621）；图片任务为空。 */
+  readonly videos?: readonly string[]
+  /** 视频产物存在但没有 URL / 已过期。图片任务不看这个字段。 */
+  readonly videoArtifactExpired?: boolean
   readonly credit?: number
   readonly nextPollAfterMs?: number
   readonly error?: {
@@ -399,12 +407,24 @@ function parseMioraTaskRecord(raw: unknown): MioraTaskState {
   const status = (asString(record['status']) ?? 'unknown').toLowerCase()
   let url: string | undefined
   let artifactExpired = false
+  const videos: string[] = []
+  let videoArtifactExpired = false
   const artifacts = Array.isArray(record['artifacts']) ? record['artifacts'] : []
   for (const artifact of artifacts) {
     const item = asRecord(artifact)
     if (item === undefined) continue
     const kind = asString(item['kind'])?.toLowerCase()
     const mime = (asString(item['mime_type']) ?? asString(item['mimeType']) ?? '').toLowerCase()
+    const isVideo = kind === 'video' || mime.startsWith('video/')
+    if (isVideo) {
+      const artifactUrl = asString(item['url'])
+      if (item['expired'] === true || artifactUrl === undefined) {
+        videoArtifactExpired = true
+        continue
+      }
+      videos.push(artifactUrl)
+      continue
+    }
     const isImage = kind === 'image' || mime.startsWith('image/')
     if (!isImage) continue
     const artifactUrl = asString(item['url'])
@@ -436,6 +456,8 @@ function parseMioraTaskRecord(raw: unknown): MioraTaskState {
     status,
     ...(url === undefined ? {} : { url }),
     ...(artifactExpired ? { artifactExpired } : {}),
+    ...(videos.length === 0 ? {} : { videos }),
+    ...(videoArtifactExpired ? { videoArtifactExpired } : {}),
     ...(credit === undefined || credit < 0 ? {} : { credit }),
     ...(nextPollAfterMs === undefined ? {} : { nextPollAfterMs }),
     ...(error === undefined ? {} : { error }),

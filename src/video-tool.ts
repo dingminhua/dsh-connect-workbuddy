@@ -44,6 +44,7 @@ import {
   pickVideoModel,
   resolveVideoParams,
   type WorkBuddyMediaModel,
+  type WorkBuddyVideoApi,
   type WorkBuddyVideoOutcome,
   type WorkBuddyVideoSubmission,
 } from './video-gen.ts'
@@ -174,6 +175,8 @@ export interface VideoToolDeps {
       readonly resolution?: string | undefined
       readonly aspectRatio?: string | undefined
       readonly enableAudio?: boolean | undefined
+      /** `'miora'` 时上游走 `/miora/v1` 任务链路（issue #621）；缺省沿用 legacy。 */
+      readonly api?: WorkBuddyVideoApi | undefined
     },
     signal?: AbortSignal,
   ) => Promise<WorkBuddyVideoSubmission>
@@ -182,6 +185,7 @@ export interface VideoToolDeps {
     credential: WorkBuddyCredential,
     taskId: string,
     signal?: AbortSignal,
+    api?: WorkBuddyVideoApi,
   ) => Promise<WorkBuddyVideoOutcome>
   /**
    * 该区在卡片上钉住的模型 id（按 video tag 分开），没钉就返回 undefined。
@@ -889,6 +893,58 @@ export function createVideoTool(deps: VideoToolDeps, options: VideoToolOptions =
         }
         chosen = model
 
+        // issue #621：miora 视频一次只能选一种 params.type（text / frames /
+        // reference），能力声明里没开的模式、audio 与 negative_prompt 都在这里
+        // 本地拒绝——一条请求都不发，避免上游静默忽略后照常扣积分。
+        const mioraVideo = model.video?.api === 'miora' ? model.video : undefined
+        const hasFramesInput = imageInput !== undefined || lastImageInput !== undefined
+        const hasReferenceInput = (referenceImageInputs?.length ?? 0) > 0
+          || (referenceVideoInputs?.length ?? 0) > 0
+          || (referenceAudioInputs?.length ?? 0) > 0
+        if (mioraVideo !== undefined) {
+          if (hasFramesInput && hasReferenceInput) {
+            throw new WorkBuddyVideoError(
+              `workbuddy video: 模型 ${model.id} 的 miora 视频任务只能选一种模式：`
+              + '首尾帧（image / last_image）与参考素材（reference_*）不能同时给。',
+              'INVALID_ARGS',
+            )
+          }
+          const videoMode = hasFramesInput ? 'frames' : hasReferenceInput ? 'reference' : 'text'
+          const supported = videoMode === 'frames'
+            ? mioraVideo.supportsFrames === true
+            : videoMode === 'reference'
+              ? mioraVideo.supportsReference === true
+              : mioraVideo.supportsText === true
+          if (!supported) {
+            throw new WorkBuddyVideoError(
+              `workbuddy video: 模型 ${model.id} 在目录里没有声明支持 ${
+                videoMode === 'frames' ? '首尾帧' : videoMode === 'reference' ? '参考素材' : '文生视频'
+              }模式（params.type=${videoMode}）。`,
+              'INVALID_ARGS',
+            )
+          }
+          if ((requestedNegativePrompt?.length ?? 0) > 0 && mioraVideo.supportsNegativePrompt !== true) {
+            throw new WorkBuddyVideoError(
+              `workbuddy video: 模型 ${model.id} 不支持 negative_prompt（目录未声明 supportsNegativePrompt），`
+              + '请把不希望出现的内容改写到 prompt 里。',
+              'INVALID_ARGS',
+            )
+          }
+          if (requestedEnableAudio !== undefined && mioraVideo.supportsAudioControl !== true) {
+            throw new WorkBuddyVideoError(
+              `workbuddy video: 模型 ${model.id} 不支持开关音频（目录未声明 supportsAudioControl），不要传 enable_audio。`,
+              'INVALID_ARGS',
+            )
+          }
+        }
+        // miora：supportsAudioControl 为 true 时才承接 enable_audio（不传按默认开启）；
+        // 不支持时保持 undefined，请求体里省略这个字段。legacy 维持原样透传。
+        const requestEnableAudio = mioraVideo === undefined
+          ? requestedEnableAudio
+          : mioraVideo.supportsAudioControl === true
+            ? (requestedEnableAudio ?? DEFAULT_VIDEO_ENABLE_AUDIO)
+            : undefined
+
         // 校验用的时长区间：以目录给的 `videoGeneration` 为底；上游上一次拒绝时
         // 自报的区间（learned）存在就覆盖它——那是比目录更晚的事实。
         const learned = learnedSeconds.get(secondsKey(credential.domain, model.id))
@@ -923,7 +979,8 @@ export function createVideoTool(deps: VideoToolDeps, options: VideoToolOptions =
           referenceAudios: referenceAudioInputs,
           resolution: resolved.resolution,
           aspectRatio: resolved.aspectRatio,
-          enableAudio: requestedEnableAudio,
+          enableAudio: requestEnableAudio,
+          ...(mioraVideo === undefined ? {} : { api: mioraVideo.api }),
         }
         // 真正的请求从这里开始——置位 sent，此后任何失败都算花钱、进冷却。
         sent = true
@@ -933,7 +990,12 @@ export function createVideoTool(deps: VideoToolDeps, options: VideoToolOptions =
         const billingCredential = await withSubmitFailover(credential, async submitCredential => {
           return { credential: submitCredential, submission: await deps.submitVideo(submitCredential, request, signal) }
         }, deps)
-        const outcome = await deps.pollVideoTask(billingCredential.credential, billingCredential.submission.taskId, signal)
+        const outcome = await deps.pollVideoTask(
+          billingCredential.credential,
+          billingCredential.submission.taskId,
+          signal,
+          mioraVideo?.api,
+        )
         const paths: string[] = []
         for (const url of outcome.videos) {
           const local = await deps.downloadVideo(billingCredential.credential, url, signal)
