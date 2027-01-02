@@ -84,7 +84,10 @@ async function mountAllRegionsOff(
   regions: Record<string, Record<string, unknown>> = { cn: { enabled: false }, global: { enabled: false } },
 ): Promise<{ zeroDelayArms: () => number }> {
   const authFile = await cnAuthFile()
-  liveConfig = { authFile, regions }
+  // Issue #623: this file pins the old immediate-start timeline, where the
+  // first zero-delay arm per region is the startup seed. Set 0 explicitly so
+  // the spin assertion does not depend on the default startup delay.
+  liveConfig = { authFile, regions, startupDelaySec: 0 }
   // Every upstream call fails: this test is about WHEN the timer fires, and a
   // reachable stub would add an await the assertion does not need.
   globalThis.fetch = (async () => new Response('{}', { status: 503 })) as typeof fetch

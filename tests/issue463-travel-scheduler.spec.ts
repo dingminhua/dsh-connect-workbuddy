@@ -117,6 +117,9 @@ async function mountTravelPaused(twoMembers = false): Promise<TravelHarness> {
   }
   liveConfig = {
     authFile,
+    // This file pins the old immediate-start timeline: issue #623's startup
+    // delay is exercised by `issue623-startup-stagger.spec.ts`.
+    startupDelaySec: 0,
     regions: {
       cn: {
         autoRefreshMultipliers: false,
