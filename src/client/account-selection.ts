@@ -1135,6 +1135,19 @@ export async function writeRegionAutoPaidFallback(
   }, { autoPaidFallback: enabled })
 }
 
+/** Write one region's dedicated auto-review account with a landed check. */
+export async function writeRegionAutoReviewAccountId(
+  scope: WorkBuddyAccountScope,
+  region: WorkBuddyWebRegion,
+  accountId: string,
+  slot: Record<string, unknown>,
+): Promise<void> {
+  await writeField(scope, 'regions', region, slot, readBack => {
+    const stored = readBack as Record<string, unknown> | null | undefined
+    return stored !== null && stored !== undefined && stored['autoReviewAccountId'] === accountId
+  }, { autoReviewAccountId: accountId })
+}
+
 /**
  * Write one region's new-model-segment opt-in, verifying it landed.
  *

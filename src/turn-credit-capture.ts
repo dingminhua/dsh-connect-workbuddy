@@ -9,6 +9,7 @@ export const WORKBUDDY_CREDIT_HEADER = 'x-dsh-workbuddy-credit-request'
 interface Capture {
   readonly sessionId?: string
   readonly session?: AccountSession
+  readonly purpose?: string
   readonly id: string
   credits?: number
   cooldownMs?: number
@@ -27,6 +28,11 @@ export function accountSessionId(id: string | string[] | undefined): string | un
 /** The exact session captured by the adapter for this live request (#570). */
 export function accountSession(id: string | string[] | undefined): AccountSession | undefined {
   return typeof id === 'string' ? pending.get(id)?.session : undefined
+}
+
+/** Host request purpose (for example DSH auto-review) captured for this live request. */
+export function accountPurpose(id: string | string[] | undefined): string | undefined {
+  return typeof id === 'string' ? pending.get(id)?.purpose : undefined
 }
 
 /** Only the authenticated local shim receives this process-local correlation ID. */
@@ -80,8 +86,14 @@ export async function* captureWorkBuddyCredits(
   accountUsage = true,
   sessionId?: string,
   session?: AccountSession,
+  purpose?: string,
 ): AsyncIterable<StreamChunk> {
-  const capture: Capture = { id: randomUUID(), ...sessionId ? { sessionId } : {}, ...session ? { session } : {} }
+  const capture: Capture = {
+    id: randomUUID(),
+    ...sessionId ? { sessionId } : {},
+    ...session ? { session } : {},
+    ...purpose === undefined ? {} : { purpose },
+  }
   const iterator = current.run(capture, () => stream()[Symbol.asyncIterator]())
   pending.set(capture.id, capture)
   let done = false

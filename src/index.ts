@@ -530,6 +530,12 @@ export interface WorkBuddyRegionState {
    */
   autoPaidFallback?: boolean
   /**
+   * Dedicated account for DSH `purpose: 'auto-review'` requests. Empty/absent
+   * keeps the normal session/global route; a non-empty id locks auto-review to
+   * that account without changing the main session's serving identity.
+   */
+  autoReviewAccountId?: string
+  /**
    * Whether the composer pill shows its "· N 新模型" segment (opt-IN).
    *
    * Absent means OFF: "new" means first seen by this machine, so on a fresh
@@ -1309,6 +1315,7 @@ const regionStateConfig = z.object({
    */
   compactComposer: z.boolean().default(false).description('Use the original compact composer for this region: hide the WorkBuddy credit pill, the session-account model-menu row, and WorkBuddy model-label badges. Model routing, the account pool, the sidebar, and reply-footer credits are unchanged.'),
   autoPaidFallback: z.boolean().default(false).description('When a free model returns 6004 before any output, retry once on the official ModelRateLimitCap paid counterpart with the same account. Off by default; the retry can consume credits.'),
+  autoReviewAccountId: z.string().default('').description('Optional WorkBuddy account id used only for DSH auto-review requests. Empty follows the normal session/global account route; a dedicated account is never replaced by pool failover.'),
   /**
    * Whether this region re-reads the upstream PRICES on a timer (opt-OUT).
    *
@@ -2541,7 +2548,37 @@ export function apply(ctx: Context, config: Config): void {
       paidFallbackFor: modelId => regionStateOf(current(), region).autoPaidFallback === true
         ? displayModels(current(), region).find(model => model.id === modelId)?.paidFallbackId
         : undefined,
-      sessionRoute: async (session, modelId, signal) => {
+      sessionRoute: async (session, modelId, signal, purpose) => {
+        // DSH auto-review reuses the reviewed Session id but is a separate
+        // caller with its own quota. A dedicated account must not inherit the
+        // main session's preference, pool rotation, serving identity or
+        // failover; empty configuration keeps the normal route below (#625).
+        if (purpose === 'auto-review') {
+          const dedicated = regionStateOf(current(), region).autoReviewAccountId ?? ''
+          if (dedicated !== '') {
+            signal.throwIfAborted()
+            const routeAccounts = await stacks[region].store.accounts()
+            const routeGuard = modelId ? guardFor(region) : undefined
+            const availability = await sessionAccountAvailability({
+              accounts: routeAccounts,
+              probes: await readPoolProbes(region),
+              credits: await readPoolCredits(region),
+              resets: routeGuard && modelId
+                ? await routeGuard.accountResets(modelId, routeAccounts.map(account => account.id))
+                : undefined,
+              poolEnabled: false,
+              modelId,
+            })
+            if (availability.get(dedicated)?.available !== true) {
+              throw new Error('Dedicated WorkBuddy auto-review account is unavailable')
+            }
+            const credential = await store.credentialForUse(dedicated).catch(() => undefined)
+            if (credential === undefined || workbuddyAccountId(credential) !== dedicated) {
+              throw new Error('Dedicated WorkBuddy auto-review account could not be resolved')
+            }
+            return { credential, confirm: async () => {}, accountLocked: true }
+          }
+        }
         // A correlation created without Host context carries only the id.
         // Recover the immutable Session header remembered from an earlier Host
         // observation (or the startup live-registry seed) before reading the
@@ -4423,6 +4460,7 @@ export function apply(ctx: Context, config: Config): void {
     /** The committed original-composer preference; absent reads as enhanced. */
     compactComposer: region => regionStateOf(current(), region).compactComposer === true,
     autoPaidFallback: region => regionStateOf(current(), region).autoPaidFallback === true,
+    autoReviewAccountId: region => regionStateOf(current(), region).autoReviewAccountId ?? '',
     /**
      * The region's committed new-model-segment flag, read from the same config
      * the card writes.
